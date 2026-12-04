@@ -18,6 +18,13 @@ import type {
   WorkspaceState,
 } from './types';
 
+/** Returns a function with constant identity that always calls the latest `fn`. */
+function useStableCallback<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  const ref = useRef(fn);
+  ref.current = fn;
+  return useCallback((...args: A) => ref.current(...args), []);
+}
+
 function toFileUri(filePath: string, cwd: string): string {
   const cleaned = filePath.trim();
   const abs = cleaned.startsWith('/') ? cleaned : `${cwd.replace(/\/+$/, '')}/${cleaned.replace(/^\.\//, '')}`;
@@ -595,6 +602,13 @@ export function App() {
     }
   };
 
+  // Stable identities so memoized transcript rows do not re-render on unrelated state changes.
+  const stableSendToGemini = useStableCallback(handleSendToGemini);
+  const stableAttachToGemini = useStableCallback(handleAttachToGemini);
+  const stableCopyText = useStableCallback(handleCopyText);
+  const stableOpenFile = useStableCallback(handleOpenFile);
+  const stableOpenLink = useStableCallback(handleOpenLink);
+
   const effectiveCwd = ephemeralCwd || workspace.cwd;
   const selectedAgentId = activeSession?.agentId || ephemeralAgent || prefs.agent;
   const activeAgent = agents.find((a) => a.id === selectedAgentId) || agents[0];
@@ -648,11 +662,11 @@ export function App() {
         canSendToHost={canSendToHost}
         canAttachToHost={canAttachToHost}
         canOpenFiles={canOpenFiles}
-        onSendToGemini={handleSendToGemini}
-        onAttachToGemini={handleAttachToGemini}
-        onCopyText={handleCopyText}
-        onOpenFile={handleOpenFile}
-        onOpenLink={handleOpenLink}
+        onSendToGemini={stableSendToGemini}
+        onAttachToGemini={stableAttachToGemini}
+        onCopyText={stableCopyText}
+        onOpenFile={stableOpenFile}
+        onOpenLink={stableOpenLink}
       />
 
       <PermissionBanner

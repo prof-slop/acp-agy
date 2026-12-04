@@ -56,3 +56,23 @@ export function parseDiffLines(diffText: string): DiffLine[] {
     return { kind: 'ctx', text: line };
   });
 }
+
+const MARKDOWN_CACHE_MAX = 200;
+const markdownCache = new Map<string, string>();
+
+/** Memoized renderSafeMarkdown: identical input returns the cached HTML (small LRU). */
+export function renderSafeMarkdownCached(markdown: string): string {
+  const hit = markdownCache.get(markdown);
+  if (hit !== undefined) {
+    markdownCache.delete(markdown);
+    markdownCache.set(markdown, hit);
+    return hit;
+  }
+  const html = renderSafeMarkdown(markdown);
+  markdownCache.set(markdown, html);
+  if (markdownCache.size > MARKDOWN_CACHE_MAX) {
+    const oldest = markdownCache.keys().next().value;
+    if (oldest !== undefined) markdownCache.delete(oldest);
+  }
+  return html;
+}

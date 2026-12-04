@@ -1,5 +1,5 @@
-import React, { useEffect, useRef } from 'react';
-import { parseDiffLines, renderSafeMarkdown } from '../markdown';
+import React, { memo, useEffect, useMemo, useRef } from 'react';
+import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
 import type { TranscriptItem } from '../types';
 
 interface TranscriptProps {
@@ -47,6 +47,153 @@ function fileBase(filePath: string): string {
   return parts[parts.length - 1] || filePath;
 }
 
+const ToolRow = memo(function ToolRow({
+  tool,
+  canOpenFiles,
+  onOpenFile,
+}: {
+  tool: TranscriptItem;
+  canOpenFiles: boolean;
+  onOpenFile: (filePath: string) => void;
+}) {
+  const diffLines = useMemo(() => (tool.diff ? parseDiffLines(tool.diff) : []), [tool.diff]);
+  const statusGlyph = tool.status === 'completed' ? '✓' : tool.status === 'failed' ? '✗' : '…';
+  return (
+    <details className="tool-item">
+      <summary className="tool-summary">
+        <span className="tool-title">{tool.title || 'Tool call'}</span>
+        <span className="tool-meta">
+          {(tool.additions || 0) > 0 && <span className="stat-add">+{tool.additions}</span>}
+          {(tool.deletions || 0) > 0 && <span className="stat-del">-{tool.deletions}</span>}
+          <span>{statusGlyph}</span>
+        </span>
+      </summary>
+      {(tool.output || diffLines.length > 0 || (tool.files && tool.files.length > 0)) && (
+        <div className="tool-detail">
+          {tool.files && tool.files.length > 0 && (
+            <div className="file-chip-row">
+              {tool.files.map((fp) => (
+                <button
+                  key={fp}
+                  type="button"
+                  className="file-chip"
+                  disabled={!canOpenFiles}
+                  title={canOpenFiles ? `Open ${fp} in Antigravity` : fp}
+                  onClick={() => onOpenFile(fp)}
+                >
+                  {fileBase(fp)}
+                </button>
+              ))}
+            </div>
+          )}
+          {diffLines.length > 0 && (
+            <div className="diff-view">
+              {diffLines.map((line, idx) => (
+                <div key={idx} className={`diff-line ${line.kind}`}>
+                  {line.text}
+                </div>
+              ))}
+            </div>
+          )}
+          {tool.output && <pre className="tool-output">{tool.output}</pre>}
+        </div>
+      )}
+    </details>
+  );
+});
+
+const UserRow = memo(function UserRow({ item }: { item: TranscriptItem }) {
+  return (
+    <div className="user-row">
+      <div className="user-bubble">
+        {item.source === 'gemini' && <div className="delegated-pill">✦ Delegated by Gemini</div>}
+        <div>{item.text}</div>
+        {item.files && item.files.length > 0 && (
+          <div className="attached-files-inline">
+            {item.files.map((f) => (
+              <span key={f} className="file-tag">@{fileBase(f)}</span>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
+
+const ThoughtRow = memo(function ThoughtRow({ item }: { item: TranscriptItem }) {
+  return (
+    <details className="thought-block" open={Boolean(item.streaming)}>
+      <summary>
+        <span>▸ {item.streaming ? 'Thinking…' : `Thought for ${formatDuration(item.durationMs)}`}</span>
+      </summary>
+      <div className="thought-body">{item.text}</div>
+    </details>
+  );
+});
+
+const ErrorRow = memo(function ErrorRow({ item }: { item: TranscriptItem }) {
+  return <div className="error-inline">{item.text}</div>;
+});
+
+const AssistantRow = memo(function AssistantRow({
+  item,
+  canSendToHost,
+  canAttachToHost,
+  onSendToGemini,
+  onAttachToGemini,
+  onCopyText,
+  onOpenLink,
+}: {
+  item: TranscriptItem;
+  canSendToHost: boolean;
+  canAttachToHost: boolean;
+  onSendToGemini: (text: string) => void;
+  onAttachToGemini: (text: string) => void;
+  onCopyText: (text: string) => void;
+  onOpenLink: (url: string) => void;
+}) {
+  const html = useMemo(() => renderSafeMarkdownCached(item.text || ''), [item.text]);
+
+  const handleProseClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement;
+    const copyBtn = target.closest<HTMLButtonElement>('[data-copy-code]');
+    if (copyBtn) {
+      const code = copyBtn.closest('.code-block')?.querySelector('pre code')?.textContent || '';
+      if (code) onCopyText(code);
+      return;
+    }
+    const link = target.closest<HTMLAnchorElement>('[data-external-link]');
+    if (link) {
+      e.preventDefault();
+      const href = link.getAttribute('data-external-link');
+      if (href && href !== '#') onOpenLink(href);
+    }
+  };
+
+  return (
+    <div className="assistant-block">
+      <div className="assistant-prose" onClick={handleProseClick} dangerouslySetInnerHTML={{ __html: html }} />
+      {!item.streaming && item.text && (
+        <div className="hover-actions">
+          {canSendToHost && (
+            <button type="button" className="action-chip accent" onClick={() => onSendToGemini(item.text || '')}>
+              ↗ Send to Gemini
+            </button>
+          )}
+          {canAttachToHost && (
+            <button type="button" className="action-chip" onClick={() => onAttachToGemini(item.text || '')}>
+              + Attach
+            </button>
+          )}
+          <button type="button" className="action-chip" onClick={() => onCopyText(item.text || '')}>
+            Copy
+          </button>
+        </div>
+      )}
+    </div>
+  );
+});
+
 export function Transcript({
   items,
   activeAgentName,
@@ -71,22 +218,6 @@ export function Transcript({
     }
   }, [items]);
 
-  const handleProseClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    const target = e.target as HTMLElement;
-    const copyBtn = target.closest<HTMLButtonElement>('[data-copy-code]');
-    if (copyBtn) {
-      const code = copyBtn.closest('.code-block')?.querySelector('pre code')?.textContent || '';
-      if (code) onCopyText(code);
-      return;
-    }
-    const link = target.closest<HTMLAnchorElement>('[data-external-link]');
-    if (link) {
-      e.preventDefault();
-      const href = link.getAttribute('data-external-link');
-      if (href && href !== '#') onOpenLink(href);
-    }
-  };
-
   if (items.length === 0) {
     return (
       <main className="transcript" ref={scrollRef}>
@@ -106,136 +237,28 @@ export function Transcript({
         if (block.type === 'tool-group') {
           return (
             <div key={block.id} className="tool-group">
-              {block.items.map((tool) => {
-                const diffLines = tool.diff ? parseDiffLines(tool.diff) : [];
-                const statusGlyph =
-                  tool.status === 'completed' ? '✓' : tool.status === 'failed' ? '✗' : '…';
-                return (
-                  <details key={tool.id} className="tool-item">
-                    <summary className="tool-summary">
-                      <span className="tool-title">{tool.title || 'Tool call'}</span>
-                      <span className="tool-meta">
-                        {(tool.additions || 0) > 0 && <span className="stat-add">+{tool.additions}</span>}
-                        {(tool.deletions || 0) > 0 && <span className="stat-del">-{tool.deletions}</span>}
-                        <span>{statusGlyph}</span>
-                      </span>
-                    </summary>
-                    {(tool.output || diffLines.length > 0 || (tool.files && tool.files.length > 0)) && (
-                      <div className="tool-detail">
-                        {tool.files && tool.files.length > 0 && (
-                          <div className="file-chip-row">
-                            {tool.files.map((fp) => (
-                              <button
-                                key={fp}
-                                type="button"
-                                className="file-chip"
-                                disabled={!canOpenFiles}
-                                title={canOpenFiles ? `Open ${fp} in Antigravity` : fp}
-                                onClick={() => onOpenFile(fp)}
-                              >
-                                {fileBase(fp)}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        {diffLines.length > 0 && (
-                          <div className="diff-view">
-                            {diffLines.map((line, idx) => (
-                              <div key={idx} className={`diff-line ${line.kind}`}>
-                                {line.text}
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                        {tool.output && <pre className="tool-output">{tool.output}</pre>}
-                      </div>
-                    )}
-                  </details>
-                );
-              })}
+              {block.items.map((tool) => (
+                <ToolRow key={tool.id} tool={tool} canOpenFiles={canOpenFiles} onOpenFile={onOpenFile} />
+              ))}
             </div>
           );
         }
 
         const item = block.item;
-
-        if (item.kind === 'user') {
-          return (
-            <div key={item.id} className="user-row">
-              <div className="user-bubble">
-                {item.source === 'gemini' && (
-                  <div className="delegated-pill">✦ Delegated by Gemini</div>
-                )}
-                <div>{item.text}</div>
-                {item.files && item.files.length > 0 && (
-                  <div className="attached-files-inline">
-                    {item.files.map((f) => (
-                      <span key={f} className="file-tag">@{fileBase(f)}</span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          );
-        }
-
-        if (item.kind === 'thought') {
-          return (
-            <details key={item.id} className="thought-block" open={Boolean(item.streaming)}>
-              <summary>
-                <span>▸ {item.streaming ? 'Thinking…' : `Thought for ${formatDuration(item.durationMs)}`}</span>
-              </summary>
-              <div className="thought-body">{item.text}</div>
-            </details>
-          );
-        }
-
-        if (item.kind === 'error') {
-          return (
-            <div key={item.id} className="error-inline">
-              {item.text}
-            </div>
-          );
-        }
-
-        const html = renderSafeMarkdown(item.text || '');
+        if (item.kind === 'user') return <UserRow key={item.id} item={item} />;
+        if (item.kind === 'thought') return <ThoughtRow key={item.id} item={item} />;
+        if (item.kind === 'error') return <ErrorRow key={item.id} item={item} />;
         return (
-          <div key={item.id} className="assistant-block">
-            <div
-              className="assistant-prose"
-              onClick={handleProseClick}
-              dangerouslySetInnerHTML={{ __html: html }}
-            />
-            {!item.streaming && item.text && (
-              <div className="hover-actions">
-                {canSendToHost && (
-                  <button
-                    type="button"
-                    className="action-chip accent"
-                    onClick={() => onSendToGemini(item.text || '')}
-                  >
-                    ↗ Send to Gemini
-                  </button>
-                )}
-                {canAttachToHost && (
-                  <button
-                    type="button"
-                    className="action-chip"
-                    onClick={() => onAttachToGemini(item.text || '')}
-                  >
-                    + Attach
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="action-chip"
-                  onClick={() => onCopyText(item.text || '')}
-                >
-                  Copy
-                </button>
-              </div>
-            )}
-          </div>
+          <AssistantRow
+            key={item.id}
+            item={item}
+            canSendToHost={canSendToHost}
+            canAttachToHost={canAttachToHost}
+            onSendToGemini={onSendToGemini}
+            onAttachToGemini={onAttachToGemini}
+            onCopyText={onCopyText}
+            onOpenLink={onOpenLink}
+          />
         );
       })}
     </main>

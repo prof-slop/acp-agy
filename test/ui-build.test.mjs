@@ -27,3 +27,28 @@ test('App.tsx gates acp_poll on bootstrap completion and handles session/updated
   const pkg = JSON.parse(readFileSync(path.resolve('package.json'), 'utf8'));
   assert.ok(pkg.dependencies?.zod, 'zod must be declared explicitly in package.json dependencies (#5)');
 });
+
+test('memoized transcript rows and cached markdown helper (#12)', async () => {
+  const src = readFileSync(path.resolve('src/ui/components/Transcript.tsx'), 'utf8');
+  for (const name of ['ToolRow', 'UserRow', 'ThoughtRow', 'ErrorRow', 'AssistantRow']) {
+    assert.match(src, new RegExp(`const ${name} = memo\\(`), `${name} must be wrapped in React.memo`);
+  }
+  assert.match(src, /useMemo\(\(\) => renderSafeMarkdownCached/);
+  assert.match(src, /useMemo\(\(\) => \(tool\.diff \? parseDiffLines/);
+  const appSrc = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
+  assert.match(appSrc, /onOpenFile=\{stableOpenFile\}/);
+
+  const { build } = await import('esbuild');
+  const out = await build({
+    entryPoints: [path.resolve('src/ui/markdown.ts')],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    write: false,
+  });
+  const mod = await import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
+  const a = mod.renderSafeMarkdownCached('**hello** world');
+  assert.match(a, /<strong>hello<\/strong>/);
+  assert.equal(mod.renderSafeMarkdownCached('**hello** world'), a);
+  assert.equal(a, mod.renderSafeMarkdown('**hello** world'));
+});
