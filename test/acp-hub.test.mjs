@@ -555,3 +555,115 @@ test('deleteSession propagates session/delete, falls back to session/close, warn
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('delegatePrompt auto-forks when explicit model differs from focused session and reports actual model + modelWarning (#28)', async () => {
+  const ctx = makeTestEnv();
+  try {
+    const { session: s1 } = await ctx.hub.createSession({
+      agentId: 'mock-a',
+      cwd: ctx.repoA,
+      modelId: 'mock-sonnet',
+      focus: true,
+    });
+
+    // Explicit matching model reuses focused session
+    const sameModelRes = await ctx.hub.delegatePrompt({
+      prompt: 'reuse same model',
+      model: 'mock-sonnet',
+      waitSec: 5,
+    });
+    assert.equal(sameModelRes.status, 'completed');
+    assert.equal(sameModelRes.sessionId, s1.sessionId);
+    assert.equal(sameModelRes.model, 'mock-sonnet');
+
+    // Explicit differing model auto-forks instead of mutating focused session or prefs
+    const diffModelRes = await ctx.hub.delegatePrompt({
+      prompt: 'use opus instead',
+      model: 'mock-opus',
+      waitSec: 5,
+    });
+    assert.equal(diffModelRes.status, 'completed');
+    assert.notEqual(diffModelRes.sessionId, s1.sessionId, 'Different model override must auto-fork a new delegated session');
+    assert.equal(diffModelRes.model, 'mock-opus');
+    assert.equal(ctx.hub.getRuntimeModelForTest(diffModelRes.sessionId), 'mock-opus');
+    assert.equal(ctx.hub.getRuntimeModelForTest(s1.sessionId), 'mock-sonnet');
+    assert.equal(ctx.sessionStore.get(s1.sessionId).modelId, 'mock-sonnet');
+    assert.equal(ctx.hub.readSession({}).session?.sessionId, s1.sessionId, 'Focused session must remain unchanged');
+    assert.equal(ctx.prefsStore.load().modelsByAgent['mock-a'], undefined, 'prefs.json must not be mutated');
+    assert.equal(
+      ctx.sessionStore.readTranscript(s1.sessionId).some((i) => i.text?.includes('use opus instead')),
+      false,
+      'Focused session transcript must not receive forked delegation prompt',
+    );
+
+    // Unsupported model ID is not silently claimed as active and returns modelWarning
+    const unsupportedRes = await ctx.hub.delegatePrompt({
+      prompt: 'try bogus model',
+      model: 'nonexistent-model',
+      newSession: true,
+      waitSec: 5,
+    });
+    assert.equal(unsupportedRes.status, 'completed');
+    assert.equal(unsupportedRes.model, 'mock-sonnet');
+    assert.equal(ctx.hub.getRuntimeModelForTest(unsupportedRes.sessionId), 'mock-sonnet');
+    assert.match(unsupportedRes.modelWarning || '', /nonexistent-model/);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test('AcpConnection and ensureAcpSessionBound preserve currentModelId and surface modelWarning when setModel throws (#28)', async () => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'acp-model-err-'));
+  const repo = path.join(dataDir, 'repo');
+  writeFileSync(
+    path.join(dataDir, 'agents.json'),
+    JSON.stringify({
+      agents: [{ id: 'mock-a', name: 'Mock A', command: process.execPath, args: [path.resolve('test/mock-acp-agent.mjs')] }],
+    }),
+  );
+  const prefsStore = createPrefsStore(dataDir);
+  prefsStore.save({ agent: 'mock-a', mode: 'ask' });
+  const workspaceStore = createWorkspaceStore(dataDir, prefsStore, repo);
+  const sessionStore = createSessionStore(dataDir);
+  const agentRegistry = createAgentRegistry({ pluginRoot: path.resolve('.'), dataDir });
+  const eventBus = createEventBus();
+  const { AcpConnection } = await import('../src/server/acp-connection.mjs');
+
+  const hub = createAcpHub({
+    prefsStore,
+    workspaceStore,
+    sessionStore,
+    agentRegistry,
+    eventBus,
+    connectionFactory: (opts) => {
+      const conn = new AcpConnection(opts);
+      conn.setModel = async () => {
+        throw new Error('Model rejected by agent');
+      };
+      return conn;
+    },
+  });
+
+  try {
+    const { session: s1 } = await hub.createSession({
+      agentId: 'mock-a',
+      cwd: repo,
+      modelId: 'mock-sonnet',
+      focus: true,
+    });
+    const res = await hub.delegatePrompt({
+      prompt: 'attempt rejected model switch',
+      sessionId: s1.sessionId,
+      model: 'mock-opus',
+      waitSec: 5,
+    });
+    assert.equal(res.status, 'completed');
+    assert.equal(res.model, 'mock-sonnet');
+    assert.equal(hub.getRuntimeModelForTest(s1.sessionId), 'mock-sonnet');
+    assert.match(res.modelWarning || '', /mock-opus/);
+    assert.match(res.modelWarning || '', /Model rejected by agent/);
+  } finally {
+    await hub.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

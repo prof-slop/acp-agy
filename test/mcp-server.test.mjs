@@ -149,3 +149,27 @@ test('src/server/index.mjs starts and answers MCP initialize when invoked via sy
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('acp_list_agents exposes prefs.modelsByAgent defaults and cached model IDs in text summary (#28)', async () => {
+  const ctx = await setupServer();
+  try {
+    await ctx.hub.probeAgent('mock', ctx.repo);
+    await ctx.client.callTool({
+      name: 'acp_session_configure',
+      arguments: { agentId: 'mock', modelId: 'mock-opus' },
+    });
+
+    const agentsRes = await ctx.client.callTool({ name: 'acp_list_agents', arguments: {} });
+    const text = agentsRes.content?.[0]?.text || '';
+    assert.match(text, /mock-opus/);
+    assert.match(text, /mock-sonnet/);
+    assert.equal(agentsRes.structuredContent.prefs.modelsByAgent.mock, 'mock-opus');
+    assert.ok(
+      agentsRes.structuredContent.agents
+        .find((a) => a.id === 'mock')
+        ?.capabilities?.models?.some((m) => m.id === 'mock-sonnet'),
+    );
+  } finally {
+    await ctx.cleanup();
+  }
+});

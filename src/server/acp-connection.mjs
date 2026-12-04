@@ -442,16 +442,27 @@ export class AcpConnection {
       }
     }
 
-    if (modelId && meta.models.some((m) => m.id === modelId) && modelId !== meta.currentModelId) {
-      try {
-        await this.setModel(acpSessionId, modelId);
-        meta.currentModelId = modelId;
-      } catch {
-        // Ignore unsupported model override
+    let modelWarning = null;
+    if (modelId) {
+      const currentMeta = this.sessionMeta.get(acpSessionId) || meta;
+      if (currentMeta.models.length > 0 && !currentMeta.models.some((m) => m.id === modelId)) {
+        modelWarning = `Requested model "${modelId}" is not supported by agent "${this.agent?.id || 'unknown'}"${currentMeta.currentModelId ? `; using "${currentMeta.currentModelId}"` : ''}.`;
+      } else if (modelId !== currentMeta.currentModelId) {
+        try {
+          await this.setModel(acpSessionId, modelId);
+          const updatedMeta = this.sessionMeta.get(acpSessionId) || currentMeta;
+          if (updatedMeta.currentModelId && updatedMeta.currentModelId !== modelId) {
+            modelWarning = `Agent "${this.agent?.id || 'unknown'}" did not switch to requested model "${modelId}"; using "${updatedMeta.currentModelId}".`;
+          }
+        } catch (err) {
+          const latestMeta = this.sessionMeta.get(acpSessionId) || currentMeta;
+          modelWarning = `Failed to apply model "${modelId}" on agent "${this.agent?.id || 'unknown'}": ${err?.message || String(err)}${latestMeta.currentModelId ? `; using "${latestMeta.currentModelId}"` : ''}.`;
+        }
       }
     }
 
-    return { acpSessionId, ...meta };
+    const finalMeta = this.sessionMeta.get(acpSessionId) || meta;
+    return { acpSessionId, ...finalMeta, ...(modelWarning ? { modelWarning } : {}) };
   }
 
   async loadSession({ acpSessionId, cwd, localSessionId } = {}) {
@@ -546,12 +557,16 @@ export class AcpConnection {
     const meta = this.sessionMeta.get(acpSessionId);
     const modelConfig = meta?.configOptions?.find((c) => c?.category === 'model' || c?.id === 'model');
     if (modelConfig) {
-      await this.setConfigOption(acpSessionId, modelConfig.id, modelId);
-      if (meta) meta.currentModelId = modelId;
+      const res = await this.setConfigOption(acpSessionId, modelConfig.id, modelId);
+      const latestMeta = this.sessionMeta.get(acpSessionId);
+      if (latestMeta && (!Array.isArray(res?.configOptions) || !latestMeta.currentModelId)) {
+        latestMeta.currentModelId = modelId;
+      }
       return { ok: true };
     }
     await this.conn.agent.request('session/set_model', { sessionId: acpSessionId, modelId });
-    if (meta) meta.currentModelId = modelId;
+    const latestMeta = this.sessionMeta.get(acpSessionId);
+    if (latestMeta) latestMeta.currentModelId = modelId;
     return { ok: true };
   }
 

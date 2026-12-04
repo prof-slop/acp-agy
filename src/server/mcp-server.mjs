@@ -368,9 +368,29 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
 
       if (name === 'acp_list_agents') {
         const boot = hub.bootstrap();
-        const summary = boot.agents.map((a) => `${a.id} (${a.status})`).join(', ');
+        const summary = boot.agents
+          .map((a) => {
+            const defaultModel = boot.prefs?.modelsByAgent?.[a.id];
+            const modelIds = Array.isArray(a.capabilities?.models)
+              ? a.capabilities.models.map((m) => m.id).filter(Boolean)
+              : [];
+            const parts = [a.status];
+            if (defaultModel) parts.push(`defaultModel=${defaultModel}`);
+            if (modelIds.length > 0) parts.push(`models=[${modelIds.join(', ')}]`);
+            return `${a.id} (${parts.join('; ')})`;
+          })
+          .join(', ');
+        const modelsByAgentText =
+          boot.prefs?.modelsByAgent && Object.keys(boot.prefs.modelsByAgent).length > 0
+            ? `, modelsByAgent=${JSON.stringify(boot.prefs.modelsByAgent)}`
+            : '';
         return {
-          content: [{ type: 'text', text: `ACP agents: ${summary}. Active workspace: ${boot.workspace.cwd}, defaults: agent=${boot.prefs.agent}, mode=${boot.prefs.mode}.` }],
+          content: [
+            {
+              type: 'text',
+              text: `ACP agents: ${summary}. Active workspace: ${boot.workspace.cwd}, defaults: agent=${boot.prefs.agent}, mode=${boot.prefs.mode}${modelsByAgentText}.`,
+            },
+          ],
           structuredContent: {
             agents: boot.agents,
             workspace: boot.workspace,

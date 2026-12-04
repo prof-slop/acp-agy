@@ -433,6 +433,35 @@ export function createAcpHub({
     }
   }
 
+  async function applyModelToBoundSession(conn, acpSessionId, agentId, desiredModel, currentModelId, knownModels) {
+    if (!desiredModel || desiredModel === currentModelId) {
+      return { modelId: currentModelId || null, modelWarning: null };
+    }
+    if (knownModels.length > 0 && !knownModels.some((m) => m.id === desiredModel)) {
+      return {
+        modelId: currentModelId || null,
+        modelWarning: `Requested model "${desiredModel}" is not supported by agent "${agentId}"${currentModelId ? `; keeping "${currentModelId}"` : ''}.`,
+      };
+    }
+    try {
+      await conn.setModel(acpSessionId, desiredModel);
+      const appliedModel = conn.sessionMeta?.get(acpSessionId)?.currentModelId || desiredModel;
+      if (appliedModel !== desiredModel) {
+        return {
+          modelId: appliedModel,
+          modelWarning: `Agent "${agentId}" did not switch to requested model "${desiredModel}"; using "${appliedModel}".`,
+        };
+      }
+      return { modelId: appliedModel, modelWarning: null };
+    } catch (err) {
+      const fallbackModel = conn.sessionMeta?.get(acpSessionId)?.currentModelId ?? currentModelId ?? null;
+      return {
+        modelId: fallbackModel,
+        modelWarning: `Failed to apply model "${desiredModel}" on agent "${agentId}": ${err?.message || String(err)}${fallbackModel ? `; keeping "${fallbackModel}"` : ''}.`,
+      };
+    }
+  }
+
   async function ensureAcpSessionBound(session, { modeOverride, modelOverride } = {}) {
     const conn = getOrCreateConnection(session.agentId);
     const rt = sessionRuntime.get(session.sessionId);
@@ -451,19 +480,28 @@ export function createAcpHub({
         rt.mode = targetMode;
       }
       const desiredModel = modelOverride || session.modelId || prefsStore.load().modelsByAgent[session.agentId] || null;
-      if (desiredModel && desiredModel !== rt.modelId) {
-        try {
-          await conn.setModel(rt.acpSessionId, desiredModel);
-          rt.modelId = desiredModel;
-        } catch {
-          // Ignore unsupported model switch
-        }
-      }
-      return { conn, acpSessionId: rt.acpSessionId, contextReset: false };
+      const knownModels = meta?.models || conn.sessionMeta?.get(rt.acpSessionId)?.models || [];
+      const modelRes = await applyModelToBoundSession(
+        conn,
+        rt.acpSessionId,
+        session.agentId,
+        desiredModel,
+        rt.modelId,
+        knownModels,
+      );
+      rt.modelId = modelRes.modelId;
+      return {
+        conn,
+        acpSessionId: rt.acpSessionId,
+        contextReset: false,
+        modelId: rt.modelId,
+        ...(modelRes.modelWarning ? { modelWarning: modelRes.modelWarning } : {}),
+      };
     }
 
     let contextReset = false;
     let bound;
+    let loadedFromAgent = false;
     if (session.acpSessionId) {
       try {
         await conn.ensureStarted();
@@ -473,6 +511,7 @@ export function createAcpHub({
             cwd: session.cwd,
             localSessionId: session.sessionId,
           });
+          loadedFromAgent = Boolean(bound);
         }
       } catch {
         bound = null;
@@ -493,6 +532,21 @@ export function createAcpHub({
       sessionStore.update(session.sessionId, { acpSessionId: bound.acpSessionId });
     }
 
+    let modelWarning = bound?.modelWarning || null;
+    if (loadedFromAgent && effectiveModel) {
+      const knownModels = bound.models?.length ? bound.models : agentMetaCache.get(session.agentId)?.models || [];
+      const modelRes = await applyModelToBoundSession(
+        conn,
+        bound.acpSessionId,
+        session.agentId,
+        effectiveModel,
+        bound.currentModelId || null,
+        knownModels,
+      );
+      bound.currentModelId = modelRes.modelId;
+      modelWarning = modelRes.modelWarning;
+    }
+
     const prevCache = agentMetaCache.get(session.agentId) || {};
     agentMetaCache.set(session.agentId, {
       ...prevCache,
@@ -502,15 +556,22 @@ export function createAcpHub({
       configOptions: bound.configOptions?.length ? bound.configOptions : prevCache.configOptions || [],
     });
 
+    const actualModelId = bound.currentModelId || null;
     sessionRuntime.set(session.sessionId, {
       acpSessionId: bound.acpSessionId,
       agentId: session.agentId,
       cwd: session.cwd,
       mode: effectiveMode,
-      modelId: effectiveModel || bound.currentModelId || null,
+      modelId: actualModelId,
     });
 
-    return { conn, acpSessionId: bound.acpSessionId, contextReset };
+    return {
+      conn,
+      acpSessionId: bound.acpSessionId,
+      contextReset,
+      modelId: actualModelId,
+      ...(modelWarning ? { modelWarning } : {}),
+    };
   }
 
   async function createSession({ agentId, cwd, modelId, mode, title, focus = true, persistPrefs = false } = {}) {
@@ -539,9 +600,16 @@ export function createAcpHub({
 
     let capabilities = agentMetaCache.get(resolvedAgent) || { models: [], modes: [], configOptions: [], commands: [] };
     let agentError = null;
+    let modelWarning = null;
     try {
-      await ensureAcpSessionBound(session, { modeOverride: resolvedMode, modelOverride: resolvedModel });
+      const bound = await ensureAcpSessionBound(session, { modeOverride: resolvedMode, modelOverride: resolvedModel });
       capabilities = agentMetaCache.get(resolvedAgent) || capabilities;
+      if (bound.modelWarning) {
+        modelWarning = bound.modelWarning;
+        if (bound.modelId !== session.modelId) {
+          sessionStore.update(session.sessionId, { modelId: bound.modelId });
+        }
+      }
     } catch (err) {
       // Allow creating an empty session shell even if agent isn't ready yet, but surface the error
       agentError = err?.message || String(err);
@@ -550,7 +618,12 @@ export function createAcpHub({
     if (focus) focusedSessionId = session.sessionId;
     const updated = sessionStore.get(session.sessionId) || session;
     eventBus.push('session/created', { session: updated });
-    return { session: updated, capabilities, ...(agentError ? { agentError } : {}) };
+    return {
+      session: updated,
+      capabilities,
+      ...(modelWarning ? { modelWarning } : {}),
+      ...(agentError ? { agentError } : {}),
+    };
   }
 
   async function openSession(sessionId, { focus = true } = {}) {
@@ -678,11 +751,11 @@ export function createAcpHub({
           }
         }
         if (modelId) {
-          rt.modelId = modelId;
           try {
             await conn.setModel(rt.acpSessionId, modelId);
+            rt.modelId = conn.sessionMeta?.get(rt.acpSessionId)?.currentModelId || modelId;
           } catch {
-            // Ignore
+            // Keep existing rt.modelId if model switch fails
           }
         }
         if (configId && value !== undefined) {
@@ -745,6 +818,7 @@ export function createAcpHub({
       source,
       mode: effectiveMode,
       modelId: effectiveModel,
+      modelWarning: null,
       startedAt: Date.now(),
       thoughtStartedAt: null,
       thoughtText: '',
@@ -799,11 +873,15 @@ export function createAcpHub({
 
     (async () => {
       try {
-        const { conn, acpSessionId } = await ensureAcpSessionBound(session, {
+        const bound = await ensureAcpSessionBound(session, {
           modeOverride: effectiveMode,
           modelOverride: effectiveModel,
         });
-        const promptRes = await conn.sendPrompt({ acpSessionId, promptBlocks });
+        turn.modelId = bound.modelId ?? null;
+        if (bound.modelWarning) {
+          turn.modelWarning = bound.modelWarning;
+        }
+        const promptRes = await bound.conn.sendPrompt({ acpSessionId: bound.acpSessionId, promptBlocks });
         if (turn.currentThoughtId && !turn.thoughtClosed) {
           turn.thoughtClosed = true;
           updateTranscriptItem(
@@ -918,6 +996,7 @@ export function createAcpHub({
         additions: f.additions || 0,
         deletions: f.deletions || 0,
       })),
+      ...(turn.modelWarning ? { modelWarning: turn.modelWarning } : {}),
       ...(turn.error ? { error: turn.error } : {}),
     };
   }
@@ -993,7 +1072,8 @@ export function createAcpHub({
     const targetAgent = agent || prefs.agent;
     const targetCwd = cwd ? path.resolve(cwd) : ws.cwd;
     const targetMode = mode || prefs.mode;
-    const targetModel = model || prefs.modelsByAgent[targetAgent] || null;
+    const explicitModel = typeof model === 'string' && model.trim() ? model.trim() : null;
+    const targetModel = explicitModel || prefs.modelsByAgent[targetAgent] || null;
 
     let session = null;
 
@@ -1013,11 +1093,14 @@ export function createAcpHub({
       }
     } else if (!newSession && focusedSessionId) {
       const focused = sessionStore.get(focusedSessionId);
+      const focusedModel = focused ? focused.modelId || prefs.modelsByAgent[targetAgent] || null : null;
+      const modelMatches = !explicitModel || explicitModel === focusedModel;
       if (
         focused &&
         !activeTurns.has(focused.sessionId) &&
         focused.agentId === targetAgent &&
-        path.resolve(focused.cwd) === targetCwd
+        path.resolve(focused.cwd) === targetCwd &&
+        modelMatches
       ) {
         session = focused;
       }
