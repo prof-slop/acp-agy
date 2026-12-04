@@ -85,3 +85,73 @@ test('Transcript tracks stickiness via onScroll, scrolls via requestAnimationFra
   assert.match(src, /Jump to latest ↓/);
   assert.match(css, /\.jump-latest-pill/);
 });
+
+test('ToolRow shows live status, colored glyphs, and auto-opens failures once (#18)', () => {
+  const src = readFileSync(path.resolve('src/ui/components/Transcript.tsx'), 'utf8');
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+  assert.match(src, /tool-spinner/);
+  assert.match(src, /status-glyph/);
+  assert.match(src, /status === 'failed'[\s\S]*\.open\s*=\s*true/, 'failed tools must open via ref, not a controlled open prop');
+  assert.doesNotMatch(src, /<details className="tool-item"[^>]*\bopen=\{/, 'tool details must stay uncontrolled');
+  assert.match(src, /running/);
+  assert.match(css, /\.tool-spinner/);
+  assert.match(css, /@keyframes tool-spin/);
+  assert.match(css, /prefers-reduced-motion[\s\S]*\.tool-spinner/);
+  assert.match(css, /\.status-glyph\.failed/);
+});
+
+test('large diffs and tool output are capped and details mount lazily (#19)', async () => {
+  const { build } = await import('esbuild');
+  const out = await build({
+    entryPoints: [path.resolve('src/ui/truncate.ts')],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    write: false,
+  });
+  const mod = await import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
+  assert.equal(mod.MAX_DIFF_LINES, 200);
+  assert.equal(mod.MAX_OUTPUT_CHARS, 20_000);
+
+  const lines = Array.from({ length: 500 }, (_, i) => i);
+  const capped = mod.capLines(lines, 200);
+  assert.equal(capped.shown.length, 200);
+  assert.equal(capped.hidden, 300);
+  const small = mod.capLines([1, 2, 3], 200);
+  assert.deepEqual(small.shown, [1, 2, 3]);
+  assert.equal(small.hidden, 0);
+
+  const text = Array.from({ length: 5000 }, (_, i) => `line ${i}`).join('\n');
+  const t = mod.capText(text, 20_000);
+  assert.ok(t.shown.length <= 20_000);
+  assert.ok(t.hiddenLines > 0);
+  assert.ok(text.startsWith(t.shown));
+  assert.match(text.slice(t.shown.length), /^\n/, 'must cut on a line boundary');
+  assert.equal(t.shown.split('\n').length + t.hiddenLines, text.split('\n').length);
+  const short = mod.capText('hello', 20_000);
+  assert.equal(short.shown, 'hello');
+  assert.equal(short.hiddenLines, 0);
+  // single huge line with no newline still gets capped
+  const huge = mod.capText('x'.repeat(50_000), 20_000);
+  assert.equal(huge.shown.length, 20_000);
+  assert.ok(huge.hiddenLines >= 0 && huge.truncated);
+
+  const src = readFileSync(path.resolve('src/ui/components/Transcript.tsx'), 'utf8');
+  assert.match(src, /onToggle=/, 'ToolRow must track open state');
+  assert.match(src, /isOpen && \(/, 'detail content must mount only when open');
+  assert.match(src, /Show \$\{[^}]+\} more lines/);
+  assert.match(src, /Show full output/);
+  assert.match(src, /useMemo\(\(\) => \(tool\.diff \? parseDiffLines/);
+});
+
+test('session switch resets transcript scroll and focuses composer (#23)', () => {
+  const t = readFileSync(path.resolve('src/ui/components/Transcript.tsx'), 'utf8');
+  const c = readFileSync(path.resolve('src/ui/components/Composer.tsx'), 'utf8');
+  const a = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
+  assert.match(t, /sessionKey/);
+  assert.match(t, /stickyRef\.current = true[\s\S]{0,400}\[sessionKey\]/, 'sessionKey effect must reset sticky flag');
+  assert.match(c, /focusKey/);
+  assert.match(c, /textareaRef\.current\?\.focus\(\)[\s\S]{0,60}\[focusKey\]/);
+  assert.match(a, /sessionKey=\{activeSession\?\.sessionId/);
+  assert.match(a, /focusKey=\{activeSession\?\.sessionId/);
+});

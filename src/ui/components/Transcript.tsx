@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
+import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS } from '../truncate';
 import type { TranscriptItem } from '../types';
 
 interface TranscriptProps {
@@ -14,6 +15,7 @@ interface TranscriptProps {
   onCopyText: (text: string) => void;
   onOpenFile: (filePath: string) => void;
   onOpenLink: (url: string) => void;
+  sessionKey?: string | null;
 }
 
 type RenderBlock =
@@ -47,6 +49,19 @@ function fileBase(filePath: string): string {
   return parts[parts.length - 1] || filePath;
 }
 
+function isRunning(status?: string): boolean {
+  return status === 'in_progress' || status === 'pending';
+}
+
+function toolGroupSummary(items: TranscriptItem[]): string {
+  const running = items.filter((t) => isRunning(t.status)).length;
+  const failed = items.filter((t) => t.status === 'failed').length;
+  const parts = [`${items.length} tools`];
+  if (running > 0) parts.push(`${running} running`);
+  if (failed > 0) parts.push(`${failed} failed`);
+  return parts.join(' · ');
+}
+
 const ToolRow = memo(function ToolRow({
   tool,
   canOpenFiles,
@@ -57,18 +72,49 @@ const ToolRow = memo(function ToolRow({
   onOpenFile: (filePath: string) => void;
 }) {
   const diffLines = useMemo(() => (tool.diff ? parseDiffLines(tool.diff) : []), [tool.diff]);
-  const statusGlyph = tool.status === 'completed' ? '✓' : tool.status === 'failed' ? '✗' : '…';
+  const detailsRef = useRef<HTMLDetailsElement | null>(null);
+  const autoOpenedRef = useRef(false);
+  const failed = tool.status === 'failed';
+  // Open failed tools once when they fail; uncontrolled so the user can still collapse them.
+  useEffect(() => {
+    if (tool.status === 'failed' && !autoOpenedRef.current && detailsRef.current) {
+      autoOpenedRef.current = true;
+      detailsRef.current.open = true;
+    }
+  }, [tool.status]);
+  const running = isRunning(tool.status);
+  const [isOpen, setIsOpen] = useState(false);
+  const [showAllDiff, setShowAllDiff] = useState(false);
+  const [showAllOutput, setShowAllOutput] = useState(false);
+  const diffCap = useMemo(
+    () => (showAllDiff ? { shown: diffLines, hidden: 0 } : capLines(diffLines, MAX_DIFF_LINES)),
+    [diffLines, showAllDiff],
+  );
+  const outputCap = useMemo(
+    () => (showAllOutput || !tool.output ? { shown: tool.output || '', hiddenLines: 0, truncated: false } : capText(tool.output, MAX_OUTPUT_CHARS)),
+    [tool.output, showAllOutput],
+  );
   return (
-    <details className="tool-item">
+    <details
+      className={`tool-item${failed ? ' failed' : ''}`}
+      ref={detailsRef}
+      onToggle={(e) => setIsOpen(e.currentTarget.open)}
+    >
       <summary className="tool-summary">
         <span className="tool-title">{tool.title || 'Tool call'}</span>
         <span className="tool-meta">
           {(tool.additions || 0) > 0 && <span className="stat-add">+{tool.additions}</span>}
           {(tool.deletions || 0) > 0 && <span className="stat-del">-{tool.deletions}</span>}
-          <span>{statusGlyph}</span>
+          {running ? (
+            <span className="tool-spinner" role="status" aria-label="Running" />
+          ) : (
+            <span className={`status-glyph ${tool.status === 'completed' ? 'completed' : failed ? 'failed' : ''}`}>
+              {tool.status === 'completed' ? '✓' : failed ? '✗' : '…'}
+            </span>
+          )}
         </span>
       </summary>
-      {(tool.output || diffLines.length > 0 || (tool.files && tool.files.length > 0)) && (
+      {isOpen && (tool.output || diffLines.length > 0 || (tool.files && tool.files.length > 0)) && (
         <div className="tool-detail">
           {tool.files && tool.files.length > 0 && (
             <div className="file-chip-row">
@@ -88,14 +134,28 @@ const ToolRow = memo(function ToolRow({
           )}
           {diffLines.length > 0 && (
             <div className="diff-view">
-              {diffLines.map((line, idx) => (
+              {diffCap.shown.map((line, idx) => (
                 <div key={idx} className={`diff-line ${line.kind}`}>
                   {line.text}
                 </div>
               ))}
+              {diffCap.hidden > 0 && (
+                <button type="button" className="show-more-btn" onClick={() => setShowAllDiff(true)}>
+                  {`Show ${diffCap.hidden} more lines`}
+                </button>
+              )}
             </div>
           )}
-          {tool.output && <pre className="tool-output">{tool.output}</pre>}
+          {tool.output && (
+            <>
+              <pre className="tool-output">{outputCap.shown}</pre>
+              {outputCap.truncated && (
+                <button type="button" className="show-more-btn" onClick={() => setShowAllOutput(true)}>
+                  {`Show full output (${outputCap.hiddenLines} more lines)`}
+                </button>
+              )}
+            </>
+          )}
         </div>
       )}
     </details>
@@ -209,6 +269,7 @@ export function Transcript({
   onCopyText,
   onOpenFile,
   onOpenLink,
+  sessionKey,
 }: TranscriptProps) {
   const scrollRef = useRef<HTMLElement | null>(null);
   const stickyRef = useRef(true);
@@ -238,6 +299,20 @@ export function Transcript({
       programmaticScrollRef.current = false;
     });
   }, []);
+
+  // Session switch: re-pin to the bottom. Declared before the items effect so it runs first.
+  useEffect(() => {
+    stickyRef.current = true;
+    setShowJumpPill(false);
+    const node = scrollRef.current;
+    if (node) {
+      programmaticScrollRef.current = true;
+      node.scrollTop = node.scrollHeight;
+      requestAnimationFrame(() => {
+        programmaticScrollRef.current = false;
+      });
+    }
+  }, [sessionKey]);
 
   useEffect(() => {
     if (items.length === 0) {
@@ -293,6 +368,7 @@ export function Transcript({
           if (block.type === 'tool-group') {
             return (
               <div key={block.id} className="tool-group">
+                {block.items.length > 1 && <div className="tool-group-summary">{toolGroupSummary(block.items)}</div>}
                 {block.items.map((tool) => (
                   <ToolRow key={tool.id} tool={tool} canOpenFiles={canOpenFiles} onOpenFile={onOpenFile} />
                 ))}
