@@ -1,0 +1,383 @@
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import os from 'node:os';
+import path from 'node:path';
+
+const IGNORED_DIRS = new Set([
+  '.git',
+  'node_modules',
+  '.superpowers',
+  'dist',
+  '.next',
+  'build',
+  'coverage',
+  '.cache',
+  '.turbo',
+]);
+
+function normalizeNonEmpty(value) {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function writeJsonAtomic(filePath, data) {
+  mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+  renameSync(tmp, filePath);
+}
+
+function readJsonSafe(filePath, fallback) {
+  try {
+    if (!existsSync(filePath)) return fallback;
+    return JSON.parse(readFileSync(filePath, 'utf8'));
+  } catch {
+    return fallback;
+  }
+}
+
+export function createPrefsStore(dataDir) {
+  const filePath = path.join(dataDir, 'prefs.json');
+  const defaults = {
+    agent: 'claude',
+    mode: 'ask',
+    modelsByAgent: {},
+    cwd: null,
+    pinnedCwd: null,
+  };
+
+  function load() {
+    const parsed = readJsonSafe(filePath, null);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ...defaults, modelsByAgent: {} };
+    }
+    const rawModels = parsed.modelsByAgent && typeof parsed.modelsByAgent === 'object' && !Array.isArray(parsed.modelsByAgent)
+      ? parsed.modelsByAgent
+      : {};
+    const modelsByAgent = {};
+    for (const [k, v] of Object.entries(rawModels)) {
+      const cleaned = normalizeNonEmpty(v);
+      if (k && cleaned) modelsByAgent[k] = cleaned;
+    }
+    return {
+      agent: normalizeNonEmpty(parsed.agent) || defaults.agent,
+      mode: normalizeNonEmpty(parsed.mode) || defaults.mode,
+      modelsByAgent,
+      cwd: normalizeNonEmpty(parsed.cwd),
+      pinnedCwd: normalizeNonEmpty(parsed.pinnedCwd),
+    };
+  }
+
+  function save(patch = {}) {
+    const current = load();
+    const nextModels = { ...current.modelsByAgent };
+    if (patch.modelsByAgent && typeof patch.modelsByAgent === 'object') {
+      for (const [k, v] of Object.entries(patch.modelsByAgent)) {
+        if (!k) continue;
+        const cleaned = normalizeNonEmpty(v);
+        if (cleaned) nextModels[k] = cleaned;
+        else delete nextModels[k];
+      }
+    }
+    const next = {
+      agent: patch.agent !== undefined ? (normalizeNonEmpty(patch.agent) || current.agent) : current.agent,
+      mode: patch.mode !== undefined ? (normalizeNonEmpty(patch.mode) || current.mode) : current.mode,
+      modelsByAgent: nextModels,
+      cwd: patch.cwd !== undefined ? normalizeNonEmpty(patch.cwd) : current.cwd,
+      pinnedCwd: patch.pinnedCwd !== undefined ? normalizeNonEmpty(patch.pinnedCwd) : current.pinnedCwd,
+    };
+    writeJsonAtomic(filePath, next);
+    return next;
+  }
+
+  return { load, save };
+}
+
+export function createWorkspaceStore(dataDir, prefsStore, fallbackCwd = os.homedir()) {
+  const hookFilePath = path.join(dataDir, 'active-workspace.json');
+  let cachedMtimeMs = -1;
+  let cachedHook = null;
+
+  function getHookWorkspace() {
+    try {
+      if (!existsSync(hookFilePath)) {
+        cachedMtimeMs = -1;
+        cachedHook = null;
+        return null;
+      }
+      const stat = statSync(hookFilePath);
+      if (stat.mtimeMs === cachedMtimeMs && cachedHook !== null) {
+        return cachedHook;
+      }
+      const parsed = JSON.parse(readFileSync(hookFilePath, 'utf8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        cachedMtimeMs = stat.mtimeMs;
+        cachedHook = null;
+        return null;
+      }
+      const workspacePaths = Array.isArray(parsed.workspacePaths)
+        ? parsed.workspacePaths.map(normalizeNonEmpty).filter(Boolean)
+        : [];
+      const cwd = normalizeNonEmpty(parsed.cwd) || workspacePaths[0] || null;
+      const recentWorkspaces = Array.isArray(parsed.recentWorkspaces)
+        ? parsed.recentWorkspaces.map(normalizeNonEmpty).filter(Boolean)
+        : [];
+      cachedMtimeMs = stat.mtimeMs;
+      cachedHook = cwd
+        ? {
+            cwd,
+            workspacePaths: workspacePaths.length > 0 ? workspacePaths : [cwd],
+            conversationId: normalizeNonEmpty(parsed.conversationId),
+            updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : null,
+            recentWorkspaces,
+          }
+        : null;
+      return cachedHook;
+    } catch {
+      cachedMtimeMs = -1;
+      cachedHook = null;
+      return null;
+    }
+  }
+
+  function listRecentWorkspaces() {
+    const prefs = prefsStore.load();
+    const hook = getHookWorkspace();
+    const out = [];
+    const seen = new Set();
+    const add = (p) => {
+      const cleaned = normalizeNonEmpty(p);
+      if (cleaned && !seen.has(cleaned)) {
+        seen.add(cleaned);
+        out.push(cleaned);
+      }
+    };
+    add(prefs.pinnedCwd);
+    add(hook?.cwd);
+    for (const p of hook?.recentWorkspaces || []) add(p);
+    add(prefs.cwd);
+    return out.slice(0, 10);
+  }
+
+  function getActiveState() {
+    const prefs = prefsStore.load();
+    const hook = getHookWorkspace();
+    const pinned = Boolean(prefs.pinnedCwd);
+    const hookCwd = hook?.cwd || null;
+    const cwd = prefs.pinnedCwd || hookCwd || prefs.cwd || normalizeNonEmpty(fallbackCwd) || os.homedir();
+    const workspacePaths = pinned
+      ? [prefs.pinnedCwd]
+      : hook?.workspacePaths?.length
+        ? hook.workspacePaths
+        : [cwd];
+    return {
+      cwd,
+      workspacePaths,
+      conversationId: hook?.conversationId || null,
+      pinned,
+      autoSynced: !pinned && Boolean(hookCwd),
+      hookCwd,
+      recentWorkspaces: listRecentWorkspaces(),
+      updatedAt: hook?.updatedAt ?? null,
+    };
+  }
+
+  function setManualPin(cwd) {
+    const cleaned = normalizeNonEmpty(cwd);
+    if (!cleaned) return getActiveState();
+    prefsStore.save({ pinnedCwd: path.resolve(cleaned) });
+    return getActiveState();
+  }
+
+  function clearManualPin() {
+    prefsStore.save({ pinnedCwd: null });
+    return getActiveState();
+  }
+
+  function searchFiles(cwd, query = '', limit = 30) {
+    const root = normalizeNonEmpty(cwd);
+    if (!root || !existsSync(root)) return [];
+    const maxResults = Math.max(1, Math.min(100, Number(limit) || 30));
+    const q = String(query || '').trim().toLowerCase();
+    const matches = [];
+    const stack = [''];
+    let scanned = 0;
+    const maxScan = 2000;
+
+    while (stack.length > 0 && scanned < maxScan) {
+      const relDir = stack.pop();
+      const absDir = relDir ? path.join(root, relDir) : root;
+      let entries;
+      try {
+        entries = readdirSync(absDir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (scanned >= maxScan) break;
+        scanned += 1;
+        const name = entry.name;
+        if (entry.isDirectory()) {
+          if (IGNORED_DIRS.has(name)) continue;
+          stack.push(relDir ? `${relDir}/${name}` : name);
+        } else if (entry.isFile() || entry.isSymbolicLink()) {
+          const relPath = relDir ? `${relDir}/${name}` : name;
+          if (!q) {
+            matches.push({ relPath, score: 3 });
+          } else {
+            const lowerRel = relPath.toLowerCase();
+            const lowerBase = name.toLowerCase();
+            if (lowerBase === q) matches.push({ relPath, score: 0 });
+            else if (lowerBase.startsWith(q)) matches.push({ relPath, score: 1 });
+            else if (lowerBase.includes(q)) matches.push({ relPath, score: 2 });
+            else if (lowerRel.includes(q)) matches.push({ relPath, score: 3 });
+          }
+        }
+      }
+    }
+
+    matches.sort((a, b) => a.score - b.score || a.relPath.length - b.relPath.length || a.relPath.localeCompare(b.relPath));
+    return matches.slice(0, maxResults).map((m) => m.relPath);
+  }
+
+  return {
+    getActiveState,
+    getHookWorkspace,
+    setManualPin,
+    clearManualPin,
+    listRecentWorkspaces,
+    searchFiles,
+  };
+}
+
+export function createSessionStore(dataDir) {
+  const indexPath = path.join(dataDir, 'sessions.json');
+  const transcriptsDir = path.join(dataDir, 'transcripts');
+
+  function loadIndex() {
+    const parsed = readJsonSafe(indexPath, null);
+    if (!parsed || !Array.isArray(parsed.sessions)) return [];
+    return parsed.sessions.filter((s) => s && typeof s === 'object' && typeof s.sessionId === 'string');
+  }
+
+  function saveIndex(sessions) {
+    writeJsonAtomic(indexPath, { sessions });
+  }
+
+  function transcriptPath(sessionId) {
+    const safeId = String(sessionId).replace(/[^a-zA-Z0-9._-]/g, '_');
+    return path.join(transcriptsDir, `${safeId}.json`);
+  }
+
+  function list(cwd = null) {
+    const all = loadIndex();
+    const target = normalizeNonEmpty(cwd) ? path.resolve(cwd) : null;
+    const filtered = target ? all.filter((s) => path.resolve(s.cwd || '') === target) : all;
+    return filtered.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  }
+
+  function get(sessionId) {
+    const id = normalizeNonEmpty(sessionId);
+    if (!id) return null;
+    return loadIndex().find((s) => s.sessionId === id) || null;
+  }
+
+  function create(input = {}) {
+    const now = Date.now();
+    const session = {
+      sessionId: normalizeNonEmpty(input.sessionId) || `sess_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
+      acpSessionId: normalizeNonEmpty(input.acpSessionId),
+      agentId: normalizeNonEmpty(input.agentId) || 'claude',
+      cwd: normalizeNonEmpty(input.cwd) ? path.resolve(input.cwd) : os.homedir(),
+      title: normalizeNonEmpty(input.title) || 'New session',
+      modelId: normalizeNonEmpty(input.modelId),
+      modeId: normalizeNonEmpty(input.modeId) || 'ask',
+      createdAt: now,
+      updatedAt: now,
+      lastSource: normalizeNonEmpty(input.lastSource) || 'user',
+    };
+    const all = loadIndex().filter((s) => s.sessionId !== session.sessionId);
+    all.unshift(session);
+    saveIndex(all);
+    saveTranscript(session.sessionId, []);
+    return session;
+  }
+
+  function update(sessionId, patch = {}) {
+    const all = loadIndex();
+    const idx = all.findIndex((s) => s.sessionId === sessionId);
+    if (idx === -1) return null;
+    const current = all[idx];
+    const next = {
+      ...current,
+      acpSessionId: patch.acpSessionId !== undefined ? normalizeNonEmpty(patch.acpSessionId) : current.acpSessionId,
+      agentId: patch.agentId !== undefined ? (normalizeNonEmpty(patch.agentId) || current.agentId) : current.agentId,
+      cwd: patch.cwd !== undefined && normalizeNonEmpty(patch.cwd) ? path.resolve(patch.cwd) : current.cwd,
+      title: patch.title !== undefined ? (normalizeNonEmpty(patch.title) || current.title) : current.title,
+      modelId: patch.modelId !== undefined ? normalizeNonEmpty(patch.modelId) : current.modelId,
+      modeId: patch.modeId !== undefined ? (normalizeNonEmpty(patch.modeId) || current.modeId) : current.modeId,
+      lastSource: patch.lastSource !== undefined ? (normalizeNonEmpty(patch.lastSource) || current.lastSource) : current.lastSource,
+      updatedAt: Date.now(),
+    };
+    all[idx] = next;
+    saveIndex(all);
+    return next;
+  }
+
+  function del(sessionId) {
+    const all = loadIndex();
+    const next = all.filter((s) => s.sessionId !== sessionId);
+    saveIndex(next);
+    try {
+      rmSync(transcriptPath(sessionId), { force: true });
+    } catch {
+      // Ignore missing transcript file
+    }
+    return { ok: next.length !== all.length };
+  }
+
+  function readTranscript(sessionId) {
+    const parsed = readJsonSafe(transcriptPath(sessionId), null);
+    return parsed && Array.isArray(parsed.items) ? parsed.items : [];
+  }
+
+  function saveTranscript(sessionId, items) {
+    writeJsonAtomic(transcriptPath(sessionId), {
+      sessionId,
+      updatedAt: Date.now(),
+      items: Array.isArray(items) ? items : [],
+    });
+  }
+
+  function appendItem(sessionId, item) {
+    const items = readTranscript(sessionId);
+    const idx = item?.id ? items.findIndex((x) => x.id === item.id) : -1;
+    if (idx >= 0) {
+      items[idx] = { ...items[idx], ...item };
+    } else {
+      items.push(item);
+    }
+    saveTranscript(sessionId, items);
+    update(sessionId, {});
+    return items;
+  }
+
+  return {
+    list,
+    get,
+    create,
+    update,
+    delete: del,
+    readTranscript,
+    saveTranscript,
+    appendItem,
+  };
+}
