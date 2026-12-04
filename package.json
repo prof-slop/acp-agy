@@ -7,7 +7,8 @@
   "scripts": {
     "build": "node build.mjs",
     "test": "node --test test/*.test.mjs",
-    "install:plugin": "node scripts/install-plugin.mjs"
+    "install:plugin": "node scripts/install-plugin.mjs",
+    "issues": "node scripts/gh-issues.mjs"
   },
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "^0.114.0",
