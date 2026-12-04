@@ -258,9 +258,11 @@ export function createWorkspaceStore(dataDir, prefsStore, fallbackCwd = os.homed
   };
 }
 
-export function createSessionStore(dataDir) {
+export function createSessionStore(dataDir, { flushDelayMs = 250 } = {}) {
   const indexPath = path.join(dataDir, 'sessions.json');
   const transcriptsDir = path.join(dataDir, 'transcripts');
+  const transcriptCache = new Map();
+  const pendingFlushTimers = new Map();
 
   function loadIndex() {
     const parsed = readJsonSafe(indexPath, null);
@@ -275,6 +277,40 @@ export function createSessionStore(dataDir) {
   function transcriptPath(sessionId) {
     const safeId = String(sessionId).replace(/[^a-zA-Z0-9._-]/g, '_');
     return path.join(transcriptsDir, `${safeId}.json`);
+  }
+
+  function clearFlushTimer(sessionId) {
+    const timer = pendingFlushTimers.get(sessionId);
+    if (timer) {
+      clearTimeout(timer);
+      pendingFlushTimers.delete(sessionId);
+    }
+  }
+
+  function flushTranscript(sessionId) {
+    clearFlushTimer(sessionId);
+    if (!transcriptCache.has(sessionId)) return;
+    writeJsonAtomic(transcriptPath(sessionId), {
+      sessionId,
+      updatedAt: Date.now(),
+      items: transcriptCache.get(sessionId),
+    });
+  }
+
+  function flushAll() {
+    for (const sessionId of Array.from(pendingFlushTimers.keys())) {
+      flushTranscript(sessionId);
+    }
+  }
+
+  function scheduleFlush(sessionId) {
+    if (pendingFlushTimers.has(sessionId)) return;
+    const timer = setTimeout(() => {
+      pendingFlushTimers.delete(sessionId);
+      flushTranscript(sessionId);
+    }, flushDelayMs);
+    timer.unref?.();
+    pendingFlushTimers.set(sessionId, timer);
   }
 
   function list(cwd = null) {
@@ -333,6 +369,8 @@ export function createSessionStore(dataDir) {
   }
 
   function del(sessionId) {
+    clearFlushTimer(sessionId);
+    transcriptCache.delete(sessionId);
     const all = loadIndex();
     const next = all.filter((s) => s.sessionId !== sessionId);
     saveIndex(next);
@@ -345,19 +383,22 @@ export function createSessionStore(dataDir) {
   }
 
   function readTranscript(sessionId) {
+    if (transcriptCache.has(sessionId)) {
+      return transcriptCache.get(sessionId).slice();
+    }
     const parsed = readJsonSafe(transcriptPath(sessionId), null);
-    return parsed && Array.isArray(parsed.items) ? parsed.items : [];
+    const items = parsed && Array.isArray(parsed.items) ? parsed.items : [];
+    transcriptCache.set(sessionId, items);
+    return items.slice();
   }
 
   function saveTranscript(sessionId, items) {
-    writeJsonAtomic(transcriptPath(sessionId), {
-      sessionId,
-      updatedAt: Date.now(),
-      items: Array.isArray(items) ? items : [],
-    });
+    const copy = Array.isArray(items) ? items.slice() : [];
+    transcriptCache.set(sessionId, copy);
+    flushTranscript(sessionId);
   }
 
-  function appendItem(sessionId, item) {
+  function appendItem(sessionId, item, { flush = true, touchIndex = true } = {}) {
     const items = readTranscript(sessionId);
     const idx = item?.id ? items.findIndex((x) => x.id === item.id) : -1;
     if (idx >= 0) {
@@ -365,9 +406,16 @@ export function createSessionStore(dataDir) {
     } else {
       items.push(item);
     }
-    saveTranscript(sessionId, items);
-    update(sessionId, {});
-    return items;
+    transcriptCache.set(sessionId, items);
+    if (flush) {
+      flushTranscript(sessionId);
+    } else {
+      scheduleFlush(sessionId);
+    }
+    if (touchIndex) {
+      update(sessionId, {});
+    }
+    return items.slice();
   }
 
   return {
@@ -379,5 +427,7 @@ export function createSessionStore(dataDir) {
     readTranscript,
     saveTranscript,
     appendItem,
+    flushTranscript,
+    flushAll,
   };
 }

@@ -74,6 +74,23 @@ test('SessionStore persists metadata + transcripts per workspace and handles cor
     sessions.delete(s1.sessionId);
     assert.equal(sessions.get(s1.sessionId), null);
 
+    // Coalesced streaming writes: flush:false keeps live cache updated without immediate disk rewrite until flushTranscript()
+    const s2 = sessions.create({ agentId: 'claude', cwd: '/repo-c', title: 'Stream', modeId: 'ask' });
+    const initialUpdatedAt = s2.updatedAt;
+    for (let i = 0; i < 20; i++) {
+      sessions.appendItem(
+        s2.sessionId,
+        { id: 'asst-1', kind: 'assistant', text: 'x'.repeat(i + 1), streaming: true },
+        { flush: false, touchIndex: false },
+      );
+    }
+    assert.equal(sessions.readTranscript(s2.sessionId)[0].text.length, 20);
+    assert.equal(sessions.get(s2.sessionId).updatedAt, initialUpdatedAt);
+    sessions.flushTranscript(s2.sessionId);
+    const reloaded = createSessionStore(dir).readTranscript(s2.sessionId);
+    assert.equal(reloaded[0].text.length, 20);
+    sessions.flushAll();
+
     writeFileSync(path.join(dir, 'sessions.json'), '{corrupt');
     assert.deepEqual(sessions.list(), []);
   } finally {

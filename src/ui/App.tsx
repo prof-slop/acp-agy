@@ -232,7 +232,37 @@ export function App() {
 
           const events = Array.isArray(res.events) ? res.events : [];
           for (const evt of events) {
-            if (evt.type === 'session/item' && evt.payload?.item) {
+            if (evt.type === 'session/delta' && evt.payload?.id) {
+              const sid = evt.payload.sessionId;
+              if (activeSessionRef.current?.sessionId === sid) {
+                const { id, turnId, kind, agentId, delta, durationMs, streaming } = evt.payload;
+                setTranscript((prev) => {
+                  const idx = prev.findIndex((x) => x.id === id);
+                  if (idx >= 0) {
+                    const next = prev.slice();
+                    next[idx] = {
+                      ...next[idx],
+                      text: `${next[idx].text || ''}${delta || ''}`,
+                      ...(durationMs !== undefined ? { durationMs } : {}),
+                      streaming: Boolean(streaming),
+                    };
+                    return next;
+                  }
+                  return [
+                    ...prev,
+                    {
+                      id,
+                      turnId,
+                      kind,
+                      agentId,
+                      text: String(delta || ''),
+                      durationMs,
+                      streaming: Boolean(streaming),
+                    },
+                  ];
+                });
+              }
+            } else if (evt.type === 'session/item' && evt.payload?.item) {
               const sid = evt.payload.sessionId;
               if (activeSessionRef.current?.sessionId === sid) {
                 const incoming = evt.payload.item as TranscriptItem;

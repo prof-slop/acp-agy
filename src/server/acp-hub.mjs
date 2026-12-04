@@ -104,8 +104,8 @@ export function createAcpHub({
     return out;
   }
 
-  function updateTranscriptItem(sessionId, item) {
-    sessionStore.appendItem(sessionId, item);
+  function updateTranscriptItem(sessionId, item, opts = {}) {
+    sessionStore.appendItem(sessionId, item, opts);
     eventBus.push('session/item', { sessionId, item });
   }
 
@@ -169,12 +169,26 @@ export function createAcpHub({
           turn.thoughtText = '';
         }
         turn.thoughtText += delta;
-        updateTranscriptItem(localSessionId, {
+        const durationMs = Date.now() - turn.thoughtStartedAt;
+        sessionStore.appendItem(
+          localSessionId,
+          {
+            id: turn.currentThoughtId,
+            turnId: turn.turnId,
+            kind: 'thought',
+            text: turn.thoughtText,
+            durationMs,
+            streaming: true,
+          },
+          { flush: false, touchIndex: false },
+        );
+        eventBus.push('session/delta', {
+          sessionId: localSessionId,
           id: turn.currentThoughtId,
           turnId: turn.turnId,
           kind: 'thought',
-          text: turn.thoughtText,
-          durationMs: Date.now() - turn.thoughtStartedAt,
+          delta,
+          durationMs,
           streaming: true,
         });
       }
@@ -187,25 +201,42 @@ export function createAcpHub({
       if (turn) {
         if (turn.currentThoughtId && !turn.thoughtClosed) {
           turn.thoughtClosed = true;
-          updateTranscriptItem(localSessionId, {
-            id: turn.currentThoughtId,
-            turnId: turn.turnId,
-            kind: 'thought',
-            text: turn.thoughtText,
-            durationMs: Date.now() - turn.thoughtStartedAt,
-            streaming: false,
-          });
+          updateTranscriptItem(
+            localSessionId,
+            {
+              id: turn.currentThoughtId,
+              turnId: turn.turnId,
+              kind: 'thought',
+              text: turn.thoughtText,
+              durationMs: Date.now() - turn.thoughtStartedAt,
+              streaming: false,
+            },
+            { flush: true, touchIndex: false },
+          );
         }
         if (!turn.currentAssistantId) {
           turn.currentAssistantId = `asst_${turn.turnId}_${turn.seq++}`;
         }
         turn.responseText += delta;
-        updateTranscriptItem(localSessionId, {
+        sessionStore.appendItem(
+          localSessionId,
+          {
+            id: turn.currentAssistantId,
+            turnId: turn.turnId,
+            kind: 'assistant',
+            agentId,
+            text: turn.responseText,
+            streaming: true,
+          },
+          { flush: false, touchIndex: false },
+        );
+        eventBus.push('session/delta', {
+          sessionId: localSessionId,
           id: turn.currentAssistantId,
           turnId: turn.turnId,
           kind: 'assistant',
           agentId,
-          text: turn.responseText,
+          delta,
           streaming: true,
         });
         turn.notifyProgress(`Streaming response (${turn.responseText.length} chars)`);
@@ -713,14 +744,21 @@ export function createAcpHub({
           });
         }
         if (turn.currentAssistantId) {
-          updateTranscriptItem(session.sessionId, {
-            id: turn.currentAssistantId,
-            turnId,
-            kind: 'assistant',
-            agentId: session.agentId,
-            text: turn.responseText,
-            streaming: false,
-          });
+          updateTranscriptItem(
+            session.sessionId,
+            {
+              id: turn.currentAssistantId,
+              turnId,
+              kind: 'assistant',
+              agentId: session.agentId,
+              text: turn.responseText,
+              streaming: false,
+            },
+            { flush: true, touchIndex: true },
+          );
+        } else {
+          sessionStore.flushTranscript?.(session.sessionId);
+          sessionStore.update(session.sessionId, {});
         }
         if (turn.headlessBlockedReason) {
           turn.status = 'needs_permission';
@@ -753,14 +791,21 @@ export function createAcpHub({
           });
         }
         if (turn.currentAssistantId) {
-          updateTranscriptItem(session.sessionId, {
-            id: turn.currentAssistantId,
-            turnId,
-            kind: 'assistant',
-            agentId: session.agentId,
-            text: turn.responseText,
-            streaming: false,
-          });
+          updateTranscriptItem(
+            session.sessionId,
+            {
+              id: turn.currentAssistantId,
+              turnId,
+              kind: 'assistant',
+              agentId: session.agentId,
+              text: turn.responseText,
+              streaming: false,
+            },
+            { flush: true, touchIndex: true },
+          );
+        } else {
+          sessionStore.flushTranscript?.(session.sessionId);
+          sessionStore.update(session.sessionId, {});
         }
         activeTurns.delete(session.sessionId);
         const result = buildTurnResult(turn);
@@ -1053,6 +1098,7 @@ export function createAcpHub({
   }
 
   function close() {
+    sessionStore.flushAll?.();
     for (const conn of connections.values()) {
       conn.close();
     }

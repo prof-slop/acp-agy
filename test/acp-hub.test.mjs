@@ -132,6 +132,11 @@ test('delegatePrompt returns running after bounded waitSec and waitForTurn finis
     assert.equal(final.status, 'completed');
     assert.match(final.responseText, /chunk-0/);
     assert.ok(progressEvents.length > 0);
+    // Streaming chunks must emit lightweight session/delta events instead of cumulative full-text session/item snapshots
+    const polledAll = await ctx.hub.poll({ afterSeq: 0, timeoutMs: 60, viewId: 'delta-check' });
+    const deltas = polledAll.events.filter((e) => e.type === 'session/delta' && e.payload.kind === 'assistant');
+    assert.ok(deltas.length >= 2, 'Expected session/delta events during multi-chunk stream');
+    assert.ok(deltas.every((e) => typeof e.payload.delta === 'string' && e.payload.delta.length < 30));
   } finally {
     ctx.cleanup();
   }
