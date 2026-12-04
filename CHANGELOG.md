@@ -21,6 +21,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 
 ### Fixed
 - Reset the transcript to the bottom (sticky flag restored) and focused the composer textarea whenever the active session id changes, via new `sessionKey` (`Transcript`) and `focusKey` (`Composer`) props (`#23`).
+- Composer now takes focus only on user-initiated session switches (picking a session, new session, switching agent) through a `focusSeq` counter that never fires on mount, so Gemini delegation, workspace sync, and opening the pane no longer pull keyboard focus out of Antigravity's chat; `focusKey` was replaced (`#23`, `fa7f2b4`).
 - Capped tool rendering in `Transcript.tsx`: detail content mounts only while the `<details>` is open, diffs show the first 200 lines and output the first 20,000 chars with "Show N more lines" / "Show full output" buttons (helpers in `src/ui/truncate.ts`) (`#19`, `fe47e4f`).
 - Added live tool status in `Transcript.tsx`: a `prefers-reduced-motion`-aware spinner for `in_progress`/`pending` tools, colored `✓`/`✗` glyphs, failed tools auto-opened once via ref (still user-collapsible), and a "N tools · M running" group summary (`#18`, `8a727ef`).
 - Wrapped `onSwitchWorkspaceNow` in `src/ui/App.tsx` (`() => refreshBootstrap(null)`) so clicking "Switch" no longer passes a React `MouseEvent` as `overrideCwd` (`#6`, `19c4bf7`).
