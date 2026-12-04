@@ -74,3 +74,42 @@ test('EventBus streams events to long-pollers, tracks UI liveness, and resolves/
   const cleanPoll = await smallBus.poll(7, 50, 'v-gap');
   assert.equal(cleanPoll.truncated, false);
 });
+
+test('EventBus coalesces rapid streaming pushes into one poll wakeup (#13)', async () => {
+  const bus = createEventBus({ wakeDelayMs: 40 });
+  const pollPromise = bus.poll(0, 2000, 'v-batch');
+  const started = Date.now();
+  for (let i = 0; i < 25; i++) bus.push('session/delta', { sessionId: 's1', text: String(i) });
+  const polled = await pollPromise;
+  assert.equal(polled.events.length, 25);
+  assert.ok(Date.now() - started >= 25, 'wake should be delayed to batch events');
+  assert.equal(bus.getSeq(), 25);
+});
+
+test('EventBus wakes pollers immediately for permission, status, and turn events (#13)', async () => {
+  const bus = createEventBus({ wakeDelayMs: 500 });
+  for (const type of ['permission/requested', 'permission/resolved', 'agent/status', 'turn/completed']) {
+    const cursor = bus.getSeq();
+    const pollPromise = bus.poll(cursor, 5000, 'v-fast');
+    const started = Date.now();
+    bus.push(type, {});
+    const polled = await pollPromise;
+    assert.equal(polled.events[0].type, type);
+    assert.ok(Date.now() - started < 200, `${type} should wake immediately`);
+  }
+  // A pending delayed wake is flushed early by an urgent event.
+  const cursor = bus.getSeq();
+  const pollPromise = bus.poll(cursor, 5000, 'v-fast');
+  const started = Date.now();
+  bus.push('session/delta', { text: 'a' });
+  bus.push('turn/completed', {});
+  const polled = await pollPromise;
+  assert.deepEqual(polled.events.map((e) => e.type), ['session/delta', 'turn/completed']);
+  assert.ok(Date.now() - started < 200);
+});
+
+test('EventBus poll timeout still resolves with no events when wake delay is set (#13)', async () => {
+  const bus = createEventBus({ wakeDelayMs: 40 });
+  const polled = await bus.poll(0, 60, 'v-timeout');
+  assert.equal(polled.events.length, 0);
+});

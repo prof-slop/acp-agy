@@ -1,4 +1,8 @@
-export function createEventBus({ maxEvents = 1000 } = {}) {
+// High-frequency streaming events that may be coalesced into one poll response.
+// Everything else (permissions, agent status, turn lifecycle, session changes) wakes pollers immediately.
+const COALESCED_EVENT_TYPES = new Set(['session/delta', 'session/item']);
+
+export function createEventBus({ maxEvents = 1000, wakeDelayMs = 40 } = {}) {
   let seq = 0;
   let nextPermId = 1;
   const events = [];
@@ -6,7 +10,26 @@ export function createEventBus({ maxEvents = 1000 } = {}) {
   const pendingPermissions = new Map();
   const pollerLastSeen = new Map();
 
+  let wakeTimer = null;
+
+  function clearWakeTimer() {
+    if (wakeTimer) {
+      clearTimeout(wakeTimer);
+      wakeTimer = null;
+    }
+  }
+
+  function scheduleWake() {
+    if (wakeTimer || waiters.size === 0) return;
+    wakeTimer = setTimeout(() => {
+      wakeTimer = null;
+      wakeWaiters();
+    }, wakeDelayMs);
+    wakeTimer.unref?.();
+  }
+
   function wakeWaiters() {
+    clearWakeTimer();
     if (waiters.size === 0) return;
     const current = Array.from(waiters);
     waiters.clear();
@@ -42,7 +65,8 @@ export function createEventBus({ maxEvents = 1000 } = {}) {
     if (events.length > maxEvents) {
       events.splice(0, events.length - maxEvents);
     }
-    wakeWaiters();
+    if (wakeDelayMs > 0 && COALESCED_EVENT_TYPES.has(type)) scheduleWake();
+    else wakeWaiters();
     return event;
   }
 
