@@ -1,13 +1,13 @@
 import {
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { readdir, readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,6 +23,77 @@ const IGNORED_DIRS = new Set([
   '.cache',
   '.turbo',
 ]);
+
+function compileGitignorePattern(rawLine) {
+  let line = String(rawLine || '').replace(/\r$/, '');
+  if (!line.trim() || line.trimStart().startsWith('#')) return null;
+  let negated = false;
+  if (line.startsWith('!')) {
+    negated = true;
+    line = line.slice(1);
+  }
+  if (line.startsWith('\\#') || line.startsWith('\\!')) {
+    line = line.slice(1);
+  }
+  line = line.replace(/\s+$/, '');
+  if (!line) return null;
+
+  const dirOnly = line.endsWith('/');
+  if (dirOnly) line = line.slice(0, -1);
+  if (!line) return null;
+
+  const anchored = line.startsWith('/');
+  if (anchored) line = line.slice(1);
+  const hasSlash = anchored || line.includes('/');
+
+  let reStr = '';
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (ch === '*' && line[i + 1] === '*') {
+      if (line[i + 2] === '/') {
+        reStr += '(?:.*/)?';
+        i += 3;
+      } else {
+        reStr += '.*';
+        i += 2;
+      }
+    } else if (ch === '*') {
+      reStr += '[^/]*';
+      i += 1;
+    } else if (ch === '?') {
+      reStr += '[^/]';
+      i += 1;
+    } else if ('\\^$.|+()[]{}'.includes(ch)) {
+      reStr += `\\${ch}`;
+      i += 1;
+    } else {
+      reStr += ch;
+      i += 1;
+    }
+  }
+  return { negated, dirOnly, hasSlash, regex: new RegExp(`^${reStr}$`) };
+}
+
+function createGitignoreMatcher(gitignoreText) {
+  const rules = String(gitignoreText || '')
+    .split('\n')
+    .map(compileGitignorePattern)
+    .filter(Boolean);
+  if (rules.length === 0) return () => false;
+
+  return (relPath, baseName, isDir) => {
+    let ignored = false;
+    for (const rule of rules) {
+      if (rule.dirOnly && !isDir) continue;
+      const target = rule.hasSlash ? relPath : baseName;
+      if (rule.regex.test(target)) {
+        ignored = !rule.negated;
+      }
+    }
+    return ignored;
+  };
+}
 
 function normalizeNonEmpty(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
@@ -129,10 +200,17 @@ export function createPrefsStore(dataDir, { onDiskRead } = {}) {
   return { load, save };
 }
 
-export function createWorkspaceStore(dataDir, prefsStore, fallbackCwd = os.homedir()) {
+export function createWorkspaceStore(
+  dataDir,
+  prefsStore,
+  fallbackCwd = os.homedir(),
+  { fileCacheTtlMs = 5_000, onFileScan } = {},
+) {
   const hookFilePath = path.join(dataDir, 'active-workspace.json');
   let cachedMtimeMs = -1;
   let cachedHook = null;
+  const fileListCache = new Map();
+  const inflightFileScans = new Map();
 
   function getHookWorkspace() {
     try {
@@ -228,12 +306,16 @@ export function createWorkspaceStore(dataDir, prefsStore, fallbackCwd = os.homed
     return getActiveState();
   }
 
-  function searchFiles(cwd, query = '', limit = 30) {
-    const root = normalizeNonEmpty(cwd);
-    if (!root || !existsSync(root)) return [];
-    const maxResults = Math.max(1, Math.min(100, Number(limit) || 30));
-    const q = String(query || '').trim().toLowerCase();
-    const matches = [];
+  async function scanWorkspaceFiles(root) {
+    if (typeof onFileScan === 'function') onFileScan(root);
+    let gitignoreText = '';
+    try {
+      gitignoreText = await readFile(path.join(root, '.gitignore'), 'utf8');
+    } catch {
+      gitignoreText = '';
+    }
+    const isIgnored = createGitignoreMatcher(gitignoreText);
+    const files = [];
     const stack = [''];
     let scanned = 0;
     const maxScan = 2000;
@@ -243,7 +325,7 @@ export function createWorkspaceStore(dataDir, prefsStore, fallbackCwd = os.homed
       const absDir = relDir ? path.join(root, relDir) : root;
       let entries;
       try {
-        entries = readdirSync(absDir, { withFileTypes: true });
+        entries = await readdir(absDir, { withFileTypes: true });
       } catch {
         continue;
       }
@@ -251,22 +333,64 @@ export function createWorkspaceStore(dataDir, prefsStore, fallbackCwd = os.homed
         if (scanned >= maxScan) break;
         scanned += 1;
         const name = entry.name;
+        const relPath = relDir ? `${relDir}/${name}` : name;
         if (entry.isDirectory()) {
-          if (IGNORED_DIRS.has(name)) continue;
-          stack.push(relDir ? `${relDir}/${name}` : name);
+          if (IGNORED_DIRS.has(name) || isIgnored(relPath, name, true)) continue;
+          stack.push(relPath);
         } else if (entry.isFile() || entry.isSymbolicLink()) {
-          const relPath = relDir ? `${relDir}/${name}` : name;
-          if (!q) {
-            matches.push({ relPath, score: 3 });
-          } else {
-            const lowerRel = relPath.toLowerCase();
-            const lowerBase = name.toLowerCase();
-            if (lowerBase === q) matches.push({ relPath, score: 0 });
-            else if (lowerBase.startsWith(q)) matches.push({ relPath, score: 1 });
-            else if (lowerBase.includes(q)) matches.push({ relPath, score: 2 });
-            else if (lowerRel.includes(q)) matches.push({ relPath, score: 3 });
-          }
+          if (isIgnored(relPath, name, false)) continue;
+          files.push({
+            relPath,
+            lowerRel: relPath.toLowerCase(),
+            lowerBase: name.toLowerCase(),
+          });
         }
+      }
+    }
+    return files;
+  }
+
+  async function getCachedWorkspaceFiles(root) {
+    const resolved = path.resolve(root);
+    const now = Date.now();
+    const cached = fileListCache.get(resolved);
+    if (cached && now - cached.ts < fileCacheTtlMs) {
+      return cached.files;
+    }
+    let inflight = inflightFileScans.get(resolved);
+    if (!inflight) {
+      inflight = scanWorkspaceFiles(resolved)
+        .then((files) => {
+          fileListCache.set(resolved, { files, ts: Date.now() });
+          return files;
+        })
+        .finally(() => {
+          inflightFileScans.delete(resolved);
+        });
+      inflightFileScans.set(resolved, inflight);
+    }
+    return inflight;
+  }
+
+  async function searchFiles(cwd, query = '', limit = 30) {
+    const root = normalizeNonEmpty(cwd);
+    if (!root || !existsSync(root)) return [];
+    const maxResults = Math.max(1, Math.min(100, Number(limit) || 30));
+    const q = String(query || '').trim().toLowerCase();
+    const files = await getCachedWorkspaceFiles(root);
+    const matches = [];
+
+    for (const file of files) {
+      if (!q) {
+        matches.push({ relPath: file.relPath, score: 3 });
+      } else if (file.lowerBase === q) {
+        matches.push({ relPath: file.relPath, score: 0 });
+      } else if (file.lowerBase.startsWith(q)) {
+        matches.push({ relPath: file.relPath, score: 1 });
+      } else if (file.lowerBase.includes(q)) {
+        matches.push({ relPath: file.relPath, score: 2 });
+      } else if (file.lowerRel.includes(q)) {
+        matches.push({ relPath: file.relPath, score: 3 });
       }
     }
 

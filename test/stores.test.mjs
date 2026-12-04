@@ -23,7 +23,7 @@ test('PrefsStore defaults to ask mode, persists mode globally across reloads, an
   }
 });
 
-test('WorkspaceStore resolves pinned > hook > saved > fallback and filters ignored dirs in searchFiles', () => {
+test('WorkspaceStore resolves pinned > hook > saved > fallback and filters ignored dirs in searchFiles', async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-ws-'));
   const repo = path.join(dir, 'repo');
   mkdirSync(path.join(repo, 'src'), { recursive: true });
@@ -50,7 +50,7 @@ test('WorkspaceStore resolves pinned > hook > saved > fallback and filters ignor
     ws.clearManualPin();
     assert.equal(ws.getActiveState().cwd, repo);
 
-    const files = ws.searchFiles(repo, 'index', 20);
+    const files = await ws.searchFiles(repo, 'index', 20);
     assert.deepEqual(files, ['src/index.ts']);
 
     writeFileSync(path.join(dir, 'active-workspace.json'), 'not json');
@@ -157,6 +157,64 @@ test('SessionStore.appendItem updates in place via id map, returns stored item, 
     assert.equal(transcript[0].text, 'hello');
     assert.equal(transcript[1].status, 'completed');
     assert.equal(sessions.get(s.sessionId).updatedAt, indexBefore, 'sessions.json index must not be touched when touchIndex=false');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('WorkspaceStore.searchFiles is async, honors .gitignore patterns + negation, and caches per-cwd (#7)', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-gi-'));
+  const repo = path.join(dir, 'repo');
+  mkdirSync(path.join(repo, 'src'), { recursive: true });
+  mkdirSync(path.join(repo, 'ignored-dir'), { recursive: true });
+  mkdirSync(path.join(repo, 'sub'), { recursive: true });
+  writeFileSync(
+    path.join(repo, '.gitignore'),
+    [
+      '# comment line',
+      '',
+      '*.log',
+      '!keep.log',
+      'ignored-dir/',
+      '/root-only.txt',
+    ].join('\n'),
+  );
+  writeFileSync(path.join(repo, 'src', 'app.ts'), 'export {};');
+  writeFileSync(path.join(repo, 'debug.log'), 'ignored');
+  writeFileSync(path.join(repo, 'keep.log'), 'kept');
+  writeFileSync(path.join(repo, 'ignored-dir', 'secret.ts'), 'ignored');
+  writeFileSync(path.join(repo, 'root-only.txt'), 'ignored');
+  writeFileSync(path.join(repo, 'sub', 'root-only.txt'), 'kept');
+
+  try {
+    let scans = 0;
+    const prefs = createPrefsStore(dir);
+    const ws = createWorkspaceStore(dir, prefs, repo, {
+      fileCacheTtlMs: 120,
+      onFileScan: () => { scans += 1; },
+    });
+
+    const p = ws.searchFiles(repo, '', 50);
+    assert.equal(typeof p?.then, 'function', 'searchFiles must return a Promise');
+    const all = await p;
+    assert.equal(scans, 1);
+
+    assert.ok(all.includes('src/app.ts'));
+    assert.ok(all.includes('keep.log'), 'negated !keep.log should be included');
+    assert.ok(all.includes('sub/root-only.txt'), 'anchored /root-only.txt should not ignore nested file');
+    assert.ok(!all.includes('debug.log'), '*.log should be ignored');
+    assert.ok(!all.includes('ignored-dir/secret.ts'), 'ignored-dir/ should be ignored');
+    assert.ok(!all.includes('root-only.txt'), '/root-only.txt should be ignored');
+
+    // Cached query within TTL should not rescan disk
+    const filtered = await ws.searchFiles(repo, 'app', 10);
+    assert.deepEqual(filtered, ['src/app.ts']);
+    assert.equal(scans, 1);
+
+    // After TTL expires, rescan happens
+    await new Promise((r) => setTimeout(r, 150));
+    await ws.searchFiles(repo, 'keep', 10);
+    assert.equal(scans, 2);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

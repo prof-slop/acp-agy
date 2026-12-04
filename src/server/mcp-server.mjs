@@ -482,7 +482,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, appHtmlPath = D
 
       if (name === 'acp_workspace_files') {
         const targetCwd = args.cwd || workspaceStore.getActiveState().cwd;
-        const files = workspaceStore.searchFiles(targetCwd, args.query || '', args.limit || 30);
+        const files = await workspaceStore.searchFiles(targetCwd, args.query || '', args.limit || 30);
         return {
           content: [{ type: 'text', text: `Found ${files.length} files.` }],
           structuredContent: { cwd: targetCwd, files },
