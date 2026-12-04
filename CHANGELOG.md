@@ -20,6 +20,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 - Converted `workspaceStore.searchFiles` to async (`fs/promises`), added a 5 s per-`cwd` file-list cache with in-flight deduplication, and added root `.gitignore` parsing (directory patterns, globs, anchored paths, and negation rules) (`#7`, `8d31909`).
 
 ### Fixed
+- Capped tool rendering in `Transcript.tsx`: detail content mounts only while the `<details>` is open, diffs show the first 200 lines and output the first 20,000 chars with "Show N more lines" / "Show full output" buttons (helpers in `src/ui/truncate.ts`) (`#19`, `fe47e4f`).
 - Added live tool status in `Transcript.tsx`: a `prefers-reduced-motion`-aware spinner for `in_progress`/`pending` tools, colored `✓`/`✗` glyphs, failed tools auto-opened once via ref (still user-collapsible), and a "N tools · M running" group summary (`#18`, `8a727ef`).
 - Wrapped `onSwitchWorkspaceNow` in `src/ui/App.tsx` (`() => refreshBootstrap(null)`) so clicking "Switch" no longer passes a React `MouseEvent` as `overrideCwd` (`#6`, `19c4bf7`).
 - Stripped inherited `ANTIGRAVITY_*` host env vars in `createTerminal` (while allowing explicit `params.env` overrides), required explicit `shell: true` instead of guessing from whitespace, and capped `readTextFile` output at `maxReadBytes` (default 256 KB) with a truncation notice (`#8`, `831ae71`).
