@@ -14,6 +14,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 - Added `oldestSeq` and `truncated` indicators to `EventBus.poll()` / `acp_poll` and forced UI re-bootstrap in `src/ui/App.tsx` whenever the event ring drops events behind the client cursor (`#2`, `5363ba5`).
 - Invalidated `agentMetaCache` on ACP child process exit and hub shutdown so models, modes, and commands re-probe cleanly after restarts (`#3`, `3a2b95c`).
 - Closed temporary ACP probe sessions (`AcpConnection.closeSession`) immediately after reading capabilities in `probeAgent` (`#4`, `e20e683`).
+- Declared `zod` (`^4.0.0`) explicitly in `package.json` dependencies instead of relying on transitive hoisting (`#5`, `ef39c12`).
 
 ## [0.1.0] - 2026-12-05
 
