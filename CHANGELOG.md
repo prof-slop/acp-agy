@@ -5,6 +5,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 ## [Unreleased]
 
 ### Added
+- Headless ACP runner CLI (`scripts/acp-run.mjs`, exposed via `package.json` `bin.acp-run` and `npm run acp`) and companion plugin skill (`skills/acp-headless/SKILL.md`) for running Claude Code, Codex, OpenCode, and custom ACP agents directly via `run_command` with native Antigravity background wakeup, workspace write-boundary enforcement, live stderr progress, clean JSON stdout, native TUI `resumeCommand` hints, and `Workspace: "share"` parallel worktree compatibility (`#35`, `7890959`).
 - Loopback HTTP SSE server (`src/server/sse-server.mjs`, bound strictly to `127.0.0.1` with per-process secret token, 8 s `: ping` heartbeat keeping UI poller liveness active, `connectDomains` resource CSP metadata, and `acp_bootstrap` `sse` config) with `EventSource` streaming and automatic `acp_poll` fallback in `src/ui/App.tsx` so live ACP updates stream during blocking `acp_delegate`/`acp_wait` calls (`#30`, `f3e0152`).
 - GitHub Issues workflow CLI (`scripts/gh-issues.mjs`) and mandatory post-fix documentation commit rules in `AGENTS.md`.
 
