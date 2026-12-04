@@ -35,16 +35,26 @@ function writeJsonAtomic(filePath, data) {
   renameSync(tmp, filePath);
 }
 
-function readJsonSafe(filePath, fallback) {
+function statSignature(filePath) {
+  try {
+    const st = statSync(filePath);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return null;
+  }
+}
+
+function readJsonSafe(filePath, fallback, onDiskRead) {
   try {
     if (!existsSync(filePath)) return fallback;
+    if (typeof onDiskRead === 'function') onDiskRead(filePath);
     return JSON.parse(readFileSync(filePath, 'utf8'));
   } catch {
     return fallback;
   }
 }
 
-export function createPrefsStore(dataDir) {
+export function createPrefsStore(dataDir, { onDiskRead } = {}) {
   const filePath = path.join(dataDir, 'prefs.json');
   const defaults = {
     agent: 'claude',
@@ -53,11 +63,24 @@ export function createPrefsStore(dataDir) {
     cwd: null,
     pinnedCwd: null,
   };
+  let cachedSig = undefined;
+  let cachedPrefs = null;
 
   function load() {
-    const parsed = readJsonSafe(filePath, null);
+    const sig = statSignature(filePath);
+    if (sig === cachedSig && cachedPrefs !== null) {
+      return { ...cachedPrefs, modelsByAgent: { ...cachedPrefs.modelsByAgent } };
+    }
+    if (sig === null) {
+      cachedSig = null;
+      cachedPrefs = { ...defaults, modelsByAgent: {} };
+      return { ...cachedPrefs, modelsByAgent: {} };
+    }
+    const parsed = readJsonSafe(filePath, null, onDiskRead);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { ...defaults, modelsByAgent: {} };
+      cachedSig = sig;
+      cachedPrefs = { ...defaults, modelsByAgent: {} };
+      return { ...cachedPrefs, modelsByAgent: {} };
     }
     const rawModels = parsed.modelsByAgent && typeof parsed.modelsByAgent === 'object' && !Array.isArray(parsed.modelsByAgent)
       ? parsed.modelsByAgent
@@ -67,13 +90,16 @@ export function createPrefsStore(dataDir) {
       const cleaned = normalizeNonEmpty(v);
       if (k && cleaned) modelsByAgent[k] = cleaned;
     }
-    return {
+    const normalized = {
       agent: normalizeNonEmpty(parsed.agent) || defaults.agent,
       mode: normalizeNonEmpty(parsed.mode) || defaults.mode,
       modelsByAgent,
       cwd: normalizeNonEmpty(parsed.cwd),
       pinnedCwd: normalizeNonEmpty(parsed.pinnedCwd),
     };
+    cachedSig = sig;
+    cachedPrefs = normalized;
+    return { ...normalized, modelsByAgent: { ...normalized.modelsByAgent } };
   }
 
   function save(patch = {}) {
@@ -95,6 +121,8 @@ export function createPrefsStore(dataDir) {
       pinnedCwd: patch.pinnedCwd !== undefined ? normalizeNonEmpty(patch.pinnedCwd) : current.pinnedCwd,
     };
     writeJsonAtomic(filePath, next);
+    cachedPrefs = { ...next, modelsByAgent: { ...next.modelsByAgent } };
+    cachedSig = statSignature(filePath);
     return next;
   }
 
@@ -148,9 +176,7 @@ export function createWorkspaceStore(dataDir, prefsStore, fallbackCwd = os.homed
     }
   }
 
-  function listRecentWorkspaces() {
-    const prefs = prefsStore.load();
-    const hook = getHookWorkspace();
+  function listRecentWorkspaces(prefs = prefsStore.load(), hook = getHookWorkspace()) {
     const out = [];
     const seen = new Set();
     const add = (p) => {
@@ -185,7 +211,7 @@ export function createWorkspaceStore(dataDir, prefsStore, fallbackCwd = os.homed
       pinned,
       autoSynced: !pinned && Boolean(hookCwd),
       hookCwd,
-      recentWorkspaces: listRecentWorkspaces(),
+      recentWorkspaces: listRecentWorkspaces(prefs, hook),
       updatedAt: hook?.updatedAt ?? null,
     };
   }
@@ -258,20 +284,36 @@ export function createWorkspaceStore(dataDir, prefsStore, fallbackCwd = os.homed
   };
 }
 
-export function createSessionStore(dataDir, { flushDelayMs = 250 } = {}) {
+export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } = {}) {
   const indexPath = path.join(dataDir, 'sessions.json');
   const transcriptsDir = path.join(dataDir, 'transcripts');
   const transcriptCache = new Map();
   const pendingFlushTimers = new Map();
+  let cachedIndexSig = undefined;
+  let cachedIndex = null;
 
   function loadIndex() {
-    const parsed = readJsonSafe(indexPath, null);
-    if (!parsed || !Array.isArray(parsed.sessions)) return [];
-    return parsed.sessions.filter((s) => s && typeof s === 'object' && typeof s.sessionId === 'string');
+    const sig = statSignature(indexPath);
+    if (sig === cachedIndexSig && cachedIndex !== null) {
+      return cachedIndex;
+    }
+    if (sig === null) {
+      cachedIndexSig = null;
+      cachedIndex = [];
+      return cachedIndex;
+    }
+    const parsed = readJsonSafe(indexPath, null, onDiskRead);
+    cachedIndexSig = sig;
+    cachedIndex = parsed && Array.isArray(parsed.sessions)
+      ? parsed.sessions.filter((s) => s && typeof s === 'object' && typeof s.sessionId === 'string')
+      : [];
+    return cachedIndex;
   }
 
   function saveIndex(sessions) {
+    cachedIndex = sessions;
     writeJsonAtomic(indexPath, { sessions });
+    cachedIndexSig = statSignature(indexPath);
   }
 
   function transcriptPath(sessionId) {
@@ -316,7 +358,7 @@ export function createSessionStore(dataDir, { flushDelayMs = 250 } = {}) {
   function list(cwd = null) {
     const all = loadIndex();
     const target = normalizeNonEmpty(cwd) ? path.resolve(cwd) : null;
-    const filtered = target ? all.filter((s) => path.resolve(s.cwd || '') === target) : all;
+    const filtered = target ? all.filter((s) => path.resolve(s.cwd || '') === target) : all.slice();
     return filtered.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   }
 

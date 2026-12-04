@@ -322,3 +322,53 @@ test('deleteSession prunes lastTurnResults so waitForTurn no longer returns dele
     ctx.cleanup();
   }
 });
+
+test('hub.poll performs no disk reads on prefs/sessions when unchanged and avoids redundant getActiveState (#15)', async () => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'acp-poll-cache-'));
+  const repo = path.join(dataDir, 'repo');
+  writeFileSync(
+    path.join(dataDir, 'agents.json'),
+    JSON.stringify({
+      agents: [{ id: 'mock-a', name: 'Mock A', command: process.execPath, args: [path.resolve('test/mock-acp-agent.mjs')] }],
+    }),
+  );
+  let prefsDiskReads = 0;
+  let sessionDiskReads = 0;
+  const prefsStore = createPrefsStore(dataDir, { onDiskRead: () => { prefsDiskReads += 1; } });
+  prefsStore.save({ agent: 'mock-a', mode: 'ask' });
+  const workspaceStore = createWorkspaceStore(dataDir, prefsStore, repo);
+  const sessionStore = createSessionStore(dataDir, { onDiskRead: () => { sessionDiskReads += 1; } });
+  const agentRegistry = createAgentRegistry({ pluginRoot: path.resolve('.'), dataDir });
+  const eventBus = createEventBus();
+
+  let getActiveStateCalls = 0;
+  const origGetActive = workspaceStore.getActiveState;
+  const trackedWs = {
+    ...workspaceStore,
+    getActiveState: () => {
+      getActiveStateCalls += 1;
+      return origGetActive();
+    },
+  };
+
+  const hub = createAcpHub({ prefsStore, workspaceStore: trackedWs, sessionStore, agentRegistry, eventBus });
+  try {
+    await hub.createSession({ agentId: 'mock-a', cwd: repo, focus: true });
+    // Warm caches
+    hub.bootstrap();
+    const prefsBefore = prefsDiskReads;
+    const sessBefore = sessionDiskReads;
+    getActiveStateCalls = 0;
+
+    // Trigger an event so poll returns immediately
+    eventBus.push('session/delta', { sessionId: 'x', id: 'd1', delta: 'a' });
+    await hub.poll({ afterSeq: 0, timeoutMs: 200, viewId: 'perf-v' });
+
+    assert.equal(prefsDiskReads, prefsBefore, 'poll must not read prefs.json from disk when unchanged');
+    assert.equal(sessionDiskReads, sessBefore, 'poll must not read sessions.json from disk when unchanged');
+    assert.equal(getActiveStateCalls, 1, 'poll should compute getActiveState once when returning events');
+  } finally {
+    hub.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

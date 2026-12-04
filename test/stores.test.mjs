@@ -97,3 +97,39 @@ test('SessionStore persists metadata + transcripts per workspace and handles cor
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('PrefsStore and SessionStore cache in memory and invalidate on external mtime/size changes (#15)', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-cache-'));
+  try {
+    let prefsReads = 0;
+    const prefs = createPrefsStore(dir, { onDiskRead: () => { prefsReads += 1; } });
+    prefs.save({ mode: 'auto', agent: 'codex' });
+    const readsAfterSave = prefsReads;
+    for (let i = 0; i < 10; i++) {
+      assert.equal(prefs.load().mode, 'auto');
+    }
+    assert.equal(prefsReads, readsAfterSave, 'Repeated prefs.load() must hit memory cache without disk reads');
+
+    // External modification invalidates cache
+    writeFileSync(path.join(dir, 'prefs.json'), JSON.stringify({ agent: 'claude', mode: 'plan', modelsByAgent: {} }));
+    assert.equal(prefs.load().mode, 'plan');
+    assert.equal(prefsReads, readsAfterSave + 1);
+
+    let indexReads = 0;
+    const sessions = createSessionStore(dir, { onDiskRead: () => { indexReads += 1; } });
+    const created = sessions.create({ agentId: 'claude', cwd: '/repo-x', title: 'Cached' });
+    const indexReadsAfterCreate = indexReads;
+    for (let i = 0; i < 10; i++) {
+      assert.equal(sessions.get(created.sessionId)?.title, 'Cached');
+      assert.equal(sessions.list('/repo-x').length, 1);
+    }
+    assert.equal(indexReads, indexReadsAfterCreate, 'Repeated session get/list must hit memory cache without disk reads');
+
+    // External modification invalidates session index cache
+    writeFileSync(path.join(dir, 'sessions.json'), JSON.stringify({ sessions: [] }));
+    assert.equal(sessions.list().length, 0);
+    assert.equal(indexReads, indexReadsAfterCreate + 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

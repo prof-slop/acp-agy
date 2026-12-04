@@ -1078,9 +1078,12 @@ export function createAcpHub({
   }
 
   async function poll({ afterSeq = 0, timeoutMs = 12_000, viewId = 'default' } = {}) {
-    checkWorkspaceChanged();
+    const workspaceBefore = checkWorkspaceChanged();
     const polled = await eventBus.poll(afterSeq, timeoutMs, viewId);
-    const workspace = checkWorkspaceChanged();
+    const workspace =
+      polled.events.length === 0 && !polled.truncated
+        ? checkWorkspaceChanged()
+        : workspaceBefore;
     return {
       ...polled,
       backgroundRuns: listBackgroundRuns(),
