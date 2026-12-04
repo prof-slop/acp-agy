@@ -15,6 +15,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 - Streaming assistant messages no longer populate the shared markdown cache, so in-flight partials cannot evict finished messages or pin large near-duplicate strings in memory (`#12`).
 - Stripped ~40 unused zod v4 locales from `dist/app.html` via an esbuild stub plugin in `build.mjs` (English only) and replaced the direct `zod` import in `src/ui/App.tsx` with the SDK `ResultSchema`; bundle shrank from 834,457 to 571,648 bytes and the build test budget tightened to 620 KB (`#14`).
 - Pruned `lastTurnResults` in `deleteSession` (`src/server/acp-hub.mjs`) and stale `pollerLastSeen` entries older than `pollerTtlMs` (default 5 minutes) in `EventBus` (`src/server/event-bus.mjs`) (`#10`, `eba2de9`).
+- Cached `prefs.json` and `sessions.json` in memory with mtime/size-validated reload on external modification and write-through on mutations, eliminated duplicate `prefsStore.load()`/`getHookWorkspace()` calls in `workspaceStore.getActiveState()`, and avoided redundant `checkWorkspaceChanged()` calls in `hub.poll()` when returning events (`#15`, `0655e50`).
 
 ### Fixed
 - Wrapped `onSwitchWorkspaceNow` in `src/ui/App.tsx` (`() => refreshBootstrap(null)`) so clicking "Switch" no longer passes a React `MouseEvent` as `overrideCwd` (`#6`, `19c4bf7`).
