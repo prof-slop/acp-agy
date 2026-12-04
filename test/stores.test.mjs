@@ -133,3 +133,31 @@ test('PrefsStore and SessionStore cache in memory and invalidate on external mti
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('SessionStore.appendItem updates in place via id map, returns stored item, and avoids index rewrites when touchIndex=false (#16)', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-append-'));
+  try {
+    const sessions = createSessionStore(dir, { flushDelayMs: 50 });
+    const s = sessions.create({ agentId: 'claude', cwd: '/repo-z', title: 'AppendTest' });
+    const indexBefore = s.updatedAt;
+
+    const r1 = sessions.appendItem(s.sessionId, { id: 'a1', kind: 'assistant', text: 'he', streaming: true }, { flush: false, touchIndex: false });
+    assert.equal(Array.isArray(r1), false, 'appendItem should return the stored item, not a full transcript array copy');
+    assert.equal(r1.text, 'he');
+
+    const r2 = sessions.appendItem(s.sessionId, { id: 'a1', kind: 'assistant', text: 'hello', streaming: false }, { flush: false, touchIndex: false });
+    assert.equal(r2.text, 'hello');
+    assert.equal(r2.streaming, false);
+
+    sessions.appendItem(s.sessionId, { id: 't1', kind: 'tool', title: 'Read', status: 'in_progress' }, { flush: false, touchIndex: false });
+    sessions.appendItem(s.sessionId, { id: 't1', kind: 'tool', title: 'Read', status: 'completed' }, { flush: false, touchIndex: false });
+
+    const transcript = sessions.readTranscript(s.sessionId);
+    assert.equal(transcript.length, 2);
+    assert.equal(transcript[0].text, 'hello');
+    assert.equal(transcript[1].status, 'completed');
+    assert.equal(sessions.get(s.sessionId).updatedAt, indexBefore, 'sessions.json index must not be touched when touchIndex=false');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

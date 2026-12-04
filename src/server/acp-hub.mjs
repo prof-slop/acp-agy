@@ -284,7 +284,7 @@ export function createAcpHub({
         }
       }
       turn?.tools?.set(toolCallId, existing);
-      updateTranscriptItem(localSessionId, { ...existing });
+      updateTranscriptItem(localSessionId, { ...existing }, { touchIndex: false });
       turn?.notifyProgress(`${existing.title} (${existing.status})`);
     }
   }
@@ -299,20 +299,24 @@ export function createAcpHub({
         deletions: evt.deletions,
       });
       const id = `edit_${turn.turnId}_${path.basename(evt.path)}`;
-      updateTranscriptItem(evt.localSessionId, {
-        id,
-        turnId: turn.turnId,
-        kind: 'tool',
-        toolCallId: id,
-        title: `Edited ${path.basename(evt.path)}`,
-        toolKind: 'edit',
-        status: 'completed',
-        output: '',
-        files: [evt.path],
-        diff: evt.diff,
-        additions: evt.additions,
-        deletions: evt.deletions,
-      });
+      updateTranscriptItem(
+        evt.localSessionId,
+        {
+          id,
+          turnId: turn.turnId,
+          kind: 'tool',
+          toolCallId: id,
+          title: `Edited ${path.basename(evt.path)}`,
+          toolKind: 'edit',
+          status: 'completed',
+          output: '',
+          files: [evt.path],
+          diff: evt.diff,
+          additions: evt.additions,
+          deletions: evt.deletions,
+        },
+        { touchIndex: false },
+      );
     }
     eventBus.push('session/file_written', {
       sessionId: evt.localSessionId,
@@ -664,7 +668,7 @@ export function createAcpHub({
       files: Array.isArray(files) ? files : [],
       ts: Date.now(),
     };
-    updateTranscriptItem(session.sessionId, userItem);
+    updateTranscriptItem(session.sessionId, userItem, { touchIndex: false });
 
     let resolveDone;
     const donePromise = new Promise((resolve) => {
@@ -742,14 +746,18 @@ export function createAcpHub({
         const promptRes = await conn.sendPrompt({ acpSessionId, promptBlocks });
         if (turn.currentThoughtId && !turn.thoughtClosed) {
           turn.thoughtClosed = true;
-          updateTranscriptItem(session.sessionId, {
-            id: turn.currentThoughtId,
-            turnId,
-            kind: 'thought',
-            text: turn.thoughtText,
-            durationMs: Date.now() - (turn.thoughtStartedAt || turn.startedAt),
-            streaming: false,
-          });
+          updateTranscriptItem(
+            session.sessionId,
+            {
+              id: turn.currentThoughtId,
+              turnId,
+              kind: 'thought',
+              text: turn.thoughtText,
+              durationMs: Date.now() - (turn.thoughtStartedAt || turn.startedAt),
+              streaming: false,
+            },
+            { flush: false, touchIndex: false },
+          );
         }
         if (turn.currentAssistantId) {
           updateTranscriptItem(
@@ -789,14 +797,18 @@ export function createAcpHub({
       } finally {
         if (turn.currentThoughtId && !turn.thoughtClosed) {
           turn.thoughtClosed = true;
-          updateTranscriptItem(session.sessionId, {
-            id: turn.currentThoughtId,
-            turnId,
-            kind: 'thought',
-            text: turn.thoughtText,
-            durationMs: Date.now() - (turn.thoughtStartedAt || turn.startedAt),
-            streaming: false,
-          });
+          updateTranscriptItem(
+            session.sessionId,
+            {
+              id: turn.currentThoughtId,
+              turnId,
+              kind: 'thought',
+              text: turn.thoughtText,
+              durationMs: Date.now() - (turn.thoughtStartedAt || turn.startedAt),
+              streaming: false,
+            },
+            { flush: false, touchIndex: false },
+          );
         }
         if (turn.currentAssistantId) {
           updateTranscriptItem(

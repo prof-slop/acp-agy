@@ -372,3 +372,51 @@ test('hub.poll performs no disk reads on prefs/sessions when unchanged and avoid
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('hub does not rewrite sessions.json index per tool_call update during a turn (#16)', async () => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'acp-tool-idx-'));
+  const repo = path.join(dataDir, 'repo');
+  writeFileSync(
+    path.join(dataDir, 'agents.json'),
+    JSON.stringify({
+      agents: [{ id: 'mock-a', name: 'Mock A', command: process.execPath, args: [path.resolve('test/mock-acp-agent.mjs')] }],
+    }),
+  );
+  const prefsStore = createPrefsStore(dataDir);
+  prefsStore.save({ agent: 'mock-a', mode: 'ask' });
+  const workspaceStore = createWorkspaceStore(dataDir, prefsStore, repo);
+  const realSessionStore = createSessionStore(dataDir);
+  let updateCallsDuringTurn = 0;
+  let counting = false;
+  const toolAppendOpts = [];
+  const sessionStore = {
+    ...realSessionStore,
+    update: (...args) => {
+      if (counting) updateCallsDuringTurn += 1;
+      return realSessionStore.update(...args);
+    },
+    appendItem: (sid, item, opts) => {
+      if (counting && item?.kind === 'tool') {
+        toolAppendOpts.push(opts);
+      }
+      return realSessionStore.appendItem(sid, item, opts);
+    },
+  };
+  const agentRegistry = createAgentRegistry({ pluginRoot: path.resolve('.'), dataDir });
+  const eventBus = createEventBus();
+  const hub = createAcpHub({ prefsStore, workspaceStore, sessionStore, agentRegistry, eventBus });
+  try {
+    const { session } = await hub.createSession({ agentId: 'mock-a', cwd: repo, focus: true });
+    counting = true;
+    const res = await hub.delegatePrompt({ prompt: 'run tool turn', sessionId: session.sessionId, waitSec: 5 });
+    counting = false;
+    assert.equal(res.status, 'completed');
+    assert.ok(toolAppendOpts.length >= 2, 'Expected tool_call and tool_call_update items');
+    assert.ok(toolAppendOpts.every((o) => o?.touchIndex === false), 'tool updates must pass touchIndex: false');
+    // Only turn start (title/lastSource) and turn end should touch the index, not tool_call / tool_call_update
+    assert.ok(updateCallsDuringTurn <= 3, `Expected <=3 index updates for turn boundaries, got ${updateCallsDuringTurn}`);
+  } finally {
+    hub.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

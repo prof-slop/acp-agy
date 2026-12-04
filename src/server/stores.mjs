@@ -288,6 +288,7 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
   const indexPath = path.join(dataDir, 'sessions.json');
   const transcriptsDir = path.join(dataDir, 'transcripts');
   const transcriptCache = new Map();
+  const transcriptIndexCache = new Map();
   const pendingFlushTimers = new Map();
   let cachedIndexSig = undefined;
   let cachedIndex = null;
@@ -413,6 +414,7 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
   function del(sessionId) {
     clearFlushTimer(sessionId);
     transcriptCache.delete(sessionId);
+    transcriptIndexCache.delete(sessionId);
     const all = loadIndex();
     const next = all.filter((s) => s.sessionId !== sessionId);
     saveIndex(next);
@@ -424,31 +426,52 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
     return { ok: next.length !== all.length };
   }
 
-  function readTranscript(sessionId) {
-    if (transcriptCache.has(sessionId)) {
-      return transcriptCache.get(sessionId).slice();
+  function ensureTranscriptLoaded(sessionId) {
+    let items = transcriptCache.get(sessionId);
+    if (!items) {
+      const parsed = readJsonSafe(transcriptPath(sessionId), null);
+      items = parsed && Array.isArray(parsed.items) ? parsed.items : [];
+      transcriptCache.set(sessionId, items);
     }
-    const parsed = readJsonSafe(transcriptPath(sessionId), null);
-    const items = parsed && Array.isArray(parsed.items) ? parsed.items : [];
-    transcriptCache.set(sessionId, items);
-    return items.slice();
+    let idMap = transcriptIndexCache.get(sessionId);
+    if (!idMap) {
+      idMap = new Map();
+      for (let i = 0; i < items.length; i += 1) {
+        if (items[i]?.id) idMap.set(items[i].id, i);
+      }
+      transcriptIndexCache.set(sessionId, idMap);
+    }
+    return { items, idMap };
+  }
+
+  function readTranscript(sessionId) {
+    return ensureTranscriptLoaded(sessionId).items.slice();
   }
 
   function saveTranscript(sessionId, items) {
     const copy = Array.isArray(items) ? items.slice() : [];
     transcriptCache.set(sessionId, copy);
+    const idMap = new Map();
+    for (let i = 0; i < copy.length; i += 1) {
+      if (copy[i]?.id) idMap.set(copy[i].id, i);
+    }
+    transcriptIndexCache.set(sessionId, idMap);
     flushTranscript(sessionId);
   }
 
   function appendItem(sessionId, item, { flush = true, touchIndex = true } = {}) {
-    const items = readTranscript(sessionId);
-    const idx = item?.id ? items.findIndex((x) => x.id === item.id) : -1;
-    if (idx >= 0) {
-      items[idx] = { ...items[idx], ...item };
+    const { items, idMap } = ensureTranscriptLoaded(sessionId);
+    let stored;
+    const idx = item?.id ? idMap.get(item.id) : undefined;
+    if (idx !== undefined && idx >= 0 && idx < items.length) {
+      stored = { ...items[idx], ...item };
+      items[idx] = stored;
     } else {
-      items.push(item);
+      stored = item;
+      const nextIdx = items.length;
+      items.push(stored);
+      if (item?.id) idMap.set(item.id, nextIdx);
     }
-    transcriptCache.set(sessionId, items);
     if (flush) {
       flushTranscript(sessionId);
     } else {
@@ -457,7 +480,7 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
     if (touchIndex) {
       update(sessionId, {});
     }
-    return items.slice();
+    return stored;
   }
 
   return {
