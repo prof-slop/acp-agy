@@ -1,8 +1,48 @@
 import { spawn } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 
 const MAX_SYMLINK_HOPS = 40;
+const DEFAULT_MAX_READ_BYTES = 256_000;
+const SENSITIVE_HOST_ENV_KEYS = new Set([
+  'ANTIGRAVITY_CSRF_TOKEN',
+  'ANTIGRAVITY_CREDENTIAL_SCOPE',
+  'ANTIGRAVITY_SOURCE_METADATA',
+  'ANTIGRAVITY_TRAJECTORY_ID',
+  'ANTIGRAVITY_AGENTAPI_EXE',
+]);
+
+function sanitizeInheritedEnv(baseEnv = process.env) {
+  const out = {};
+  for (const [k, v] of Object.entries(baseEnv)) {
+    if (v === undefined) continue;
+    const upper = k.toUpperCase();
+    if (SENSITIVE_HOST_ENV_KEYS.has(upper) || upper.startsWith('ANTIGRAVITY_')) {
+      continue;
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
+function truncateTextToBytes(text, limitBytes, totalBytes = Buffer.byteLength(text, 'utf8')) {
+  const buf = Buffer.from(text, 'utf8');
+  if (buf.length <= limitBytes) return text;
+  const partial = buf.subarray(0, limitBytes).toString('utf8');
+  return `${partial}\n\n[Truncated: output exceeded ${limitBytes} bytes (total ${totalBytes} bytes)]`;
+}
 
 function resolveRealPathWithFallback(targetPath, depth = 0) {
   if (depth > MAX_SYMLINK_HOPS) {
@@ -144,17 +184,39 @@ export function computeUnifiedDiff(filePath, beforeText = '', afterText = '') {
   return { diff, additions, deletions };
 }
 
-export function createFsHandler({ getAllowedRoots, requestApproval, onFileWritten } = {}) {
+export function createFsHandler({
+  getAllowedRoots,
+  requestApproval,
+  onFileWritten,
+  maxReadBytes = DEFAULT_MAX_READ_BYTES,
+} = {}) {
+  const readCap = Math.max(64, Number(maxReadBytes) || DEFAULT_MAX_READ_BYTES);
+
   async function readTextFile(params = {}) {
     const filePath = path.resolve(String(params.path || ''));
-    const raw = readFileSync(filePath, 'utf8');
+    const stat = statSync(filePath);
     if (params.line === undefined && params.limit === undefined) {
-      return { content: raw };
+      if (stat.size > readCap) {
+        const fd = openSync(filePath, 'r');
+        try {
+          const buf = Buffer.allocUnsafe(readCap);
+          const bytesRead = readSync(fd, buf, 0, readCap, 0);
+          const partial = buf.subarray(0, bytesRead).toString('utf8');
+          return {
+            content: `${partial}\n\n[Truncated: output exceeded ${readCap} bytes (total ${stat.size} bytes)]`,
+          };
+        } finally {
+          closeSync(fd);
+        }
+      }
+      return { content: readFileSync(filePath, 'utf8') };
     }
+    const raw = readFileSync(filePath, 'utf8');
     const lines = raw.split('\n');
     const startIdx = Math.max(0, (Number(params.line) || 1) - 1);
     const count = params.limit !== undefined ? Math.max(0, Number(params.limit) || 0) : lines.length - startIdx;
-    return { content: lines.slice(startIdx, startIdx + count).join('\n') };
+    const sliced = lines.slice(startIdx, startIdx + count).join('\n');
+    return { content: truncateTextToBytes(sliced, readCap) };
   }
 
   async function writeTextFile(params = {}) {
@@ -221,7 +283,7 @@ export function createTerminalManager({ maxOutputBytes = 256_000 } = {}) {
     if (!command) throw new Error('Missing terminal command');
     const args = Array.isArray(params.args) ? params.args.map(String) : [];
     const cwd = typeof params.cwd === 'string' && params.cwd.trim() ? path.resolve(params.cwd) : process.cwd();
-    const env = { ...process.env };
+    const env = sanitizeInheritedEnv(process.env);
     if (Array.isArray(params.env)) {
       for (const item of params.env) {
         if (item && typeof item.name === 'string') {
@@ -241,7 +303,7 @@ export function createTerminalManager({ maxOutputBytes = 256_000 } = {}) {
       cwd,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
-      shell: args.length === 0 && /\s/.test(command),
+      shell: params.shell === true,
     });
 
     let resolveExit;
