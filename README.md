@@ -1,0 +1,75 @@
+# `acp-agy`
+
+An Antigravity-native MCP App side-pane and sidebar plugin powered by the **Agent Client Protocol (ACP)**.
+
+Run your local OAuth/subscription-backed coding agents — **Claude Code**, **Codex**, **OpenCode**, and custom ACP agents — alongside Antigravity's Gemini models in the same working directory, without API-key workarounds or binary patches.
+
+## Features
+
+- **Antigravity-native UI:** Minimal single-line top bar, collapsible `Thought for Xs` rows, grouped tool/step cards with expandable output and colorized unified diffs, clickable file chips that open in Antigravity's file viewer, floating bottom composer with inline **Agent / Model / Mode** pills, `@file` mentions, `/` slash commands, and full light/dark theme inheritance via Antigravity host CSS tokens.
+- **Automatic workspace sync:** Ships a lightweight `hooks.json` (`SessionStart` + `PreInvocation`) that tracks the active Antigravity conversation's working directory in `${PLUGIN_DATA}/active-workspace.json`. Switching conversations auto-switches the pane when idle (and surfaces a non-intrusive switch banner if streaming). You can also pin any folder manually from the workspace pill.
+- **Unified multi-agent ACP hub:** Built on `@agentclientprotocol/sdk`, supporting:
+  - **Claude Code** via `@agentclientprotocol/claude-agent-acp` (reuses local `claude login`)
+  - **Codex** via `@agentclientprotocol/codex-acp` (reuses local `codex login`)
+  - **OpenCode** via `opencode acp`
+  - **Custom ACP agents** configured in `${PLUGIN_DATA}/agents.json`
+- **Bidirectional Gemini collaboration:**
+  - **Pane → Gemini:** Hover any assistant reply to **Send to Gemini**, **Attach** to your next Gemini prompt, or **Copy**.
+  - **Gemini → Pane:** Exposes `open_acp`, `acp_list_agents`, `acp_delegate`, `acp_wait`, and `acp_read_session` so Gemini can consult or delegate edits to an ACP agent while execution streams live in the side pane (`✦ Delegated by Gemini`).
+- **Persistent modes & workspace safety:** Starts in `Ask` mode; whichever mode you pick (`Ask`, `Auto`, `Plan`, or agent-specific modes) persists globally across sessions, chats, and restarts. Client-side writes outside the active workspace (including via symlinks) always escalate for confirmation.
+
+## Prerequisites
+
+- **Node.js 22+**
+- **Antigravity** (MCP Apps + plugin hooks)
+- At least one authenticated local CLI:
+  - Claude Code (`claude login`)
+  - Codex CLI (`codex login`)
+  - OpenCode (`opencode`)
+
+## Installation
+
+```bash
+git clone https://github.com/prof-slop/acp-agy.git
+cd acp-agy
+npm install
+npm run install:plugin
+```
+
+`npm run install:plugin` builds `dist/app.html` and symlinks this repository into `~/.gemini/config/plugins/acp-agy`.
+
+Then open **ACP** from Antigravity's side pane **`+`** menu or left sidebar (or ask Gemini to open the ACP pane).
+
+## Custom ACP Agents
+
+Add additional ACP-compatible agents in `${PLUGIN_DATA}/agents.json` (typically `~/.gemini/config/plugin_data/acp-agy/agents.json`):
+
+```json
+{
+  "agents": [
+    {
+      "id": "my-agent",
+      "name": "My ACP Agent",
+      "command": "/path/to/agent",
+      "args": ["--acp"],
+      "env": {}
+    }
+  ]
+}
+```
+
+## Development
+
+```bash
+npm run build        # Compile React UI into single-file dist/app.html
+npx tsc --noEmit     # Type-check UI TypeScript
+npm test             # Run unit, mock-ACP, hook, MCP server, and bundle tests
+```
+
+## Architecture
+
+- `plugin.json`, `mcp_config.json`, `hooks.json`, `rules/AGENTS.md` — Antigravity plugin bundle metadata, stdio MCP server config, workspace sync hooks, and Gemini delegation rules.
+- `scripts/sync-workspace-hook.mjs` — Fast atomic hook writing active workspace context to `${PLUGIN_DATA}/active-workspace.json`.
+- `src/server/` — Shared stdio MCP server (`mcp-server.mjs`, `index.mjs`), multi-agent hub (`acp-hub.mjs`), ACP stdio connection wrapper (`acp-connection.mjs`), symlink-safe FS/terminal handlers (`fs-terminal.mjs`), agent registry (`agent-registry.mjs`), event bus (`event-bus.mjs`), and persistent JSON stores (`stores.mjs`).
+- `src/ui/` — React + `@modelcontextprotocol/ext-apps/react` single-file MCP App compiled via `esbuild` (`build.mjs`).
+- `docs/superpowers/` — Design specification and implementation plan.
