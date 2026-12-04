@@ -109,6 +109,24 @@ export function createAcpHub({
     eventBus.push('session/item', { sessionId, item });
   }
 
+  function finalizeCurrentAssistant(turn, sessionId, agentId, opts = { flush: false, touchIndex: false }) {
+    if (!turn?.currentAssistantId) return;
+    updateTranscriptItem(
+      sessionId,
+      {
+        id: turn.currentAssistantId,
+        turnId: turn.turnId,
+        kind: 'assistant',
+        agentId,
+        text: turn.currentAssistantText,
+        streaming: false,
+      },
+      opts,
+    );
+    turn.currentAssistantId = null;
+    turn.currentAssistantText = '';
+  }
+
   function handleSessionUpdate({ localSessionId, agentId, update }) {
     if (!update || typeof update !== 'object') return;
     const kind = update.sessionUpdate;
@@ -216,7 +234,12 @@ export function createAcpHub({
         }
         if (!turn.currentAssistantId) {
           turn.currentAssistantId = `asst_${turn.turnId}_${turn.seq++}`;
+          turn.currentAssistantText = '';
+          if (turn.responseText.length > 0 && !turn.responseText.endsWith('\n\n')) {
+            turn.responseText += turn.responseText.endsWith('\n') ? '\n' : '\n\n';
+          }
         }
+        turn.currentAssistantText += delta;
         turn.responseText += delta;
         sessionStore.appendItem(
           localSessionId,
@@ -225,7 +248,7 @@ export function createAcpHub({
             turnId: turn.turnId,
             kind: 'assistant',
             agentId,
-            text: turn.responseText,
+            text: turn.currentAssistantText,
             streaming: true,
           },
           { flush: false, touchIndex: false },
@@ -248,6 +271,9 @@ export function createAcpHub({
       // Ignore replayed historical updates during session/load when no turn is active
       if (!turn) return;
       const toolCallId = String(update.toolCallId || `tc_${Date.now()}`);
+      if (turn.currentAssistantId && (kind === 'tool_call' || !turn.tools.has(toolCallId))) {
+        finalizeCurrentAssistant(turn, localSessionId, agentId, { flush: false, touchIndex: false });
+      }
       const itemId = turn ? `tool_${turn.turnId}_${toolCallId}` : `tool_${toolCallId}`;
       const existing = turn?.tools?.get(toolCallId) || {
         id: itemId,
@@ -292,6 +318,9 @@ export function createAcpHub({
   function handleFileWritten(evt) {
     const turn = activeTurns.get(evt.localSessionId);
     if (turn) {
+      if (turn.currentAssistantId) {
+        finalizeCurrentAssistant(turn, evt.localSessionId, turn.agentId, { flush: false, touchIndex: false });
+      }
       turn.touchedFiles.set(evt.path, {
         path: evt.path,
         diff: evt.diff,
@@ -825,6 +854,7 @@ export function createAcpHub({
       thoughtClosed: false,
       currentThoughtId: null,
       currentAssistantId: null,
+      currentAssistantText: '',
       seq: 1,
       responseText: '',
       tools: new Map(),
@@ -898,18 +928,7 @@ export function createAcpHub({
           );
         }
         if (turn.currentAssistantId) {
-          updateTranscriptItem(
-            session.sessionId,
-            {
-              id: turn.currentAssistantId,
-              turnId,
-              kind: 'assistant',
-              agentId: session.agentId,
-              text: turn.responseText,
-              streaming: false,
-            },
-            { flush: true, touchIndex: true },
-          );
+          finalizeCurrentAssistant(turn, session.sessionId, session.agentId, { flush: true, touchIndex: true });
         } else {
           sessionStore.flushTranscript?.(session.sessionId);
           sessionStore.update(session.sessionId, {});
@@ -925,6 +944,9 @@ export function createAcpHub({
       } catch (err) {
         turn.status = turn.headlessBlockedReason ? 'needs_permission' : 'error';
         turn.error = err?.message || String(err);
+        if (turn.currentAssistantId) {
+          finalizeCurrentAssistant(turn, session.sessionId, session.agentId, { flush: false, touchIndex: false });
+        }
         updateTranscriptItem(session.sessionId, {
           id: `err_${turnId}`,
           turnId,
@@ -949,18 +971,7 @@ export function createAcpHub({
           );
         }
         if (turn.currentAssistantId) {
-          updateTranscriptItem(
-            session.sessionId,
-            {
-              id: turn.currentAssistantId,
-              turnId,
-              kind: 'assistant',
-              agentId: session.agentId,
-              text: turn.responseText,
-              streaming: false,
-            },
-            { flush: true, touchIndex: true },
-          );
+          finalizeCurrentAssistant(turn, session.sessionId, session.agentId, { flush: true, touchIndex: true });
         } else {
           sessionStore.flushTranscript?.(session.sessionId);
           sessionStore.update(session.sessionId, {});

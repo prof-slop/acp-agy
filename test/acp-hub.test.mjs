@@ -667,3 +667,162 @@ test('AcpConnection and ensureAcpSessionBound preserve currentModelId and surfac
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('interleaves assistant text blocks around tool calls instead of concatenating into one bubble (#29)', async () => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'acp-interleave-'));
+  const repo = path.join(dataDir, 'repo');
+  writeFileSync(
+    path.join(dataDir, 'agents.json'),
+    JSON.stringify({
+      agents: [{ id: 'mock-a', name: 'Mock A', command: process.execPath, args: [path.resolve('test/mock-acp-agent.mjs')] }],
+    }),
+  );
+  const prefsStore = createPrefsStore(dataDir);
+  prefsStore.save({ agent: 'mock-a', mode: 'ask' });
+  const workspaceStore = createWorkspaceStore(dataDir, prefsStore, repo);
+  const sessionStore = createSessionStore(dataDir);
+  const agentRegistry = createAgentRegistry({ pluginRoot: path.resolve('.'), dataDir });
+  const eventBus = createEventBus();
+
+  const hub = createAcpHub({
+    prefsStore,
+    workspaceStore,
+    sessionStore,
+    agentRegistry,
+    eventBus,
+    connectionFactory: (opts) => {
+      const sessionMeta = new Map();
+      const acpToLocal = new Map();
+      let seq = 1;
+      return {
+        sessionMeta,
+        acpToLocalSession: acpToLocal,
+        getStatus: () => ({ agentId: opts.agent.id, state: 'ready', pid: 1234, lastError: null }),
+        getCapabilities: () => ({ loadSession: false, sessionCapabilities: {} }),
+        ensureStarted: async () => ({ agentInfo: { name: 'Mock' }, agentCapabilities: {} }),
+        createSession: async ({ localSessionId } = {}) => {
+          const acpSessionId = `acp_${seq++}`;
+          if (localSessionId) acpToLocal.set(acpSessionId, localSessionId);
+          const meta = {
+            currentModeId: 'default',
+            currentModelId: 'mock-sonnet',
+            modes: [{ id: 'default', name: 'Ask' }],
+            models: [{ id: 'mock-sonnet', name: 'Mock Sonnet' }],
+            configOptions: [],
+          };
+          sessionMeta.set(acpSessionId, meta);
+          return { acpSessionId, ...meta };
+        },
+        setMode: async () => ({ ok: true }),
+        setModel: async () => ({ ok: true }),
+        sendPrompt: async ({ acpSessionId, promptBlocks }) => {
+          const localSessionId = acpToLocal.get(acpSessionId);
+          const promptText = promptBlocks?.[0]?.text || '';
+          if (promptText.includes('[via-update]')) {
+            opts.onSessionUpdate({
+              acpSessionId,
+              localSessionId,
+              agentId: opts.agent.id,
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'before' } },
+            });
+            opts.onSessionUpdate({
+              acpSessionId,
+              localSessionId,
+              agentId: opts.agent.id,
+              update: {
+                sessionUpdate: 'tool_call_update',
+                toolCallId: 'tc_direct_update',
+                title: 'Direct tool update',
+                kind: 'read',
+                status: 'completed',
+              },
+            });
+            opts.onSessionUpdate({
+              acpSessionId,
+              localSessionId,
+              agentId: opts.agent.id,
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'after' } },
+            });
+            return { stopReason: 'end_turn' };
+          }
+
+          opts.onSessionUpdate({
+            acpSessionId,
+            localSessionId,
+            agentId: opts.agent.id,
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'text1' } },
+          });
+          opts.onSessionUpdate({
+            acpSessionId,
+            localSessionId,
+            agentId: opts.agent.id,
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'tc_interleave_1',
+              title: 'Read file',
+              kind: 'read',
+              status: 'in_progress',
+            },
+          });
+          opts.onSessionUpdate({
+            acpSessionId,
+            localSessionId,
+            agentId: opts.agent.id,
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: 'tc_interleave_1',
+              status: 'completed',
+              content: [{ type: 'content', content: { type: 'text', text: 'done' } }],
+            },
+          });
+          opts.onSessionUpdate({
+            acpSessionId,
+            localSessionId,
+            agentId: opts.agent.id,
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'text2' } },
+          });
+          return { stopReason: 'end_turn' };
+        },
+        close: () => {},
+      };
+    },
+  });
+
+  try {
+    const res = await hub.delegatePrompt({ prompt: 'interleave test', waitSec: 5 });
+    assert.equal(res.status, 'completed');
+    assert.equal(res.responseText, 'text1\n\ntext2');
+
+    const transcript = sessionStore.readTranscript(res.sessionId);
+    const items = transcript.filter((i) => i.kind !== 'user');
+    assert.equal(items.length, 3, `Expected 3 non-user transcript items, got ${items.length}: ${JSON.stringify(items)}`);
+    assert.equal(items[0].kind, 'assistant');
+    assert.equal(items[0].text, 'text1');
+    assert.equal(items[0].streaming, false);
+    assert.equal(items[1].kind, 'tool');
+    assert.equal(items[1].toolCallId, 'tc_interleave_1');
+    assert.equal(items[1].status, 'completed');
+    assert.equal(items[2].kind, 'assistant');
+    assert.equal(items[2].text, 'text2');
+    assert.equal(items[2].streaming, false);
+    assert.notEqual(items[0].id, items[2].id);
+
+    // Also verify a new tool arriving directly via tool_call_update splits assistant bubbles
+    const res2 = await hub.delegatePrompt({ prompt: '[via-update]', newSession: true, waitSec: 5 });
+    assert.equal(res2.status, 'completed');
+    assert.equal(res2.responseText, 'before\n\nafter');
+    const items2 = sessionStore.readTranscript(res2.sessionId).filter((i) => i.kind !== 'user');
+    assert.equal(items2.length, 3);
+    assert.deepEqual(
+      items2.map((i) => [i.kind, i.text ?? i.toolCallId]),
+      [
+        ['assistant', 'before'],
+        ['tool', 'tc_direct_update'],
+        ['assistant', 'after'],
+      ],
+    );
+  } finally {
+    await hub.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
