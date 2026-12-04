@@ -17,6 +17,7 @@ Run your local OAuth/subscription-backed coding agents — **Claude Code**, **Co
   - **Pane → Gemini:** Hover any assistant reply to **Send to Gemini**, **Attach** to your next Gemini prompt, or **Copy**.
   - **Gemini → Pane:** Exposes `open_acp`, `acp_list_agents`, `acp_delegate`, `acp_wait`, and `acp_read_session` so Gemini can consult or delegate edits to an ACP agent while execution streams live in the side pane (`✦ Delegated by Gemini`).
 - **Persistent modes & workspace safety:** Starts in `Ask` mode; whichever mode you pick (`Ask`, `Auto`, `Plan`, or agent-specific modes) persists globally across sessions, chats, and restarts. Client-side writes outside the active workspace (including via symlinks) always escalate for confirmation.
+- **Session lifecycle (`delete` vs `close`):** Deleting a session in the top bar prompts for confirmation and propagates removal to the ACP agent — calling `session/delete` when advertised (permanently removing it from the agent's store, e.g., OpenCode / Claude Code), falling back to `session/close` when only close is advertised, or removing local history with an explicit warning if neither capability is advertised (`acp_session_delete` also accepts `localOnly: true` to preserve the agent-side session). On server shutdown, bound ACP sessions are closed cleanly via `session/close` before terminating agent processes.
 
 ## Prerequisites
 
