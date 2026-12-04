@@ -75,3 +75,13 @@ test('memoized transcript rows and cached markdown helper (#12)', async () => {
   assert.equal(mod.markdownCacheSize(), before, 'uncached renders must not grow the cache');
   assert.match(src, /renderSafeMarkdownCached\(item\.text \|\| '', \{ cache: !item\.streaming \}\)/);
 });
+
+test('Transcript tracks stickiness via onScroll, scrolls via requestAnimationFrame, and shows Jump to latest pill (#17)', () => {
+  const src = readFileSync(path.resolve('src/ui/components/Transcript.tsx'), 'utf8');
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+  assert.doesNotMatch(src, /<\s*140/, 'must not use post-render < 140 distance heuristic');
+  assert.match(src, /onScroll=\{handleScroll\}/);
+  assert.match(src, /requestAnimationFrame/);
+  assert.match(src, /Jump to latest ↓/);
+  assert.match(css, /\.jump-latest-pill/);
+});

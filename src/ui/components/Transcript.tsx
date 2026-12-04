@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo, useRef } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
 import type { TranscriptItem } from '../types';
 
@@ -211,59 +211,118 @@ export function Transcript({
   onOpenLink,
 }: TranscriptProps) {
   const scrollRef = useRef<HTMLElement | null>(null);
+  const stickyRef = useRef(true);
+  const programmaticScrollRef = useRef(false);
+  const rafRef = useRef<number | null>(null);
+  const [showJumpPill, setShowJumpPill] = useState(false);
 
-  useEffect(() => {
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || programmaticScrollRef.current) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const atBottom = distance <= 36;
+    stickyRef.current = atBottom;
+    if (atBottom) {
+      setShowJumpPill(false);
+    }
+  }, []);
+
+  const jumpToLatest = useCallback(() => {
+    stickyRef.current = true;
+    setShowJumpPill(false);
     const el = scrollRef.current;
     if (!el) return;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
-    if (nearBottom) {
-      el.scrollTop = el.scrollHeight;
+    programmaticScrollRef.current = true;
+    el.scrollTop = el.scrollHeight;
+    requestAnimationFrame(() => {
+      programmaticScrollRef.current = false;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (items.length === 0) {
+      stickyRef.current = true;
+      setShowJumpPill(false);
+      return;
     }
+    const el = scrollRef.current;
+    if (!el) return;
+
+    if (stickyRef.current) {
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = null;
+        const node = scrollRef.current;
+        if (!node || !stickyRef.current) return;
+        programmaticScrollRef.current = true;
+        node.scrollTop = node.scrollHeight;
+        requestAnimationFrame(() => {
+          programmaticScrollRef.current = false;
+        });
+      });
+    } else if (el.scrollHeight - el.scrollTop - el.clientHeight > 36) {
+      setShowJumpPill(true);
+    }
+    return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
   }, [items]);
 
   if (items.length === 0) {
     return (
-      <main className="transcript" ref={scrollRef}>
-        <div className="empty-state">
-          <h2 className="empty-title">{activeAgentName} in {workspaceName}</h2>
-          <p className="empty-sub">Type a prompt below — @ to attach files, / for agent commands.</p>
-        </div>
-      </main>
+      <div className="transcript-wrap">
+        <main className="transcript" ref={scrollRef} onScroll={handleScroll}>
+          <div className="empty-state">
+            <h2 className="empty-title">{activeAgentName} in {workspaceName}</h2>
+            <p className="empty-sub">Type a prompt below — @ to attach files, / for agent commands.</p>
+          </div>
+        </main>
+      </div>
     );
   }
 
   const blocks = groupItems(items);
 
   return (
-    <main className="transcript" ref={scrollRef}>
-      {blocks.map((block) => {
-        if (block.type === 'tool-group') {
-          return (
-            <div key={block.id} className="tool-group">
-              {block.items.map((tool) => (
-                <ToolRow key={tool.id} tool={tool} canOpenFiles={canOpenFiles} onOpenFile={onOpenFile} />
-              ))}
-            </div>
-          );
-        }
+    <div className="transcript-wrap">
+      <main className="transcript" ref={scrollRef} onScroll={handleScroll}>
+        {blocks.map((block) => {
+          if (block.type === 'tool-group') {
+            return (
+              <div key={block.id} className="tool-group">
+                {block.items.map((tool) => (
+                  <ToolRow key={tool.id} tool={tool} canOpenFiles={canOpenFiles} onOpenFile={onOpenFile} />
+                ))}
+              </div>
+            );
+          }
 
-        const item = block.item;
-        if (item.kind === 'user') return <UserRow key={item.id} item={item} />;
-        if (item.kind === 'thought') return <ThoughtRow key={item.id} item={item} />;
-        if (item.kind === 'error') return <ErrorRow key={item.id} item={item} />;
-        return (
-          <AssistantRow
-            key={item.id}
-            item={item}
-            canSendToHost={canSendToHost}
-            canAttachToHost={canAttachToHost}
-            onSendToGemini={onSendToGemini}
-            onAttachToGemini={onAttachToGemini}
-            onCopyText={onCopyText}
-            onOpenLink={onOpenLink}
-          />
-        );
-      })}
-    </main>
+          const item = block.item;
+          if (item.kind === 'user') return <UserRow key={item.id} item={item} />;
+          if (item.kind === 'thought') return <ThoughtRow key={item.id} item={item} />;
+          if (item.kind === 'error') return <ErrorRow key={item.id} item={item} />;
+          return (
+            <AssistantRow
+              key={item.id}
+              item={item}
+              canSendToHost={canSendToHost}
+              canAttachToHost={canAttachToHost}
+              onSendToGemini={onSendToGemini}
+              onAttachToGemini={onAttachToGemini}
+              onCopyText={onCopyText}
+              onOpenLink={onOpenLink}
+            />
+          );
+        })}
+      </main>
+      {showJumpPill && (
+        <button type="button" className="jump-latest-pill" onClick={jumpToLatest}>
+          Jump to latest ↓
+        </button>
+      )}
+    </div>
   );
 }
