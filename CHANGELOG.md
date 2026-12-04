@@ -10,6 +10,9 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 ### Performance
 - Coalesced streaming transcript writes with an in-memory cache (250 ms debounce, flushed on turn boundaries and shutdown), moved session `updatedAt` bumps to turn boundaries, and switched thought/assistant chunk events to lightweight `session/delta` payloads (`#1`, `669e37d`).
 
+### Fixed
+- Added `oldestSeq` and `truncated` indicators to `EventBus.poll()` / `acp_poll` and forced UI re-bootstrap in `src/ui/App.tsx` whenever the event ring drops events behind the client cursor (`#2`, `5363ba5`).
+
 ## [0.1.0] - 2026-12-05
 
 ### Added
