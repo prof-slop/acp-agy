@@ -364,7 +364,8 @@ export function createAcpHub({
       resolveMode: agentRegistry.resolveModeForAgent,
       onSessionUpdate: handleSessionUpdate,
       onFileWritten: handleFileWritten,
-      onChildExit: ({ affectedSessions }) => {
+      onChildExit: ({ agentId: exitedAgentId, affectedSessions }) => {
+        agentMetaCache.delete(exitedAgentId || agentId);
         for (const sid of affectedSessions) {
           sessionRuntime.delete(sid);
         }
@@ -1104,6 +1105,7 @@ export function createAcpHub({
     }
     connections.clear();
     sessionRuntime.clear();
+    agentMetaCache.clear();
   }
 
   return {

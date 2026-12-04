@@ -198,11 +198,14 @@ test('hub finalizes streaming on crash, updates focusedSessionId on workspace ch
   mkdirSync(ctx.repoA, { recursive: true });
   mkdirSync(ctx.repoB, { recursive: true });
   try {
-    // 1. Mid-turn crash must not leave any transcript item stuck in streaming: true
+    // 1. Mid-turn crash must not leave any transcript item stuck in streaming: true and must invalidate agentMetaCache (#3)
+    await ctx.hub.probeAgent('mock-a', ctx.repoA);
+    assert.ok(ctx.hub.bootstrap().agents.find((a) => a.id === 'mock-a').capabilities, 'Expected cached capabilities after probe');
     const crashRes = await ctx.hub.delegatePrompt({ prompt: '[crash]', cwd: ctx.repoA, waitSec: 5 });
     assert.equal(crashRes.status, 'error');
     const crashItems = ctx.sessionStore.readTranscript(crashRes.sessionId);
     assert.equal(crashItems.some((i) => i.streaming === true), false, 'No item should stay streaming: true after crash');
+    assert.equal(ctx.hub.bootstrap().agents.find((a) => a.id === 'mock-a').capabilities, null, 'agentMetaCache must be invalidated on child exit');
 
     // 2. First prompt updates session title and emits session/updated
     const { session: sA } = await ctx.hub.createSession({ agentId: 'mock-a', cwd: ctx.repoA, modelId: 'mock-sonnet', focus: true });
