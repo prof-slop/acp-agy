@@ -1,0 +1,332 @@
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+function resolveRealPathWithFallback(targetPath) {
+  const abs = path.resolve(String(targetPath || ''));
+  const pending = [];
+  let cursor = abs;
+  while (!existsSync(cursor)) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    pending.unshift(path.basename(cursor));
+    cursor = parent;
+  }
+  let base = cursor;
+  try {
+    if (existsSync(cursor)) {
+      base = realpathSync(cursor);
+    }
+  } catch {
+    base = cursor;
+  }
+  return pending.length > 0 ? path.join(base, ...pending) : base;
+}
+
+export function isPathWithinRoots(targetPath, roots = []) {
+  if (!targetPath || !Array.isArray(roots) || roots.length === 0) return false;
+  const resolvedTarget = resolveRealPathWithFallback(targetPath);
+  for (const root of roots) {
+    if (typeof root !== 'string' || !root.trim()) continue;
+    const resolvedRoot = resolveRealPathWithFallback(root);
+    const rel = path.relative(resolvedRoot, resolvedTarget);
+    if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function splitLines(text) {
+  if (!text) return [];
+  const normalized = String(text).replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  if (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+  return lines;
+}
+
+export function computeUnifiedDiff(filePath, beforeText = '', afterText = '') {
+  const before = splitLines(beforeText);
+  const after = splitLines(afterText);
+  const header = [`--- a/${filePath}`, `+++ b/${filePath}`];
+
+  if (before.length === 0 && after.length === 0) {
+    return { diff: '', additions: 0, deletions: 0 };
+  }
+
+  // Guard against quadratic memory on massive files
+  if (before.length * after.length > 1_000_000) {
+    const lines = [
+      ...header,
+      `@@ -1,${before.length} +1,${after.length} @@`,
+      ...before.slice(0, 80).map((l) => `-${l}`),
+      ...after.slice(0, 80).map((l) => `+${l}`),
+    ];
+    return {
+      diff: lines.join('\n'),
+      additions: after.length,
+      deletions: before.length,
+    };
+  }
+
+  const m = before.length;
+  const n = after.length;
+  const dp = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      if (before[i] === after[j]) {
+        dp[i][j] = dp[i + 1][j + 1] + 1;
+      } else {
+        dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+      }
+    }
+  }
+
+  const ops = [];
+  let i = 0;
+  let j = 0;
+  let additions = 0;
+  let deletions = 0;
+  while (i < m && j < n) {
+    if (before[i] === after[j]) {
+      ops.push(` ${before[i]}`);
+      i += 1;
+      j += 1;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      ops.push(`-${before[i]}`);
+      deletions += 1;
+      i += 1;
+    } else {
+      ops.push(`+${after[j]}`);
+      additions += 1;
+      j += 1;
+    }
+  }
+  while (i < m) {
+    ops.push(`-${before[i]}`);
+    deletions += 1;
+    i += 1;
+  }
+  while (j < n) {
+    ops.push(`+${after[j]}`);
+    additions += 1;
+    j += 1;
+  }
+
+  const diff =
+    additions === 0 && deletions === 0
+      ? ''
+      : [...header, `@@ -1,${m} +1,${n} @@`, ...ops].join('\n');
+  return { diff, additions, deletions };
+}
+
+export function createFsHandler({ getAllowedRoots, requestApproval, onFileWritten } = {}) {
+  async function readTextFile(params = {}) {
+    const filePath = path.resolve(String(params.path || ''));
+    const raw = readFileSync(filePath, 'utf8');
+    if (params.line === undefined && params.limit === undefined) {
+      return { content: raw };
+    }
+    const lines = raw.split('\n');
+    const startIdx = Math.max(0, (Number(params.line) || 1) - 1);
+    const count = params.limit !== undefined ? Math.max(0, Number(params.limit) || 0) : lines.length - startIdx;
+    return { content: lines.slice(startIdx, startIdx + count).join('\n') };
+  }
+
+  async function writeTextFile(params = {}) {
+    const rawPath = String(params.path || '').trim();
+    if (!rawPath) throw new Error('Missing file path');
+    const absPath = path.resolve(rawPath);
+    const roots = typeof getAllowedRoots === 'function' ? getAllowedRoots(params) : [];
+    const within = isPathWithinRoots(absPath, roots);
+
+    if (!within) {
+      const allowed =
+        typeof requestApproval === 'function'
+          ? await requestApproval({
+              path: absPath,
+              resolvedPath: resolveRealPathWithFallback(absPath),
+              roots,
+              sessionId: params.sessionId || null,
+            })
+          : false;
+      if (!allowed) {
+        throw new Error(`Write denied: path "${absPath}" is outside workspace roots`);
+      }
+    }
+
+    const beforeText = existsSync(absPath) ? readFileSync(absPath, 'utf8') : '';
+    const afterText = String(params.content ?? '');
+    mkdirSync(path.dirname(absPath), { recursive: true });
+    writeFileSync(absPath, afterText, 'utf8');
+
+    const { diff, additions, deletions } = computeUnifiedDiff(absPath, beforeText, afterText);
+    if (typeof onFileWritten === 'function') {
+      onFileWritten({
+        path: absPath,
+        sessionId: params.sessionId || null,
+        diff,
+        additions,
+        deletions,
+      });
+    }
+    return {};
+  }
+
+  return { readTextFile, writeTextFile };
+}
+
+export function createTerminalManager({ maxOutputBytes = 256_000 } = {}) {
+  let nextId = 1;
+  const terminals = new Map();
+
+  function appendOutput(entry, chunk) {
+    const text = String(chunk || '');
+    if (!text) return;
+    entry.output += text;
+    if (Buffer.byteLength(entry.output, 'utf8') > entry.byteLimit) {
+      entry.truncated = true;
+      const buf = Buffer.from(entry.output, 'utf8');
+      entry.output = buf.subarray(buf.length - entry.byteLimit).toString('utf8');
+    }
+  }
+
+  function createTerminal(params = {}) {
+    const terminalId = `term_${nextId++}`;
+    const command = String(params.command || '').trim();
+    if (!command) throw new Error('Missing terminal command');
+    const args = Array.isArray(params.args) ? params.args.map(String) : [];
+    const cwd = typeof params.cwd === 'string' && params.cwd.trim() ? path.resolve(params.cwd) : process.cwd();
+    const env = { ...process.env };
+    if (Array.isArray(params.env)) {
+      for (const item of params.env) {
+        if (item && typeof item.name === 'string') {
+          env[item.name] = String(item.value ?? '');
+        }
+      }
+    } else if (params.env && typeof params.env === 'object') {
+      Object.assign(env, params.env);
+    }
+
+    const byteLimit = Math.max(
+      256,
+      Math.min(maxOutputBytes, Number(params.outputByteLimit) || maxOutputBytes),
+    );
+
+    const child = spawn(command, args, {
+      cwd,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      shell: args.length === 0 && /\s/.test(command),
+    });
+
+    let resolveExit;
+    const exitPromise = new Promise((resolve) => {
+      resolveExit = resolve;
+    });
+
+    const entry = {
+      terminalId,
+      sessionId: String(params.sessionId || ''),
+      child,
+      output: '',
+      truncated: false,
+      byteLimit,
+      exitStatus: null,
+      exitPromise,
+    };
+
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk) => appendOutput(entry, chunk));
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk) => appendOutput(entry, chunk));
+
+    const finish = (exitCode, signal) => {
+      if (entry.exitStatus) return;
+      entry.exitStatus = {
+        exitCode: exitCode ?? null,
+        signal: signal ?? null,
+      };
+      resolveExit(entry.exitStatus);
+    };
+
+    child.on('error', (err) => {
+      appendOutput(entry, `\n[spawn error] ${err.message}\n`);
+      finish(1, null);
+    });
+    child.on('exit', (code, signal) => finish(code, signal));
+
+    terminals.set(terminalId, entry);
+    return { terminalId };
+  }
+
+  function terminalOutput({ terminalId } = {}) {
+    const entry = terminals.get(terminalId);
+    if (!entry) throw new Error(`Unknown terminal: ${terminalId}`);
+    return {
+      output: entry.output,
+      truncated: entry.truncated,
+      exitStatus: entry.exitStatus,
+    };
+  }
+
+  async function waitForTerminalExit({ terminalId } = {}) {
+    const entry = terminals.get(terminalId);
+    if (!entry) throw new Error(`Unknown terminal: ${terminalId}`);
+    return entry.exitPromise;
+  }
+
+  function killEntry(entry) {
+    if (entry.child && entry.child.exitCode === null && entry.child.signalCode === null) {
+      try {
+        entry.child.kill('SIGTERM');
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  function killTerminal({ terminalId } = {}) {
+    const entry = terminals.get(terminalId);
+    if (!entry) return {};
+    killEntry(entry);
+    return {};
+  }
+
+  function releaseTerminal({ terminalId } = {}) {
+    const entry = terminals.get(terminalId);
+    if (!entry) return {};
+    killEntry(entry);
+    terminals.delete(terminalId);
+    return {};
+  }
+
+  function killAllForSession(sessionId) {
+    const target = String(sessionId || '');
+    for (const [id, entry] of Array.from(terminals.entries())) {
+      if (entry.sessionId === target) {
+        killEntry(entry);
+        terminals.delete(id);
+      }
+    }
+  }
+
+  function closeAll() {
+    for (const entry of terminals.values()) {
+      killEntry(entry);
+    }
+    terminals.clear();
+  }
+
+  return {
+    createTerminal,
+    terminalOutput,
+    waitForTerminalExit,
+    killTerminal,
+    releaseTerminal,
+    killAllForSession,
+    closeAll,
+  };
+}
