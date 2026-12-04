@@ -99,3 +99,47 @@ test('ToolRow shows live status, colored glyphs, and auto-opens failures once (#
   assert.match(css, /prefers-reduced-motion[\s\S]*\.tool-spinner/);
   assert.match(css, /\.status-glyph\.failed/);
 });
+
+test('large diffs and tool output are capped and details mount lazily (#19)', async () => {
+  const { build } = await import('esbuild');
+  const out = await build({
+    entryPoints: [path.resolve('src/ui/truncate.ts')],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    write: false,
+  });
+  const mod = await import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
+  assert.equal(mod.MAX_DIFF_LINES, 200);
+  assert.equal(mod.MAX_OUTPUT_CHARS, 20_000);
+
+  const lines = Array.from({ length: 500 }, (_, i) => i);
+  const capped = mod.capLines(lines, 200);
+  assert.equal(capped.shown.length, 200);
+  assert.equal(capped.hidden, 300);
+  const small = mod.capLines([1, 2, 3], 200);
+  assert.deepEqual(small.shown, [1, 2, 3]);
+  assert.equal(small.hidden, 0);
+
+  const text = Array.from({ length: 5000 }, (_, i) => `line ${i}`).join('\n');
+  const t = mod.capText(text, 20_000);
+  assert.ok(t.shown.length <= 20_000);
+  assert.ok(t.hiddenLines > 0);
+  assert.ok(text.startsWith(t.shown));
+  assert.match(text.slice(t.shown.length), /^\n/, 'must cut on a line boundary');
+  assert.equal(t.shown.split('\n').length + t.hiddenLines, text.split('\n').length);
+  const short = mod.capText('hello', 20_000);
+  assert.equal(short.shown, 'hello');
+  assert.equal(short.hiddenLines, 0);
+  // single huge line with no newline still gets capped
+  const huge = mod.capText('x'.repeat(50_000), 20_000);
+  assert.equal(huge.shown.length, 20_000);
+  assert.ok(huge.hiddenLines >= 0 && huge.truncated);
+
+  const src = readFileSync(path.resolve('src/ui/components/Transcript.tsx'), 'utf8');
+  assert.match(src, /onToggle=/, 'ToolRow must track open state');
+  assert.match(src, /isOpen && \(/, 'detail content must mount only when open');
+  assert.match(src, /Show \$\{[^}]+\} more lines/);
+  assert.match(src, /Show full output/);
+  assert.match(src, /useMemo\(\(\) => \(tool\.diff \? parseDiffLines/);
+});

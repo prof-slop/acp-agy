@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
+import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS } from '../truncate';
 import type { TranscriptItem } from '../types';
 
 interface TranscriptProps {
@@ -81,8 +82,23 @@ const ToolRow = memo(function ToolRow({
     }
   }, [tool.status]);
   const running = isRunning(tool.status);
+  const [isOpen, setIsOpen] = useState(false);
+  const [showAllDiff, setShowAllDiff] = useState(false);
+  const [showAllOutput, setShowAllOutput] = useState(false);
+  const diffCap = useMemo(
+    () => (showAllDiff ? { shown: diffLines, hidden: 0 } : capLines(diffLines, MAX_DIFF_LINES)),
+    [diffLines, showAllDiff],
+  );
+  const outputCap = useMemo(
+    () => (showAllOutput || !tool.output ? { shown: tool.output || '', hiddenLines: 0, truncated: false } : capText(tool.output, MAX_OUTPUT_CHARS)),
+    [tool.output, showAllOutput],
+  );
   return (
-    <details className={`tool-item${failed ? ' failed' : ''}`} ref={detailsRef}>
+    <details
+      className={`tool-item${failed ? ' failed' : ''}`}
+      ref={detailsRef}
+      onToggle={(e) => setIsOpen(e.currentTarget.open)}
+    >
       <summary className="tool-summary">
         <span className="tool-title">{tool.title || 'Tool call'}</span>
         <span className="tool-meta">
@@ -97,7 +113,7 @@ const ToolRow = memo(function ToolRow({
           )}
         </span>
       </summary>
-      {(tool.output || diffLines.length > 0 || (tool.files && tool.files.length > 0)) && (
+      {isOpen && (tool.output || diffLines.length > 0 || (tool.files && tool.files.length > 0)) && (
         <div className="tool-detail">
           {tool.files && tool.files.length > 0 && (
             <div className="file-chip-row">
@@ -117,14 +133,28 @@ const ToolRow = memo(function ToolRow({
           )}
           {diffLines.length > 0 && (
             <div className="diff-view">
-              {diffLines.map((line, idx) => (
+              {diffCap.shown.map((line, idx) => (
                 <div key={idx} className={`diff-line ${line.kind}`}>
                   {line.text}
                 </div>
               ))}
+              {diffCap.hidden > 0 && (
+                <button type="button" className="show-more-btn" onClick={() => setShowAllDiff(true)}>
+                  {`Show ${diffCap.hidden} more lines`}
+                </button>
+              )}
             </div>
           )}
-          {tool.output && <pre className="tool-output">{tool.output}</pre>}
+          {tool.output && (
+            <>
+              <pre className="tool-output">{outputCap.shown}</pre>
+              {outputCap.truncated && (
+                <button type="button" className="show-more-btn" onClick={() => setShowAllOutput(true)}>
+                  {`Show full output (${outputCap.hiddenLines} more lines)`}
+                </button>
+              )}
+            </>
+          )}
         </div>
       )}
     </details>

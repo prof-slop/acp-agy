@@ -986,3 +986,17 @@ button:disabled {
   color: var(--fg-3);
   border-bottom: 1px solid var(--border-2);
 }
+
+/* ---- Capped tool diff/output "show more" (#19) ---- */
+.show-more-btn {
+  align-self: flex-start;
+  margin: 4px 8px;
+  padding: 2px 8px;
+  font-size: 11px;
+  color: var(--accent);
+  background: var(--bg-3);
+  border: 1px solid var(--border-2);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.show-more-btn:hover { background: var(--bg-2); }
