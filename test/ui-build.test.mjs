@@ -85,3 +85,17 @@ test('Transcript tracks stickiness via onScroll, scrolls via requestAnimationFra
   assert.match(src, /Jump to latest ↓/);
   assert.match(css, /\.jump-latest-pill/);
 });
+
+test('ToolRow shows live status, colored glyphs, and auto-opens failures once (#18)', () => {
+  const src = readFileSync(path.resolve('src/ui/components/Transcript.tsx'), 'utf8');
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+  assert.match(src, /tool-spinner/);
+  assert.match(src, /status-glyph/);
+  assert.match(src, /status === 'failed'[\s\S]*\.open\s*=\s*true/, 'failed tools must open via ref, not a controlled open prop');
+  assert.doesNotMatch(src, /<details className="tool-item"[^>]*\bopen=\{/, 'tool details must stay uncontrolled');
+  assert.match(src, /running/);
+  assert.match(css, /\.tool-spinner/);
+  assert.match(css, /@keyframes tool-spin/);
+  assert.match(css, /prefers-reduced-motion[\s\S]*\.tool-spinner/);
+  assert.match(css, /\.status-glyph\.failed/);
+});

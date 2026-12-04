@@ -47,6 +47,19 @@ function fileBase(filePath: string): string {
   return parts[parts.length - 1] || filePath;
 }
 
+function isRunning(status?: string): boolean {
+  return status === 'in_progress' || status === 'pending';
+}
+
+function toolGroupSummary(items: TranscriptItem[]): string {
+  const running = items.filter((t) => isRunning(t.status)).length;
+  const failed = items.filter((t) => t.status === 'failed').length;
+  const parts = [`${items.length} tools`];
+  if (running > 0) parts.push(`${running} running`);
+  if (failed > 0) parts.push(`${failed} failed`);
+  return parts.join(' · ');
+}
+
 const ToolRow = memo(function ToolRow({
   tool,
   canOpenFiles,
@@ -57,15 +70,31 @@ const ToolRow = memo(function ToolRow({
   onOpenFile: (filePath: string) => void;
 }) {
   const diffLines = useMemo(() => (tool.diff ? parseDiffLines(tool.diff) : []), [tool.diff]);
-  const statusGlyph = tool.status === 'completed' ? '✓' : tool.status === 'failed' ? '✗' : '…';
+  const detailsRef = useRef<HTMLDetailsElement | null>(null);
+  const autoOpenedRef = useRef(false);
+  const failed = tool.status === 'failed';
+  // Open failed tools once when they fail; uncontrolled so the user can still collapse them.
+  useEffect(() => {
+    if (tool.status === 'failed' && !autoOpenedRef.current && detailsRef.current) {
+      autoOpenedRef.current = true;
+      detailsRef.current.open = true;
+    }
+  }, [tool.status]);
+  const running = isRunning(tool.status);
   return (
-    <details className="tool-item">
+    <details className={`tool-item${failed ? ' failed' : ''}`} ref={detailsRef}>
       <summary className="tool-summary">
         <span className="tool-title">{tool.title || 'Tool call'}</span>
         <span className="tool-meta">
           {(tool.additions || 0) > 0 && <span className="stat-add">+{tool.additions}</span>}
           {(tool.deletions || 0) > 0 && <span className="stat-del">-{tool.deletions}</span>}
-          <span>{statusGlyph}</span>
+          {running ? (
+            <span className="tool-spinner" role="status" aria-label="Running" />
+          ) : (
+            <span className={`status-glyph ${tool.status === 'completed' ? 'completed' : failed ? 'failed' : ''}`}>
+              {tool.status === 'completed' ? '✓' : failed ? '✗' : '…'}
+            </span>
+          )}
         </span>
       </summary>
       {(tool.output || diffLines.length > 0 || (tool.files && tool.files.length > 0)) && (
@@ -293,6 +322,7 @@ export function Transcript({
           if (block.type === 'tool-group') {
             return (
               <div key={block.id} className="tool-group">
+                {block.items.length > 1 && <div className="tool-group-summary">{toolGroupSummary(block.items)}</div>}
                 {block.items.map((tool) => (
                   <ToolRow key={tool.id} tool={tool} canOpenFiles={canOpenFiles} onOpenFile={onOpenFile} />
                 ))}
