@@ -1,0 +1,523 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import {
+  CallToolRequestSchema,
+  ListResourcesRequestSchema,
+  ListToolsRequestSchema,
+  ReadResourceRequestSchema,
+} from '@modelcontextprotocol/sdk/types.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+export const APP_URI = 'ui://acp-agy/app.html';
+const DEFAULT_HTML_PATH =
+  process.env.ACP_AGY_APP_HTML || path.resolve(__dirname, '..', '..', 'dist', 'app.html');
+
+const RESOURCE_META = {
+  ui: {
+    prefersBorder: false,
+  },
+};
+
+const APP_ONLY = { ui: { visibility: ['app'] } };
+
+function makeProgressSender(server, progressToken) {
+  if (progressToken === undefined || progressToken === null) return undefined;
+  let step = 0;
+  return (info) => {
+    step += 1;
+    server
+      .notification({
+        method: 'notifications/progress',
+        params: {
+          progressToken,
+          progress: step,
+          message: info?.message || 'Working…',
+        },
+      })
+      .catch(() => {});
+  };
+}
+
+export function createAcpServer({ hub, workspaceStore, eventBus, appHtmlPath = DEFAULT_HTML_PATH } = {}) {
+  const server = new Server(
+    { name: 'acp-agy', version: '0.1.0' },
+    { capabilities: { tools: {}, resources: {} } },
+  );
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: [
+      {
+        name: 'open_acp',
+        title: 'ACP',
+        description:
+          'Open or focus the Antigravity-native ACP side pane or sidebar connected to your local subscription-backed coding agents (Claude Code, Codex, OpenCode, and custom ACP agents). Calling with {} opens the pane synced to the active conversation workspace.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            cwd: { type: 'string', description: 'Optional working directory to initialize without pinning.' },
+            agent: { type: 'string', description: 'Optional agent ID (claude, codex, opencode, or custom).' },
+            sessionId: { type: 'string', description: 'Optional existing session ID to focus.' },
+          },
+        },
+        _meta: {
+          ui: { resourceUri: APP_URI },
+          'com.google.antigravity/ui': {
+            entrypoints: [
+              { type: 'aux_pane', title: 'ACP' },
+              { type: 'global', title: 'ACP' },
+            ],
+          },
+        },
+      },
+      {
+        name: 'acp_list_agents',
+        title: 'List ACP Agents',
+        description:
+          'List installed ACP agents (Claude Code, Codex, OpenCode, custom), their availability status, active workspace, current persisted defaults (agent, model, mode), and recent workspace sessions.',
+        inputSchema: { type: 'object', properties: {} },
+      },
+      {
+        name: 'acp_delegate',
+        title: 'Delegate Task to ACP Agent',
+        description:
+          'Send a prompt, review, or edit task to an ACP agent (Claude Code, Codex, OpenCode, etc.) streaming live into the ACP side pane. Inherits the pane defaults unless overridden; overrides never mutate saved pane preferences.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prompt: { type: 'string', description: 'Prompt or task for the ACP agent.' },
+            agent: { type: 'string', description: 'Optional agent ID override (claude, codex, opencode, or custom).' },
+            model: { type: 'string', description: 'Optional model ID override.' },
+            mode: { type: 'string', description: 'Optional mode override (ask, auto, plan, or raw agent mode ID).' },
+            cwd: { type: 'string', description: 'Optional working directory override (scoped to this call).' },
+            sessionId: { type: 'string', description: 'Optional existing session ID to continue.' },
+            newSession: { type: 'boolean', description: 'Force starting a fresh session instead of reusing the active idle pane session.' },
+            waitSec: { type: 'number', description: 'Bounded wait window in seconds (default 45, max 120). If still running, call acp_wait.' },
+          },
+          required: ['prompt'],
+        },
+      },
+      {
+        name: 'acp_wait',
+        title: 'Wait for ACP Turn',
+        description: 'Continue waiting on an in-flight acp_delegate turn that returned status "running".',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string' },
+            turnId: { type: 'string' },
+            waitSec: { type: 'number', description: 'Bounded wait window in seconds (default 45, max 120).' },
+          },
+          required: ['sessionId'],
+        },
+      },
+      {
+        name: 'acp_read_session',
+        title: 'Read ACP Session',
+        description: 'Inspect recent turns, active status, and touched files from the active (or specified) ACP side-pane session.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string' },
+            maxTurns: { type: 'number' },
+          },
+        },
+      },
+
+      // --- App-only tools ---
+      {
+        name: 'acp_bootstrap',
+        title: 'Bootstrap ACP Pane',
+        description: 'App-only: fetch workspace, agents, prefs, sessions, active transcript, pending permissions, and event cursor.',
+        inputSchema: { type: 'object', properties: {} },
+        _meta: APP_ONLY,
+      },
+      {
+        name: 'acp_agent_probe',
+        title: 'Probe ACP Agent',
+        description: 'App-only: lazily start an ACP agent and fetch its advertised models, modes, config options, and slash commands.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            agentId: { type: 'string' },
+            cwd: { type: 'string' },
+          },
+          required: ['agentId'],
+        },
+        _meta: APP_ONLY,
+      },
+      {
+        name: 'acp_session_create',
+        title: 'Create ACP Session',
+        description: 'App-only: create a new ACP session in the active workspace.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            agentId: { type: 'string' },
+            cwd: { type: 'string' },
+            modelId: { type: ['string', 'null'] },
+            mode: { type: 'string' },
+            title: { type: 'string' },
+          },
+        },
+        _meta: APP_ONLY,
+      },
+      {
+        name: 'acp_session_open',
+        title: 'Open ACP Session',
+        description: 'App-only: open and resume an existing ACP session with its saved transcript.',
+        inputSchema: {
+          type: 'object',
+          properties: { sessionId: { type: 'string' } },
+          required: ['sessionId'],
+        },
+        _meta: APP_ONLY,
+      },
+      {
+        name: 'acp_session_delete',
+        title: 'Delete ACP Session',
+        description: 'App-only: delete a session and its saved transcript.',
+        inputSchema: {
+          type: 'object',
+          properties: { sessionId: { type: 'string' } },
+          required: ['sessionId'],
+        },
+        _meta: APP_ONLY,
+      },
+      {
+        name: 'acp_prompt_send',
+        title: 'Send ACP Prompt',
+        description: 'App-only: send a user prompt (with optional attached workspace files) to an ACP session.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string' },
+            text: { type: 'string' },
+            files: { type: 'array', items: { type: 'string' } },
+            agentId: { type: 'string' },
+            cwd: { type: 'string' },
+            modelId: { type: ['string', 'null'] },
+            mode: { type: 'string' },
+          },
+          required: ['text'],
+        },
+        _meta: APP_ONLY,
+      },
+      {
+        name: 'acp_prompt_cancel',
+        title: 'Cancel ACP Turn',
+        description: 'App-only: cancel an actively streaming turn on a session.',
+        inputSchema: {
+          type: 'object',
+          properties: { sessionId: { type: 'string' } },
+          required: ['sessionId'],
+        },
+        _meta: APP_ONLY,
+      },
+      {
+        name: 'acp_session_configure',
+        title: 'Configure ACP Session',
+        description: 'App-only: update agent, model, mode, or ACP config option and persist preferences globally.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string' },
+            agentId: { type: 'string' },
+            modelId: { type: ['string', 'null'] },
+            mode: { type: 'string' },
+            configId: { type: 'string' },
+            value: { type: 'string' },
+          },
+        },
+        _meta: APP_ONLY,
+      },
+      {
+        name: 'acp_workspace_set',
+        title: 'Set ACP Workspace',
+        description: 'App-only: pin a manual working directory override or resume following the active Antigravity conversation.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            cwd: { type: 'string' },
+            followActive: { type: 'boolean' },
+          },
+        },
+        _meta: APP_ONLY,
+      },
+      {
+        name: 'acp_workspace_files',
+        title: 'Search Workspace Files',
+        description: 'App-only: search workspace files for @file autocomplete.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            cwd: { type: 'string' },
+            query: { type: 'string' },
+            limit: { type: 'number' },
+          },
+        },
+        _meta: APP_ONLY,
+      },
+      {
+        name: 'acp_permission_respond',
+        title: 'Respond to ACP Permission',
+        description: 'App-only: resolve a pending ACP permission request.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            permissionId: { type: 'string' },
+            outcome: { type: 'string', enum: ['selected', 'cancelled'] },
+            optionId: { type: 'string' },
+          },
+          required: ['permissionId', 'outcome'],
+        },
+        _meta: APP_ONLY,
+      },
+      {
+        name: 'acp_poll',
+        title: 'Poll ACP Events',
+        description: 'App-only: long-poll for streaming ACP updates, pending permissions, background runs, and workspace changes.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            afterSeq: { type: 'number' },
+            timeoutMs: { type: 'number' },
+            viewId: { type: 'string' },
+          },
+        },
+        _meta: APP_ONLY,
+      },
+    ],
+  }));
+
+  server.setRequestHandler(ListResourcesRequestSchema, async () => ({
+    resources: [
+      {
+        uri: APP_URI,
+        name: 'ACP Side Pane',
+        mimeType: 'text/html;profile=mcp-app',
+        _meta: RESOURCE_META,
+      },
+    ],
+  }));
+
+  server.setRequestHandler(ReadResourceRequestSchema, async (req) => {
+    if (req.params.uri !== APP_URI) {
+      throw new Error(`Unknown resource: ${req.params.uri}`);
+    }
+    const html = readFileSync(appHtmlPath, 'utf8');
+    return {
+      contents: [
+        {
+          uri: APP_URI,
+          mimeType: 'text/html;profile=mcp-app',
+          text: html,
+          _meta: RESOURCE_META,
+        },
+      ],
+    };
+  });
+
+  server.setRequestHandler(CallToolRequestSchema, async (req) => {
+    const name = req.params.name;
+    const args = req.params.arguments && typeof req.params.arguments === 'object' ? req.params.arguments : {};
+    const progressToken = req.params._meta?.progressToken;
+
+    try {
+      if (name === 'open_acp') {
+        const boot = hub.bootstrap();
+        const initialCwd = typeof args.cwd === 'string' && args.cwd.trim() ? path.resolve(args.cwd.trim()) : null;
+        const initialAgent = typeof args.agent === 'string' && args.agent.trim() ? args.agent.trim() : null;
+        const initialSessionId = typeof args.sessionId === 'string' && args.sessionId.trim() ? args.sessionId.trim() : null;
+        return {
+          content: [{ type: 'text', text: `Opened ACP pane (workspace: ${initialCwd || boot.workspace.cwd}).` }],
+          structuredContent: {
+            workspace: boot.workspace,
+            prefs: boot.prefs,
+            initialCwd,
+            initialAgent,
+            initialSessionId,
+          },
+        };
+      }
+
+      if (name === 'acp_list_agents') {
+        const boot = hub.bootstrap();
+        const summary = boot.agents.map((a) => `${a.id} (${a.status})`).join(', ');
+        return {
+          content: [{ type: 'text', text: `ACP agents: ${summary}. Active workspace: ${boot.workspace.cwd}, defaults: agent=${boot.prefs.agent}, mode=${boot.prefs.mode}.` }],
+          structuredContent: {
+            agents: boot.agents,
+            workspace: boot.workspace,
+            prefs: boot.prefs,
+            sessions: boot.sessions.slice(0, 15),
+          },
+        };
+      }
+
+      if (name === 'acp_delegate') {
+        const result = await hub.delegatePrompt({
+          ...args,
+          onProgress: makeProgressSender(server, progressToken),
+        });
+        const text =
+          result.status === 'completed'
+            ? result.responseText || '(Completed with no text output)'
+            : result.status === 'running'
+              ? `Delegated turn ${result.turnId} on session ${result.sessionId} is still running. Call acp_wait({ sessionId: "${result.sessionId}", turnId: "${result.turnId}" }) to continue waiting.\n\nPartial output:\n${result.partialOutput || '(none yet)'}`
+              : result.error || `Delegation ended with status: ${result.status}`;
+        return {
+          isError: result.status === 'error' ? true : undefined,
+          content: [{ type: 'text', text }],
+          structuredContent: result,
+        };
+      }
+
+      if (name === 'acp_wait') {
+        const result = await hub.waitForTurn({
+          ...args,
+          onProgress: makeProgressSender(server, progressToken),
+        });
+        const text =
+          result.status === 'completed'
+            ? result.responseText || '(Completed with no text output)'
+            : result.status === 'running'
+              ? `Turn ${result.turnId} on session ${result.sessionId} is still running.\n\nPartial output:\n${result.partialOutput || '(none yet)'}`
+              : result.error || `Wait ended with status: ${result.status}`;
+        return {
+          isError: result.status === 'error' ? true : undefined,
+          content: [{ type: 'text', text }],
+          structuredContent: result,
+        };
+      }
+
+      if (name === 'acp_read_session') {
+        const data = hub.readSession(args);
+        const text = data.session
+          ? `Session "${data.session.title}" (${data.session.agentId}, ${data.status}, ${data.turns.length} items, ${data.touchedFiles.length} touched files).`
+          : 'No active ACP session found for this workspace.';
+        return {
+          content: [{ type: 'text', text }],
+          structuredContent: data,
+        };
+      }
+
+      if (name === 'acp_bootstrap') {
+        const data = hub.bootstrap();
+        return {
+          content: [{ type: 'text', text: `Bootstrapped ACP (${data.agents.length} agents, ${data.sessions.length} sessions).` }],
+          structuredContent: data,
+        };
+      }
+
+      if (name === 'acp_agent_probe') {
+        const data = await hub.probeAgent(args.agentId, args.cwd);
+        return {
+          content: [{ type: 'text', text: `Probed ${data.agentId} (${data.status}).` }],
+          structuredContent: data,
+        };
+      }
+
+      if (name === 'acp_session_create') {
+        const data = await hub.createSession({ ...args, focus: true, persistPrefs: true });
+        return {
+          content: [{ type: 'text', text: `Created session ${data.session.sessionId}.` }],
+          structuredContent: data,
+        };
+      }
+
+      if (name === 'acp_session_open') {
+        const data = await hub.openSession(args.sessionId, { focus: true });
+        return {
+          content: [{ type: 'text', text: `Opened session ${data.session.sessionId}.` }],
+          structuredContent: data,
+        };
+      }
+
+      if (name === 'acp_session_delete') {
+        const data = hub.deleteSession(args.sessionId);
+        return {
+          content: [{ type: 'text', text: `Deleted session ${args.sessionId}.` }],
+          structuredContent: data,
+        };
+      }
+
+      if (name === 'acp_prompt_send') {
+        const data = await hub.sendUserPrompt(args);
+        return {
+          content: [{ type: 'text', text: `Started turn ${data.turnId} on ${data.sessionId}.` }],
+          structuredContent: data,
+        };
+      }
+
+      if (name === 'acp_prompt_cancel') {
+        const data = await hub.cancelTurn(args.sessionId);
+        return {
+          content: [{ type: 'text', text: data.ok ? 'Cancelled turn.' : 'No running turn to cancel.' }],
+          structuredContent: data,
+        };
+      }
+
+      if (name === 'acp_session_configure') {
+        const data = await hub.configureSession(args);
+        return {
+          content: [{ type: 'text', text: 'Updated ACP configuration.' }],
+          structuredContent: data,
+        };
+      }
+
+      if (name === 'acp_workspace_set') {
+        const data = hub.setWorkspaceOverride(args);
+        return {
+          content: [{ type: 'text', text: `Active workspace set to ${data.workspace.cwd}.` }],
+          structuredContent: data,
+        };
+      }
+
+      if (name === 'acp_workspace_files') {
+        const targetCwd = args.cwd || workspaceStore.getActiveState().cwd;
+        const files = workspaceStore.searchFiles(targetCwd, args.query || '', args.limit || 30);
+        return {
+          content: [{ type: 'text', text: `Found ${files.length} files.` }],
+          structuredContent: { cwd: targetCwd, files },
+        };
+      }
+
+      if (name === 'acp_permission_respond') {
+        const outcome =
+          args.outcome === 'selected' && args.optionId
+            ? { outcome: 'selected', optionId: args.optionId }
+            : { outcome: 'cancelled', reason: 'user declined' };
+        const result = eventBus.respondPermission(args.permissionId, outcome);
+        return {
+          isError: result.ok ? undefined : true,
+          content: [{ type: 'text', text: result.ok ? `Resolved permission ${args.permissionId}.` : result.error }],
+          structuredContent: result,
+        };
+      }
+
+      if (name === 'acp_poll') {
+        const data = await hub.poll({
+          afterSeq: args.afterSeq ?? 0,
+          timeoutMs: args.timeoutMs ?? 12_000,
+          viewId: args.viewId || 'default',
+        });
+        return {
+          content: [{ type: 'text', text: `Polled ${data.events.length} events (seq ${data.seq}).` }],
+          structuredContent: data,
+        };
+      }
+
+      throw new Error(`Unknown tool: ${name}`);
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: err?.message || String(err) }],
+        structuredContent: { error: err?.message || String(err) },
+      };
+    }
+  });
+
+  return server;
+}

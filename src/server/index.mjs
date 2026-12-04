@@ -1,0 +1,77 @@
+#!/usr/bin/env node
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { createPrefsStore, createSessionStore, createWorkspaceStore } from './stores.mjs';
+import { createAgentRegistry } from './agent-registry.mjs';
+import { createEventBus } from './event-bus.mjs';
+import { createAcpHub } from './acp-hub.mjs';
+import { createAcpServer } from './mcp-server.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PLUGIN_ROOT = path.resolve(__dirname, '..', '..');
+
+export function normalizeToolCallMessage(message) {
+  if (
+    message &&
+    typeof message === 'object' &&
+    message.method === 'tools/call' &&
+    message.params &&
+    typeof message.params === 'object' &&
+    typeof message.params.arguments === 'string'
+  ) {
+    const trimmed = message.params.arguments.trim();
+    if (!trimmed) {
+      return { ...message, params: { ...message.params, arguments: {} } };
+    }
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return { ...message, params: { ...message.params, arguments: parsed } };
+      }
+    } catch {
+      // Leave invalid JSON string untouched
+    }
+  }
+  return message;
+}
+
+export class CoercingStdioServerTransport extends StdioServerTransport {
+  set onmessage(handler) {
+    this._wrappedOnMessage = handler
+      ? (message, extra) => handler(normalizeToolCallMessage(message), extra)
+      : undefined;
+  }
+
+  get onmessage() {
+    return this._wrappedOnMessage;
+  }
+}
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+if (isMain) {
+  const dataDir = process.env.ACP_AGY_DATA_DIR || process.env.PLUGIN_DATA || path.join(PLUGIN_ROOT, '.data');
+  const prefsStore = createPrefsStore(dataDir);
+  const workspaceStore = createWorkspaceStore(dataDir, prefsStore, process.cwd() || os.homedir());
+  const sessionStore = createSessionStore(dataDir);
+  const agentRegistry = createAgentRegistry({ pluginRoot: PLUGIN_ROOT, dataDir });
+  const eventBus = createEventBus();
+  const hub = createAcpHub({ prefsStore, workspaceStore, sessionStore, agentRegistry, eventBus });
+  const server = createAcpServer({ hub, workspaceStore, eventBus });
+  const transport = new CoercingStdioServerTransport();
+
+  let shuttingDown = false;
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    hub.close();
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+  process.stdin.on('end', shutdown);
+  process.stdin.on('close', shutdown);
+
+  await server.connect(transport);
+}
