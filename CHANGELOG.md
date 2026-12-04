@@ -9,6 +9,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 - GitHub Issues workflow CLI (`scripts/gh-issues.mjs`) and mandatory post-fix documentation commit rules in `AGENTS.md`.
 
 ### Performance
+- Coalesced batched `session/delta` and `session/item` updates in `applyEventBatch` (`src/ui/App.tsx`) via `applyTranscriptEvents` (`src/ui/transcriptEvents.ts`), applying all active-session transcript mutations in a single pass with at most one shallow array copy and one `setTranscript` state update per SSE/poll batch (`#34`, `50ba01b`).
 - Coalesced streaming transcript writes with an in-memory cache (250 ms debounce, flushed on turn boundaries and shutdown), moved session `updatedAt` bumps to turn boundaries, and switched thought/assistant chunk events to lightweight `session/delta` payloads (`#1`, `669e37d`).
 
 - Coalesced long-poll wakeups in `EventBus`: `session/delta` and `session/item` pushes wake pollers after a short unref'd `wakeDelayMs` (default 40 ms) so streamed tokens batch into one `acp_poll` response; permission, agent status, turn, and other events still wake immediately (`#13`).
