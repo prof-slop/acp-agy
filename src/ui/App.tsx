@@ -6,6 +6,7 @@ import { StatusStrip } from './components/StatusStrip';
 import { Transcript } from './components/Transcript';
 import { PermissionBanner } from './components/PermissionBanner';
 import { Composer } from './components/Composer';
+import { applyTranscriptEvents } from './transcriptEvents';
 import type {
   AgentCapabilities,
   AgentDescriptor,
@@ -238,51 +239,10 @@ export function App() {
       if (Array.isArray(res.backgroundRuns)) setBackgroundRuns(res.backgroundRuns);
 
       const events = Array.isArray(res.events) ? res.events : [];
+      let hasTranscriptEvents = false;
       for (const evt of events) {
-        if (evt.type === 'session/delta' && evt.payload?.id) {
-          const sid = evt.payload.sessionId;
-          if (activeSessionRef.current?.sessionId === sid) {
-            const { id, turnId, kind, agentId, delta, durationMs, streaming } = evt.payload;
-            setTranscript((prev) => {
-              const idx = prev.findIndex((x) => x.id === id);
-              if (idx >= 0) {
-                const next = prev.slice();
-                next[idx] = {
-                  ...next[idx],
-                  text: `${next[idx].text || ''}${delta || ''}`,
-                  ...(durationMs !== undefined ? { durationMs } : {}),
-                  streaming: Boolean(streaming),
-                };
-                return next;
-              }
-              return [
-                ...prev,
-                {
-                  id,
-                  turnId,
-                  kind,
-                  agentId,
-                  text: String(delta || ''),
-                  durationMs,
-                  streaming: Boolean(streaming),
-                },
-              ];
-            });
-          }
-        } else if (evt.type === 'session/item' && evt.payload?.item) {
-          const sid = evt.payload.sessionId;
-          if (activeSessionRef.current?.sessionId === sid) {
-            const incoming = evt.payload.item as TranscriptItem;
-            setTranscript((prev) => {
-              const idx = prev.findIndex((x) => x.id === incoming.id);
-              if (idx >= 0) {
-                const next = prev.slice();
-                next[idx] = incoming;
-                return next;
-              }
-              return [...prev, incoming];
-            });
-          }
+        if ((evt.type === 'session/delta' && evt.payload?.id) || (evt.type === 'session/item' && evt.payload?.item)) {
+          hasTranscriptEvents = true;
         } else if (evt.type === 'session/created' && evt.payload?.session) {
           const created = evt.payload.session as SessionRecord;
           setSessions((prev) => [created, ...prev.filter((s) => s.sessionId !== created.sessionId)]);
@@ -335,6 +295,9 @@ export function App() {
             refreshBootstrap(null);
           }
         }
+      }
+      if (hasTranscriptEvents) {
+        setTranscript((prev) => applyTranscriptEvents(prev, events, activeSessionRef.current?.sessionId || null));
       }
       return false;
     },
