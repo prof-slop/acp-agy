@@ -420,3 +420,35 @@ test('hub does not rewrite sessions.json index per tool_call update during a tur
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('createSession and openSession surface ACP startup/auth errors via agentError (#9)', async () => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'acp-err-'));
+  const repo = path.join(dataDir, 'repo');
+  writeFileSync(
+    path.join(dataDir, 'agents.json'),
+    JSON.stringify({
+      agents: [
+        { id: 'broken-agent', name: 'Broken', command: process.execPath, args: ['-e', 'console.error("Auth expired"); process.exit(1)'] },
+      ],
+    }),
+  );
+  const prefsStore = createPrefsStore(dataDir);
+  prefsStore.save({ agent: 'broken-agent', mode: 'ask' });
+  const workspaceStore = createWorkspaceStore(dataDir, prefsStore, repo);
+  const sessionStore = createSessionStore(dataDir);
+  const agentRegistry = createAgentRegistry({ pluginRoot: path.resolve('.'), dataDir });
+  const eventBus = createEventBus();
+  const hub = createAcpHub({ prefsStore, workspaceStore, sessionStore, agentRegistry, eventBus });
+  try {
+    const created = await hub.createSession({ agentId: 'broken-agent', cwd: repo, focus: true });
+    assert.ok(created.session?.sessionId);
+    assert.ok(typeof created.agentError === 'string' && created.agentError.length > 0, 'createSession must return agentError on startup failure');
+
+    const opened = await hub.openSession(created.session.sessionId, { focus: true });
+    assert.equal(opened.session.sessionId, created.session.sessionId);
+    assert.ok(typeof opened.agentError === 'string' && opened.agentError.length > 0, 'openSession must return agentError on startup failure');
+  } finally {
+    hub.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

@@ -538,17 +538,19 @@ export function createAcpHub({
     }
 
     let capabilities = agentMetaCache.get(resolvedAgent) || { models: [], modes: [], configOptions: [], commands: [] };
+    let agentError = null;
     try {
       await ensureAcpSessionBound(session, { modeOverride: resolvedMode, modelOverride: resolvedModel });
       capabilities = agentMetaCache.get(resolvedAgent) || capabilities;
-    } catch {
-      // Allow creating an empty session shell even if agent isn't ready yet
+    } catch (err) {
+      // Allow creating an empty session shell even if agent isn't ready yet, but surface the error
+      agentError = err?.message || String(err);
     }
 
     if (focus) focusedSessionId = session.sessionId;
     const updated = sessionStore.get(session.sessionId) || session;
     eventBus.push('session/created', { session: updated });
-    return { session: updated, capabilities };
+    return { session: updated, capabilities, ...(agentError ? { agentError } : {}) };
   }
 
   async function openSession(sessionId, { focus = true } = {}) {
@@ -557,11 +559,13 @@ export function createAcpHub({
     if (focus) focusedSessionId = session.sessionId;
     const transcript = sessionStore.readTranscript(session.sessionId);
     let contextReset = false;
+    let agentError = null;
     try {
       const bound = await ensureAcpSessionBound(session);
       contextReset = bound.contextReset;
-    } catch {
-      // Still return persisted transcript if agent cannot start yet
+    } catch (err) {
+      // Still return persisted transcript if agent cannot start yet, and surface the error
+      agentError = err?.message || String(err);
     }
     const capabilities = agentMetaCache.get(session.agentId) || { models: [], modes: [], configOptions: [], commands: [] };
     return {
@@ -569,6 +573,7 @@ export function createAcpHub({
       transcript,
       capabilities,
       contextReset,
+      ...(agentError ? { agentError } : {}),
     };
   }
 

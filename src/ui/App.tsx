@@ -187,6 +187,7 @@ export function App() {
           activeSessionRef.current = opened.session;
           setActiveSession(opened.session);
           setTranscript(opened.transcript || []);
+          if (opened.agentError) setErrorBanner(opened.agentError);
           setBootstrapped(true);
           return;
         } catch {
@@ -359,6 +360,7 @@ export function App() {
       const opened = await callTool<any>('acp_session_open', { sessionId });
       setActiveSession(opened.session);
       setTranscript(opened.transcript || []);
+      if (opened.agentError) setErrorBanner(opened.agentError);
       if (opened.capabilities) {
         setAgentCaps((prev) => ({ ...prev, [opened.session.agentId]: opened.capabilities }));
       }
@@ -377,6 +379,7 @@ export function App() {
       setActiveSession(created.session);
       setTranscript([]);
       setSessions((prev) => [created.session, ...prev.filter((s) => s.sessionId !== created.session.sessionId)]);
+      if (created.agentError) setErrorBanner(created.agentError);
       if (created.capabilities) {
         setAgentCaps((prev) => ({ ...prev, [created.session.agentId]: created.capabilities }));
       }
@@ -411,6 +414,7 @@ export function App() {
         setTranscript([]);
         setSessions((prev) => [created.session, ...prev.filter((s) => s.sessionId !== created.session.sessionId)]);
         setPrefs((p) => ({ ...p, agent: agentId }));
+        if (created.agentError) setErrorBanner(created.agentError);
       } else {
         await callTool('acp_session_configure', { agentId });
         const created = await callTool<any>('acp_session_create', {
@@ -421,6 +425,7 @@ export function App() {
         await callTool('acp_session_delete', { sessionId: activeSession.sessionId });
         setActiveSession(created.session);
         setTranscript([]);
+        if (created.agentError) setErrorBanner(created.agentError);
       }
       probeAgentCaps(agentId, workspace.cwd);
     } catch (err: any) {
@@ -472,6 +477,7 @@ export function App() {
         activeSessionRef.current = opened.session;
         setActiveSession(opened.session);
         setTranscript(opened.transcript || []);
+        if (opened.agentError) setErrorBanner(opened.agentError);
       }
     } catch (err: any) {
       setErrorBanner(err?.message || 'Failed to send prompt');
