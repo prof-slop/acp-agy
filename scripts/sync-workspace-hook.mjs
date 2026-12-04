@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isEphemeralWorktreePath, isSubagentPayload } from '../src/server/ephemeral-workspace.mjs';
 
 const MAX_RECENT = 10;
 
@@ -27,9 +28,13 @@ export function syncWorkspacePayload(payload, dataDir) {
   const dir = normalizeString(dataDir);
   if (!dir || !payload || typeof payload !== 'object') return false;
 
-  const workspacePaths = normalizePathList(payload.workspacePaths);
+  if (isSubagentPayload(payload)) return false;
+
+  const reportedPaths = normalizePathList(payload.workspacePaths);
+  const workspacePaths = reportedPaths.filter((p) => !isEphemeralWorktreePath(p));
+  if (reportedPaths.length > 0 && workspacePaths.length === 0) return false;
   const cwd = normalizeString(payload.cwd) || workspacePaths[0] || null;
-  if (!cwd) return false;
+  if (!cwd || isEphemeralWorktreePath(cwd)) return false;
 
   const conversationId = normalizeString(payload.conversationId);
   const filePath = path.join(dir, 'active-workspace.json');
@@ -46,7 +51,8 @@ export function syncWorkspacePayload(payload, dataDir) {
     existingRecent = [];
   }
 
-  const recentWorkspaces = [cwd, ...existingRecent.filter((p) => p !== cwd)].slice(0, MAX_RECENT);
+  const recentWorkspaces = [cwd, ...existingRecent.filter((p) => p !== cwd && !isEphemeralWorktreePath(p))]
+    .slice(0, MAX_RECENT);
   const record = {
     cwd,
     workspacePaths: workspacePaths.length > 0 ? workspacePaths : [cwd],

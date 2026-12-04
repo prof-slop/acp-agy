@@ -11,6 +11,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
+import { isEphemeralWorktreePath } from './ephemeral-workspace.mjs';
 
 const IGNORED_DIRS = new Set([
   '.git',
@@ -229,20 +230,22 @@ export function createWorkspaceStore(
         cachedHook = null;
         return null;
       }
-      const workspacePaths = Array.isArray(parsed.workspacePaths)
-        ? parsed.workspacePaths.map(normalizeNonEmpty).filter(Boolean)
-        : [];
-      const cwd = normalizeNonEmpty(parsed.cwd) || workspacePaths[0] || null;
-      const recentWorkspaces = Array.isArray(parsed.recentWorkspaces)
-        ? parsed.recentWorkspaces.map(normalizeNonEmpty).filter(Boolean)
-        : [];
+      const durablePaths = (list) => (Array.isArray(list)
+        ? list.map(normalizeNonEmpty).filter((p) => p && !isEphemeralWorktreePath(p))
+        : []);
+      const reportedCwd = normalizeNonEmpty(parsed.cwd);
+      // A record written by a subagent describes its throwaway worktree: keep only the durable history.
+      const stale = isEphemeralWorktreePath(reportedCwd);
+      const workspacePaths = stale ? [] : durablePaths(parsed.workspacePaths);
+      const cwd = stale ? null : reportedCwd || workspacePaths[0] || null;
+      const recentWorkspaces = durablePaths(parsed.recentWorkspaces);
       cachedMtimeMs = stat.mtimeMs;
-      cachedHook = cwd
+      cachedHook = cwd || recentWorkspaces.length > 0
         ? {
             cwd,
-            workspacePaths: workspacePaths.length > 0 ? workspacePaths : [cwd],
-            conversationId: normalizeNonEmpty(parsed.conversationId),
-            updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : null,
+            workspacePaths: workspacePaths.length > 0 || !cwd ? workspacePaths : [cwd],
+            conversationId: cwd ? normalizeNonEmpty(parsed.conversationId) : null,
+            updatedAt: cwd && typeof parsed.updatedAt === 'number' ? parsed.updatedAt : null,
             recentWorkspaces,
           }
         : null;
@@ -257,14 +260,14 @@ export function createWorkspaceStore(
   function listRecentWorkspaces(prefs = prefsStore.load(), hook = getHookWorkspace()) {
     const out = [];
     const seen = new Set();
-    const add = (p) => {
+    const add = (p, { manual = false } = {}) => {
       const cleaned = normalizeNonEmpty(p);
-      if (cleaned && !seen.has(cleaned)) {
+      if (cleaned && !seen.has(cleaned) && (manual || !isEphemeralWorktreePath(cleaned))) {
         seen.add(cleaned);
         out.push(cleaned);
       }
     };
-    add(prefs.pinnedCwd);
+    add(prefs.pinnedCwd, { manual: true });
     add(hook?.cwd);
     for (const p of hook?.recentWorkspaces || []) add(p);
     add(prefs.cwd);

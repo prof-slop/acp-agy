@@ -219,3 +219,42 @@ test('WorkspaceStore.searchFiles is async, honors .gitignore patterns + negation
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('WorkspaceStore ignores stale ephemeral subagent worktrees but honors manual pins (#31)', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-ws-sub-'));
+  const worktree = '/home/u/.gemini/antigravity/worktrees/de2d4a9e/subagent-Model-Worker-self-913e26cf';
+  const other = '/repo/.claude/worktrees/agent-1';
+  try {
+    const prefs = createPrefsStore(dir);
+    prefs.save({ cwd: '/saved' });
+    const ws = createWorkspaceStore(dir, prefs, '/fallback');
+    writeFileSync(path.join(dir, 'active-workspace.json'), JSON.stringify({
+      cwd: worktree, workspacePaths: [worktree], conversationId: 'sub', updatedAt: 100,
+      recentWorkspaces: [worktree, '/repo', other],
+    }));
+    const state = ws.getActiveState();
+    assert.equal(state.cwd, '/saved');
+    assert.equal(state.hookCwd, null);
+    assert.equal(state.autoSynced, false);
+    assert.equal(state.conversationId, null);
+    assert.deepEqual(state.workspacePaths, ['/saved']);
+    assert.deepEqual(state.recentWorkspaces, ['/repo', '/saved']);
+
+    const pinned = ws.setManualPin(worktree);
+    assert.equal(pinned.cwd, path.resolve(worktree));
+    assert.equal(pinned.pinned, true);
+    assert.deepEqual(pinned.recentWorkspaces, [path.resolve(worktree), '/repo', '/saved']);
+    assert.equal(ws.clearManualPin().cwd, '/saved');
+
+    writeFileSync(path.join(dir, 'active-workspace.json'), JSON.stringify({
+      cwd: '/repo', workspacePaths: ['/repo', other], conversationId: 'main', updatedAt: 200,
+      recentWorkspaces: ['/repo', worktree],
+    }));
+    const synced = ws.getActiveState();
+    assert.equal(synced.cwd, '/repo');
+    assert.deepEqual(synced.workspacePaths, ['/repo']);
+    assert.deepEqual(synced.recentWorkspaces, ['/repo', '/saved']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
