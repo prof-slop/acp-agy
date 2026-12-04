@@ -36,6 +36,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 - Declared `zod` (`^4.0.0`) explicitly in `package.json` dependencies instead of relying on transitive hoisting (`#5`, `ef39c12`).
 - Fixed `scripts/gh-issues.mjs view` printing nothing when stdout is not a TTY: non-TTY now uses `gh issue view --json` and a new `formatIssueView` helper to print title, state, labels, body, and comments; `buildGhArgs` takes an `{ isTTY }` option and stays pure (`#24`, `df15dc6`).
 - Added keyboard navigation and ARIA roles to the sessions, workspace, agent, model and mode popovers via a shared `useMenuKeyboard` hook (`aria-haspopup`/`aria-expanded` triggers, `role="menu"` with `menuitem`/`menuitemradio`, focus on open, Arrow/Home/End skipping disabled items, Escape returns focus to the trigger, Tab closes); typing in the workspace input is not hijacked. Session rows are now a `menuitem` button with the delete controls as siblings, so pressing Enter on "Delete?" no longer also selects the session being deleted (`#22`, `f500bca`).
+- The workspace popover is now exposed as `role="dialog"` (`aria-haspopup="dialog"`) rather than a menu, since it contains the path input and Pin/Follow buttons; `useMenuKeyboard` takes `kind: 'menu' | 'dialog'`, and recent-workspace buttons stay in the Tab order with arrow navigation via `data-nav-item` (`#22`, `731fcd9`).
 
 ## [0.1.0] - 2026-12-05
 
