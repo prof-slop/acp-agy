@@ -118,6 +118,10 @@ const app = agent({ name: 'mock-acp-agent' })
     if (state) state.currentModeId = params.modeId;
     return {};
   })
+  .onRequest(AGENT_METHODS.session_close, async ({ params }) => {
+    sessions.delete(params.sessionId);
+    return {};
+  })
   .onRequest(AGENT_METHODS.session_set_config_option, async ({ params }) => {
     const state = sessions.get(params.sessionId);
     if (state) {

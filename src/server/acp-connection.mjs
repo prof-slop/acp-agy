@@ -489,6 +489,18 @@ export class AcpConnection {
     await this.conn.agent.notify(AGENT_METHODS.session_cancel, { sessionId: acpSessionId });
   }
 
+  async closeSession(acpSessionId) {
+    if (!acpSessionId) return;
+    this.sessionMeta.delete(acpSessionId);
+    this.acpToLocalSession.delete(acpSessionId);
+    if (!this.conn) return;
+    try {
+      await this.conn.agent.request(AGENT_METHODS.session_close, { sessionId: acpSessionId });
+    } catch {
+      // Many ACP agents do not implement optional session/close; local cleanup still completes.
+    }
+  }
+
   async setMode(acpSessionId, modeId) {
     await this.ensureStarted();
     const meta = this.sessionMeta.get(acpSessionId);

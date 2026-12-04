@@ -255,3 +255,53 @@ test('hub finalizes streaming on crash, updates focusedSessionId on workspace ch
     ctx.cleanup();
   }
 });
+
+test('probeAgent closes temporary ACP probe sessions instead of leaking them (#4)', async () => {
+  const closedSessions = [];
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'acp-probe-close-'));
+  const repoA = path.join(dataDir, 'repo-a');
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(repoA, { recursive: true });
+  writeFileSync(
+    path.join(dataDir, 'agents.json'),
+    JSON.stringify({
+      agents: [{ id: 'mock-a', name: 'Mock A', command: process.execPath, args: [path.resolve('test/mock-acp-agent.mjs')] }],
+    }),
+  );
+  const prefsStore = createPrefsStore(dataDir);
+  const workspaceStore = createWorkspaceStore(dataDir, prefsStore, repoA);
+  const sessionStore = createSessionStore(dataDir);
+  const agentRegistry = createAgentRegistry({ pluginRoot: path.resolve('.'), dataDir });
+  const eventBus = createEventBus();
+  const { AcpConnection } = await import('../src/server/acp-connection.mjs');
+
+  let activeConn = null;
+  const hub = createAcpHub({
+    prefsStore,
+    workspaceStore,
+    sessionStore,
+    agentRegistry,
+    eventBus,
+    connectionFactory: (opts) => {
+      const conn = new AcpConnection(opts);
+      activeConn = conn;
+      const origClose = conn.closeSession?.bind(conn);
+      conn.closeSession = async (sid) => {
+        closedSessions.push(sid);
+        if (origClose) return origClose(sid);
+      };
+      return conn;
+    },
+  });
+
+  try {
+    const probed = await hub.probeAgent('mock-a', repoA);
+    assert.equal(probed.status, 'available');
+    assert.ok(probed.models.length >= 2);
+    assert.equal(closedSessions.length, 1, 'Expected probeAgent to close its temporary probe session');
+    assert.equal(activeConn.sessionMeta.size, 0, 'Temporary probe session metadata should be cleaned up');
+  } finally {
+    hub.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

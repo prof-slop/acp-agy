@@ -403,24 +403,30 @@ export function createAcpHub({
     const conn = getOrCreateConnection(agentId);
     const ws = workspaceStore.getActiveState();
     const probeSess = await conn.createSession({ cwd: cwd || ws.cwd });
-    const meta = {
-      probed: true,
-      models: probeSess.models || [],
-      modes: probeSess.modes || [],
-      configOptions: probeSess.configOptions || [],
-      currentModeId: probeSess.currentModeId || null,
-      currentModelId: probeSess.currentModelId || null,
-      commands: agentMetaCache.get(agentId)?.commands || [],
-    };
-    agentMetaCache.set(agentId, meta);
-    return {
-      agentId,
-      status: 'available',
-      models: meta.models,
-      modes: meta.modes,
-      configOptions: meta.configOptions,
-      commands: meta.commands,
-    };
+    try {
+      const meta = {
+        probed: true,
+        models: probeSess.models || [],
+        modes: probeSess.modes || [],
+        configOptions: probeSess.configOptions || [],
+        currentModeId: probeSess.currentModeId || null,
+        currentModelId: probeSess.currentModelId || null,
+        commands: agentMetaCache.get(agentId)?.commands || [],
+      };
+      agentMetaCache.set(agentId, meta);
+      return {
+        agentId,
+        status: 'available',
+        models: meta.models,
+        modes: meta.modes,
+        configOptions: meta.configOptions,
+        commands: meta.commands,
+      };
+    } finally {
+      if (probeSess?.acpSessionId && typeof conn.closeSession === 'function') {
+        await conn.closeSession(probeSess.acpSessionId);
+      }
+    }
   }
 
   async function ensureAcpSessionBound(session, { modeOverride, modelOverride } = {}) {
