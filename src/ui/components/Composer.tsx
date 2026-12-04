@@ -16,6 +16,7 @@ interface ComposerProps {
   onSelectModel: (modelId: string) => void;
   onSelectMode: (modeId: string) => void;
   onSearchFiles: (query: string) => Promise<string[]>;
+  focusKey?: string | null;
 }
 
 const CANONICAL_MODES: AgentMode[] = [
@@ -39,6 +40,7 @@ export function Composer({
   onSelectModel,
   onSelectMode,
   onSearchFiles,
+  focusKey,
 }: ComposerProps) {
   const [text, setText] = useState('');
   const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
@@ -50,6 +52,10 @@ export function Composer({
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    textareaRef.current?.focus();
+  }, [focusKey]);
 
   useEffect(() => {
     const el = textareaRef.current;

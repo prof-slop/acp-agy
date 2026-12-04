@@ -15,6 +15,7 @@ interface TranscriptProps {
   onCopyText: (text: string) => void;
   onOpenFile: (filePath: string) => void;
   onOpenLink: (url: string) => void;
+  sessionKey?: string | null;
 }
 
 type RenderBlock =
@@ -268,6 +269,7 @@ export function Transcript({
   onCopyText,
   onOpenFile,
   onOpenLink,
+  sessionKey,
 }: TranscriptProps) {
   const scrollRef = useRef<HTMLElement | null>(null);
   const stickyRef = useRef(true);
@@ -297,6 +299,20 @@ export function Transcript({
       programmaticScrollRef.current = false;
     });
   }, []);
+
+  // Session switch: re-pin to the bottom. Declared before the items effect so it runs first.
+  useEffect(() => {
+    stickyRef.current = true;
+    setShowJumpPill(false);
+    const node = scrollRef.current;
+    if (node) {
+      programmaticScrollRef.current = true;
+      node.scrollTop = node.scrollHeight;
+      requestAnimationFrame(() => {
+        programmaticScrollRef.current = false;
+      });
+    }
+  }, [sessionKey]);
 
   useEffect(() => {
     if (items.length === 0) {

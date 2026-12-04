@@ -143,3 +143,15 @@ test('large diffs and tool output are capped and details mount lazily (#19)', as
   assert.match(src, /Show full output/);
   assert.match(src, /useMemo\(\(\) => \(tool\.diff \? parseDiffLines/);
 });
+
+test('session switch resets transcript scroll and focuses composer (#23)', () => {
+  const t = readFileSync(path.resolve('src/ui/components/Transcript.tsx'), 'utf8');
+  const c = readFileSync(path.resolve('src/ui/components/Composer.tsx'), 'utf8');
+  const a = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
+  assert.match(t, /sessionKey/);
+  assert.match(t, /stickyRef\.current = true[\s\S]{0,400}\[sessionKey\]/, 'sessionKey effect must reset sticky flag');
+  assert.match(c, /focusKey/);
+  assert.match(c, /textareaRef\.current\?\.focus\(\)[\s\S]{0,60}\[focusKey\]/);
+  assert.match(a, /sessionKey=\{activeSession\?\.sessionId/);
+  assert.match(a, /focusKey=\{activeSession\?\.sessionId/);
+});

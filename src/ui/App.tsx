@@ -679,6 +679,7 @@ export function App() {
         onCopyText={stableCopyText}
         onOpenFile={stableOpenFile}
         onOpenLink={stableOpenLink}
+        sessionKey={activeSession?.sessionId || null}
       />
 
       <PermissionBanner
@@ -704,6 +705,7 @@ export function App() {
         onSelectModel={handleSelectModel}
         onSelectMode={handleSelectMode}
         onSearchFiles={handleSearchFiles}
+        focusKey={activeSession?.sessionId || null}
       />
 
       {toast && <div className="toast">{toast}</div>}
