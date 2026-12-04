@@ -17,6 +17,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 - Pruned `lastTurnResults` in `deleteSession` (`src/server/acp-hub.mjs`) and stale `pollerLastSeen` entries older than `pollerTtlMs` (default 5 minutes) in `EventBus` (`src/server/event-bus.mjs`) (`#10`, `eba2de9`).
 - Cached `prefs.json` and `sessions.json` in memory with mtime/size-validated reload on external modification and write-through on mutations, eliminated duplicate `prefsStore.load()`/`getHookWorkspace()` calls in `workspaceStore.getActiveState()`, and avoided redundant `checkWorkspaceChanged()` calls in `hub.poll()` when returning events (`#15`, `0655e50`).
 - Mutated cached transcripts in place via per-session `id -> index` maps in `sessionStore.appendItem`, returned the stored item instead of copying the full transcript array, and skipped per-tool-call `sessions.json` index rewrites in `acp-hub.mjs` (`#16`, `e3bad33`).
+- Converted `workspaceStore.searchFiles` to async (`fs/promises`), added a 5 s per-`cwd` file-list cache with in-flight deduplication, and added root `.gitignore` parsing (directory patterns, globs, anchored paths, and negation rules) (`#7`, `8d31909`).
 
 ### Fixed
 - Wrapped `onSwitchWorkspaceNow` in `src/ui/App.tsx` (`() => refreshBootstrap(null)`) so clicking "Switch" no longer passes a React `MouseEvent` as `overrideCwd` (`#6`, `19c4bf7`).
