@@ -12,6 +12,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 
 - Coalesced long-poll wakeups in `EventBus`: `session/delta` and `session/item` pushes wake pollers after a short unref'd `wakeDelayMs` (default 40 ms) so streamed tokens batch into one `acp_poll` response; permission, agent status, turn, and other events still wake immediately (`#13`).
 - Memoized transcript rows (`ToolRow`, `UserRow`, `ThoughtRow`, `ErrorRow`, `AssistantRow` via `React.memo`), cached markdown rendering and diff parsing, and gave `Transcript` ref-backed stable callbacks so streaming deltas re-render only the changed row (`#12`).
+- Stripped ~40 unused zod v4 locales from `dist/app.html` via an esbuild stub plugin in `build.mjs` (English only) and replaced the direct `zod` import in `src/ui/App.tsx` with the SDK `ResultSchema`; bundle shrank from 834,457 to 571,648 bytes and the build test budget tightened to 620 KB (`#14`).
 
 ### Fixed
 - Added `oldestSeq` and `truncated` indicators to `EventBus.poll()` / `acp_poll` and forced UI re-bootstrap in `src/ui/App.tsx` whenever the event ring drops events behind the client cursor (`#2`, `5363ba5`).
