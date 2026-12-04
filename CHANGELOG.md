@@ -1,0 +1,21 @@
+# Changelog
+
+All notable fixes, improvements, and behavior changes in `acp-agy` are documented here after every fix commit.
+
+## [Unreleased]
+
+### Added
+- GitHub Issues workflow CLI (`scripts/gh-issues.mjs`) and mandatory post-fix documentation commit rules in `AGENTS.md`.
+
+## [0.1.0] - 2026-12-05
+
+### Added
+- Initial `acp-agy` Antigravity-native MCP App side-pane and sidebar plugin (`aux_pane` + `global`) powered by `@agentclientprotocol/sdk` v2.12.1.
+- Built-in ACP adapters for Claude Code (`@agentclientprotocol/claude-agent-acp`), Codex (`@agentclientprotocol/codex-acp`), OpenCode (`opencode acp`), and custom `${PLUGIN_DATA}/agents.json` agents.
+- Automatic active-workspace sync via `hooks.json` (`SessionStart` / `PreInvocation`) and `scripts/sync-workspace-hook.mjs`.
+- Bidirectional Gemini collaboration tools (`open_acp`, `acp_list_agents`, `acp_delegate`, `acp_wait`, `acp_read_session`) and 12 app-only MCP tools.
+- Antigravity-native React single-file UI (`dist/app.html`, < 1 MiB) with floating bottom composer, `@file` mentions, `/` slash commands, collapsible thought/tool cards, unified diffs, and light/dark host token inheritance.
+
+### Fixed
+- Resolved symlinked plugin entrypoint detection in `src/server/index.mjs` and `scripts/sync-workspace-hook.mjs` using `realpathSync` (`c8d43e6`).
+- Hardened dangling-symlink containment in `writeTextFile`, guarded `session/load` history replay against tool duplication, fixed `codex-acp` mode mapping and grouped `configOptions` parsing, and closed UI/hub state-sync races (`b6992fb`).
