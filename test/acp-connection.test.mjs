@@ -1,0 +1,152 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
+import { AcpConnection } from '../src/server/acp-connection.mjs';
+import { createEventBus } from '../src/server/event-bus.mjs';
+import { resolveModeForAgent } from '../src/server/agent-registry.mjs';
+
+const MOCK_AGENT = {
+  id: 'mock',
+  name: 'Mock Agent',
+  command: process.execPath,
+  args: [path.resolve('test/mock-acp-agent.mjs')],
+  resolvedPath: process.execPath,
+  status: 'available',
+};
+
+test('AcpConnection completes handshake, streams thoughts/tools/text, and advertises commands', async () => {
+  const bus = createEventBus();
+  const updates = [];
+  const conn = new AcpConnection({
+    agent: MOCK_AGENT,
+    env: process.env,
+    eventBus: bus,
+    resolveSessionContext: () => ({ sessionId: 'local-1', cwd: os.tmpdir(), workspacePaths: [os.tmpdir()], policy: 'ask', isDelegated: false }),
+    resolveMode: resolveModeForAgent,
+    onSessionUpdate: (u) => updates.push(u),
+  });
+
+  try {
+    await conn.ensureStarted();
+    const created = await conn.createSession({ cwd: os.tmpdir(), localSessionId: 'local-1', mode: 'ask' });
+    assert.ok(created.acpSessionId);
+    assert.ok(created.modes.length >= 3);
+    assert.ok(created.models.length >= 2);
+
+    const res = await conn.sendPrompt({
+      acpSessionId: created.acpSessionId,
+      promptBlocks: [{ type: 'text', text: 'hello world' }],
+    });
+    assert.equal(res.stopReason, 'end_turn');
+    assert.ok(updates.some((u) => u.update?.sessionUpdate === 'agent_thought_chunk'));
+    assert.ok(updates.some((u) => u.update?.sessionUpdate === 'tool_call'));
+    assert.ok(updates.some((u) => u.update?.sessionUpdate === 'available_commands_update'));
+    assert.ok(updates.some((u) => u.update?.sessionUpdate === 'agent_message_chunk' && u.update.content?.text?.includes('hello world')));
+  } finally {
+    conn.close();
+  }
+});
+
+test('AcpConnection handles Ask interactive permission and Auto auto-approval', async () => {
+  const bus = createEventBus();
+  bus.markPollerSeen('ui-1');
+  let policy = 'ask';
+  const updates = [];
+
+  const conn = new AcpConnection({
+    agent: MOCK_AGENT,
+    env: process.env,
+    eventBus: bus,
+    resolveSessionContext: () => ({ sessionId: 'local-perm', cwd: os.tmpdir(), workspacePaths: [os.tmpdir()], policy, isDelegated: false }),
+    resolveMode: resolveModeForAgent,
+    onSessionUpdate: (u) => updates.push(u),
+  });
+
+  try {
+    const created = await conn.createSession({ cwd: os.tmpdir(), localSessionId: 'local-perm', mode: 'ask' });
+    const cursorBeforeAsk = bus.getSeq();
+
+    const askPromise = conn.sendPrompt({
+      acpSessionId: created.acpSessionId,
+      promptBlocks: [{ type: 'text', text: '[ask]' }],
+    });
+
+    // Wait for permission to appear on the bus
+    const polled = await bus.poll(cursorBeforeAsk, 2000, 'ui-1');
+    const req = polled.pendingPermissions[0];
+    assert.ok(req, 'Expected pending permission in Ask mode');
+    bus.respondPermission(req.permissionId, { outcome: 'selected', optionId: 'allow_once' });
+    await askPromise;
+    assert.ok(updates.some((u) => u.update?.content?.text?.includes('Approved via allow_once')));
+
+    // Switch to Auto: must resolve without queuing a permission
+    policy = 'auto';
+    updates.length = 0;
+    await conn.sendPrompt({
+      acpSessionId: created.acpSessionId,
+      promptBlocks: [{ type: 'text', text: '[ask]' }],
+    });
+    assert.equal(bus.listPendingPermissions().length, 0);
+    assert.ok(updates.some((u) => u.update?.content?.text?.includes('Approved via allow_always')));
+  } finally {
+    conn.close();
+  }
+});
+
+test('AcpConnection recovers cleanly from mid-turn child crash and clears pending permissions', async () => {
+  const bus = createEventBus();
+  const conn = new AcpConnection({
+    agent: MOCK_AGENT,
+    env: process.env,
+    eventBus: bus,
+    resolveSessionContext: () => ({ sessionId: 'local-crash', cwd: os.tmpdir(), workspacePaths: [os.tmpdir()], policy: 'ask', isDelegated: false }),
+    resolveMode: resolveModeForAgent,
+  });
+
+  try {
+    const created = await conn.createSession({ cwd: os.tmpdir(), localSessionId: 'local-crash', mode: 'ask' });
+    await assert.rejects(() =>
+      conn.sendPrompt({
+        acpSessionId: created.acpSessionId,
+        promptBlocks: [{ type: 'text', text: '[crash]' }],
+      }),
+    );
+    assert.equal(conn.getStatus().state, 'error');
+
+    // Transparent respawn on next session
+    const recovered = await conn.createSession({ cwd: os.tmpdir(), localSessionId: 'local-crash', mode: 'ask' });
+    const res = await conn.sendPrompt({
+      acpSessionId: recovered.acpSessionId,
+      promptBlocks: [{ type: 'text', text: 'back alive' }],
+    });
+    assert.equal(res.stopReason, 'end_turn');
+  } finally {
+    conn.close();
+  }
+});
+
+test('AcpConnection cancels slow turn cleanly', async () => {
+  const bus = createEventBus();
+  const conn = new AcpConnection({
+    agent: MOCK_AGENT,
+    env: process.env,
+    eventBus: bus,
+    resolveSessionContext: () => ({ sessionId: 'local-slow', cwd: os.tmpdir(), workspacePaths: [os.tmpdir()], policy: 'ask', isDelegated: false }),
+    resolveMode: resolveModeForAgent,
+  });
+
+  try {
+    const created = await conn.createSession({ cwd: os.tmpdir(), localSessionId: 'local-slow', mode: 'ask' });
+    const promptPromise = conn.sendPrompt({
+      acpSessionId: created.acpSessionId,
+      promptBlocks: [{ type: 'text', text: '[slow:4000]' }],
+    });
+    await new Promise((r) => setTimeout(r, 120));
+    await conn.cancel(created.acpSessionId);
+    const res = await promptPromise;
+    assert.equal(res.stopReason, 'cancelled');
+  } finally {
+    conn.close();
+  }
+});

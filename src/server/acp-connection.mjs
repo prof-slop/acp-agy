@@ -1,0 +1,541 @@
+import { spawn } from 'node:child_process';
+import { Readable, Writable } from 'node:stream';
+import {
+  AGENT_METHODS,
+  client as createAcpClient,
+  CLIENT_METHODS,
+  ndJsonStream,
+  PROTOCOL_VERSION,
+} from '@agentclientprotocol/sdk';
+import { createFsHandler, createTerminalManager } from './fs-terminal.mjs';
+
+function extractSessionMeta(res = {}) {
+  const configOptions = Array.isArray(res?.configOptions) ? res.configOptions : [];
+  const rawModes = Array.isArray(res?.modes?.availableModes) ? res.modes.availableModes : [];
+  const rawModels = Array.isArray(res?.models?.availableModels) ? res.models.availableModels : [];
+
+  const modeConfig = configOptions.find((c) => c?.category === 'mode' || c?.id === 'mode');
+  const modelConfig = configOptions.find((c) => c?.category === 'model' || c?.id === 'model');
+
+  const modes =
+    rawModes.length > 0
+      ? rawModes.map((m) => ({ id: m.id, name: m.name || m.id, description: m.description || '' }))
+      : Array.isArray(modeConfig?.options)
+        ? modeConfig.options.map((o) => ({ id: String(o.value), name: o.name || String(o.value), description: o.description || '' }))
+        : [];
+
+  const models =
+    rawModels.length > 0
+      ? rawModels.map((m) => ({ id: m.modelId || m.id, name: m.name || m.modelId || m.id, description: m.description || '' }))
+      : Array.isArray(modelConfig?.options)
+        ? modelConfig.options.map((o) => ({ id: String(o.value), name: o.name || String(o.value), description: o.description || '' }))
+        : [];
+
+  return {
+    currentModeId: res?.modes?.currentModeId || (modeConfig?.currentValue ? String(modeConfig.currentValue) : null),
+    currentModelId: res?.models?.currentModelId || (modelConfig?.currentValue ? String(modelConfig.currentValue) : null),
+    modes,
+    models,
+    configOptions,
+  };
+}
+
+function pickAutoApproveOption(options = []) {
+  if (!Array.isArray(options) || options.length === 0) return null;
+  const allowAlways = options.find((o) => o?.kind === 'allow_always');
+  if (allowAlways) return allowAlways;
+  const allowOnce = options.find((o) => o?.kind === 'allow_once');
+  if (allowOnce) return allowOnce;
+  const fallback = options.find((o) => !String(o?.kind || '').startsWith('reject'));
+  return fallback || null;
+}
+
+export class AcpConnection {
+  constructor(options = {}) {
+    this.agent = options.agent;
+    this.env = options.env || process.env;
+    this.eventBus = options.eventBus;
+    this.resolveSessionContext = options.resolveSessionContext || (() => ({}));
+    this.resolveMode = options.resolveMode || ((m) => ({ nativeModeId: null, policy: m || 'ask' }));
+    this.onSessionUpdate = options.onSessionUpdate || null;
+    this.onFileWritten = options.onFileWritten || null;
+    this.onChildExit = options.onChildExit || null;
+    this.initTimeoutMs = options.initTimeoutMs || 20_000;
+
+    this.child = null;
+    this.conn = null;
+    this.startPromise = null;
+    this.closing = false;
+    this.state = 'idle';
+    this.lastError = null;
+    this.agentInfo = null;
+    this.agentCapabilities = {};
+    this.stderrLines = [];
+    this.acpToLocalSession = new Map();
+    this.sessionMeta = new Map();
+    this.terminalManager = createTerminalManager();
+  }
+
+  getStatus() {
+    return {
+      agentId: this.agent?.id || 'unknown',
+      state: this.state,
+      pid: this.child?.pid ?? null,
+      lastError: this.lastError,
+      agentInfo: this.agentInfo,
+      stderrTail: this.stderrLines.slice(-10),
+    };
+  }
+
+  getCapabilities() {
+    return {
+      loadSession: Boolean(this.agentCapabilities?.loadSession),
+      promptCapabilities: this.agentCapabilities?.promptCapabilities || {},
+      agentInfo: this.agentInfo,
+    };
+  }
+
+  recordStderr(text) {
+    const lines = String(text || '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    for (const line of lines) this.stderrLines.push(line);
+    if (this.stderrLines.length > 50) {
+      this.stderrLines.splice(0, this.stderrLines.length - 50);
+    }
+  }
+
+  getContextForAcpSession(acpSessionId) {
+    const localSessionId = this.acpToLocalSession.get(acpSessionId) || null;
+    const ctx = this.resolveSessionContext({ acpSessionId, localSessionId, agentId: this.agent?.id }) || {};
+    return {
+      sessionId: ctx.sessionId || localSessionId || acpSessionId,
+      cwd: ctx.cwd || process.cwd(),
+      workspacePaths: Array.isArray(ctx.workspacePaths) && ctx.workspacePaths.length > 0 ? ctx.workspacePaths : [ctx.cwd || process.cwd()],
+      policy: ctx.policy || 'ask',
+      isDelegated: Boolean(ctx.isDelegated),
+      onHeadlessPermissionBlocked: ctx.onHeadlessPermissionBlocked || null,
+    };
+  }
+
+  buildClientApp() {
+    const fsHandler = createFsHandler({
+      getAllowedRoots: (params) => {
+        const ctx = this.getContextForAcpSession(params.sessionId);
+        return [ctx.cwd, ...(ctx.workspacePaths || [])].filter(Boolean);
+      },
+      requestApproval: async (info) => {
+        const ctx = this.getContextForAcpSession(info.sessionId);
+        if (ctx.isDelegated && !this.eventBus.hasActiveUiPoller()) {
+          if (typeof ctx.onHeadlessPermissionBlocked === 'function') {
+            ctx.onHeadlessPermissionBlocked(`Write outside workspace requires approval: ${info.path}`);
+          }
+          this.eventBus.push('permission/headless_blocked', {
+            sessionId: ctx.sessionId,
+            agentId: this.agent?.id,
+            title: `Write outside workspace: ${info.path}`,
+          });
+          return false;
+        }
+        const { promise } = this.eventBus.enqueuePermission({
+          sessionId: ctx.sessionId,
+          agentId: this.agent?.id,
+          title: `Allow write outside workspace?`,
+          kind: 'edit',
+          detail: `Target: ${info.path}\nResolved: ${info.resolvedPath}`,
+          options: [
+            { optionId: 'allow_once', name: 'Allow write', kind: 'allow_once' },
+            { optionId: 'reject_once', name: 'Deny', kind: 'reject_once' },
+          ],
+        });
+        const decision = await promise;
+        return decision?.outcome === 'selected' && decision.optionId === 'allow_once';
+      },
+      onFileWritten: (evt) => {
+        const ctx = this.getContextForAcpSession(evt.sessionId);
+        const enriched = { ...evt, localSessionId: ctx.sessionId, agentId: this.agent?.id };
+        if (typeof this.onFileWritten === 'function') {
+          this.onFileWritten(enriched);
+        }
+      },
+    });
+
+    return createAcpClient({ name: 'acp-agy' })
+      .onNotification(CLIENT_METHODS.session_update, ({ params }) => {
+        const ctx = this.getContextForAcpSession(params.sessionId);
+        if (typeof this.onSessionUpdate === 'function') {
+          this.onSessionUpdate({
+            acpSessionId: params.sessionId,
+            localSessionId: ctx.sessionId,
+            agentId: this.agent?.id,
+            update: params.update,
+          });
+        }
+      })
+      .onRequest(CLIENT_METHODS.session_request_permission, async ({ params }) => {
+        const ctx = this.getContextForAcpSession(params.sessionId);
+        const options = Array.isArray(params.options) ? params.options : [];
+        const title = params.toolCall?.title || 'Agent requests permission';
+        const kind = params.toolCall?.kind || 'other';
+        const detail = params.toolCall?.rawInput
+          ? typeof params.toolCall.rawInput === 'string'
+            ? params.toolCall.rawInput
+            : JSON.stringify(params.toolCall.rawInput, null, 2)
+          : '';
+
+        if (ctx.policy === 'auto') {
+          const picked = pickAutoApproveOption(options);
+          if (picked) {
+            this.eventBus.push('permission/auto_approved', {
+              sessionId: ctx.sessionId,
+              agentId: this.agent?.id,
+              title,
+              optionId: picked.optionId,
+            });
+            return { outcome: { outcome: 'selected', optionId: picked.optionId } };
+          }
+        }
+
+        if (ctx.isDelegated && !this.eventBus.hasActiveUiPoller()) {
+          if (typeof ctx.onHeadlessPermissionBlocked === 'function') {
+            ctx.onHeadlessPermissionBlocked(title);
+          }
+          this.eventBus.push('permission/headless_blocked', {
+            sessionId: ctx.sessionId,
+            agentId: this.agent?.id,
+            title,
+          });
+          return { outcome: { outcome: 'cancelled' } };
+        }
+
+        const { promise } = this.eventBus.enqueuePermission({
+          sessionId: ctx.sessionId,
+          agentId: this.agent?.id,
+          title,
+          kind,
+          detail,
+          options: options.map((o) => ({
+            optionId: o.optionId,
+            name: o.name || o.optionId,
+            kind: o.kind || 'allow_once',
+          })),
+        });
+        const decision = await promise;
+        if (decision?.outcome === 'selected' && decision.optionId) {
+          return { outcome: { outcome: 'selected', optionId: decision.optionId } };
+        }
+        return { outcome: { outcome: 'cancelled' } };
+      })
+      .onRequest(CLIENT_METHODS.fs_read_text_file, async ({ params }) => fsHandler.readTextFile(params))
+      .onRequest(CLIENT_METHODS.fs_write_text_file, async ({ params }) => fsHandler.writeTextFile(params))
+      .onRequest(CLIENT_METHODS.terminal_create, async ({ params }) => {
+        const ctx = this.getContextForAcpSession(params.sessionId);
+        return this.terminalManager.createTerminal({
+          ...params,
+          sessionId: ctx.sessionId,
+          cwd: params.cwd || ctx.cwd,
+        });
+      })
+      .onRequest(CLIENT_METHODS.terminal_output, async ({ params }) => this.terminalManager.terminalOutput(params))
+      .onRequest(CLIENT_METHODS.terminal_wait_for_exit, async ({ params }) => this.terminalManager.waitForTerminalExit(params))
+      .onRequest(CLIENT_METHODS.terminal_kill, async ({ params }) => this.terminalManager.killTerminal(params))
+      .onRequest(CLIENT_METHODS.terminal_release, async ({ params }) => this.terminalManager.releaseTerminal(params));
+  }
+
+  handleChildTermination(child, reason) {
+    if (this.child !== child) return;
+    this.child = null;
+    const prevConn = this.conn;
+    this.conn = null;
+    this.startPromise = null;
+
+    const boundSessions = Array.from(new Set(this.acpToLocalSession.values()));
+    this.acpToLocalSession.clear();
+    this.sessionMeta.clear();
+
+    if (prevConn) {
+      try {
+        prevConn.close(new Error(`ACP agent "${this.agent?.id}" exited (${reason})`));
+      } catch {
+        // Ignore
+      }
+    }
+
+    for (const localSessionId of boundSessions) {
+      this.eventBus.cancelSessionPermissions(localSessionId, `agent exited (${reason})`);
+      this.terminalManager.killAllForSession(localSessionId);
+    }
+
+    if (!this.closing) {
+      this.state = 'error';
+      this.lastError = `ACP agent "${this.agent?.id}" exited (${reason})`;
+      this.eventBus.push('agent/status', {
+        agentId: this.agent?.id,
+        state: 'error',
+        error: this.lastError,
+        stderrTail: this.stderrLines.slice(-5),
+      });
+      if (typeof this.onChildExit === 'function') {
+        this.onChildExit({ agentId: this.agent?.id, reason, affectedSessions: boundSessions });
+      }
+    } else {
+      this.state = 'idle';
+    }
+  }
+
+  killChild(child) {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  async ensureStarted() {
+    if (
+      this.state === 'ready' &&
+      this.child &&
+      this.conn &&
+      this.child.exitCode === null &&
+      this.child.signalCode === null
+    ) {
+      return { agentInfo: this.agentInfo, agentCapabilities: this.agentCapabilities };
+    }
+    if (this.startPromise) return this.startPromise;
+
+    if (!this.agent?.resolvedPath) {
+      throw new Error(`Agent "${this.agent?.id || 'unknown'}" binary not found. ${this.agent?.hint || ''}`.trim());
+    }
+
+    this.closing = false;
+    this.state = 'starting';
+    this.lastError = null;
+    this.stderrLines = [];
+
+    let spawnedChild = null;
+    this.startPromise = (async () => {
+      const child = spawn(this.agent.resolvedPath, this.agent.args || [], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: this.env,
+      });
+      spawnedChild = child;
+      this.child = child;
+
+      child.stdin.on('error', (err) => this.recordStderr(`[stdin] ${err.message}`));
+      child.stderr.setEncoding('utf8');
+      child.stderr.on('data', (chunk) => this.recordStderr(chunk));
+      child.on('error', (err) => this.handleChildTermination(child, `spawn error: ${err.message}`));
+      child.on('exit', (code, signal) => {
+        const reason = signal ? `signal ${signal}` : `code ${code}`;
+        this.handleChildTermination(child, reason);
+      });
+
+      const stream = ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout));
+      const clientApp = this.buildClientApp();
+      const conn = clientApp.connect(stream);
+      this.conn = conn;
+      conn.closed.then(() => {
+        if (!this.closing && this.child === child) {
+          const reason =
+            child.signalCode ? `signal ${child.signalCode}` : child.exitCode !== null ? `code ${child.exitCode}` : 'stream closed';
+          this.handleChildTermination(child, reason);
+        }
+      });
+
+      const initPromise = conn.agent.request(AGENT_METHODS.initialize, {
+        protocolVersion: PROTOCOL_VERSION,
+        clientCapabilities: {
+          fs: { readTextFile: true, writeTextFile: true },
+          terminal: true,
+        },
+        clientInfo: {
+          name: 'acp-agy',
+          title: 'ACP for Antigravity',
+          version: '0.1.0',
+        },
+      });
+
+      const initRes = await Promise.race([
+        initPromise,
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error(`ACP initialize timeout (${this.initTimeoutMs}ms) for ${this.agent.id}`)), this.initTimeoutMs),
+        ),
+      ]);
+
+      this.agentInfo = initRes?.agentInfo || { name: this.agent.name };
+      this.agentCapabilities = initRes?.agentCapabilities || {};
+      this.state = 'ready';
+      this.eventBus.push('agent/status', {
+        agentId: this.agent.id,
+        state: 'ready',
+        agentInfo: this.agentInfo,
+      });
+      return { agentInfo: this.agentInfo, agentCapabilities: this.agentCapabilities };
+    })().catch((err) => {
+      this.startPromise = null;
+      this.state = 'error';
+      this.lastError = err?.message || String(err);
+      if (this.conn) {
+        try {
+          this.conn.close(err);
+        } catch {
+          // Ignore
+        }
+        this.conn = null;
+      }
+      if (spawnedChild) {
+        if (this.child === spawnedChild) this.child = null;
+        this.killChild(spawnedChild);
+      }
+      throw err;
+    });
+
+    return this.startPromise;
+  }
+
+  async createSession({ cwd, localSessionId, mode, modelId } = {}) {
+    await this.ensureStarted();
+    const res = await this.conn.agent.request(AGENT_METHODS.session_new, {
+      cwd: cwd || process.cwd(),
+      mcpServers: [],
+    });
+    const acpSessionId = res.sessionId;
+    if (localSessionId) {
+      this.acpToLocalSession.set(acpSessionId, localSessionId);
+    }
+    const meta = extractSessionMeta(res);
+    this.sessionMeta.set(acpSessionId, meta);
+
+    if (mode && meta.modes.length > 0) {
+      const resolved = this.resolveMode(mode, meta.modes);
+      if (resolved.nativeModeId && resolved.nativeModeId !== meta.currentModeId) {
+        try {
+          await this.setMode(acpSessionId, resolved.nativeModeId);
+          meta.currentModeId = resolved.nativeModeId;
+        } catch {
+          // Agent may reject mode change before first turn; fallback handled client-side
+        }
+      }
+    }
+
+    if (modelId && meta.models.some((m) => m.id === modelId) && modelId !== meta.currentModelId) {
+      try {
+        await this.setModel(acpSessionId, modelId);
+        meta.currentModelId = modelId;
+      } catch {
+        // Ignore unsupported model override
+      }
+    }
+
+    return { acpSessionId, ...meta };
+  }
+
+  async loadSession({ acpSessionId, cwd, localSessionId } = {}) {
+    await this.ensureStarted();
+    if (!this.agentCapabilities?.loadSession) {
+      throw new Error(`Agent "${this.agent.id}" does not advertise loadSession`);
+    }
+    if (localSessionId) {
+      this.acpToLocalSession.set(acpSessionId, localSessionId);
+    }
+    const res = await this.conn.agent.request(AGENT_METHODS.session_load, {
+      sessionId: acpSessionId,
+      cwd: cwd || process.cwd(),
+      mcpServers: [],
+    });
+    const meta = extractSessionMeta(res || {});
+    this.sessionMeta.set(acpSessionId, meta);
+    return { acpSessionId, ...meta };
+  }
+
+  async sendPrompt({ acpSessionId, promptBlocks }) {
+    await this.ensureStarted();
+    return this.conn.agent.request(AGENT_METHODS.session_prompt, {
+      sessionId: acpSessionId,
+      prompt: promptBlocks,
+    });
+  }
+
+  async cancel(acpSessionId) {
+    if (!this.conn || !acpSessionId) return;
+    const localSessionId = this.acpToLocalSession.get(acpSessionId);
+    if (localSessionId) {
+      this.eventBus.cancelSessionPermissions(localSessionId, 'turn cancelled');
+      this.terminalManager.killAllForSession(localSessionId);
+    }
+    await this.conn.agent.notify(AGENT_METHODS.session_cancel, { sessionId: acpSessionId });
+  }
+
+  async setMode(acpSessionId, modeId) {
+    await this.ensureStarted();
+    const meta = this.sessionMeta.get(acpSessionId);
+    const modeConfig = meta?.configOptions?.find((c) => c?.category === 'mode' || c?.id === 'mode');
+    try {
+      await this.conn.agent.request(AGENT_METHODS.session_set_mode, { sessionId: acpSessionId, modeId });
+      if (meta) meta.currentModeId = modeId;
+      return { ok: true };
+    } catch (err) {
+      if (modeConfig) {
+        await this.setConfigOption(acpSessionId, modeConfig.id, modeId);
+        if (meta) meta.currentModeId = modeId;
+        return { ok: true };
+      }
+      throw err;
+    }
+  }
+
+  async setModel(acpSessionId, modelId) {
+    await this.ensureStarted();
+    const meta = this.sessionMeta.get(acpSessionId);
+    const modelConfig = meta?.configOptions?.find((c) => c?.category === 'model' || c?.id === 'model');
+    if (modelConfig) {
+      await this.setConfigOption(acpSessionId, modelConfig.id, modelId);
+      if (meta) meta.currentModelId = modelId;
+      return { ok: true };
+    }
+    await this.conn.agent.request('session/set_model', { sessionId: acpSessionId, modelId });
+    if (meta) meta.currentModelId = modelId;
+    return { ok: true };
+  }
+
+  async setConfigOption(acpSessionId, configId, value) {
+    await this.ensureStarted();
+    const res = await this.conn.agent.request(AGENT_METHODS.session_set_config_option, {
+      sessionId: acpSessionId,
+      configId,
+      value,
+    });
+    if (Array.isArray(res?.configOptions)) {
+      const prev = this.sessionMeta.get(acpSessionId) || {};
+      this.sessionMeta.set(acpSessionId, { ...prev, ...extractSessionMeta({ configOptions: res.configOptions }) });
+    }
+    return res;
+  }
+
+  close() {
+    this.closing = true;
+    const child = this.child;
+    const conn = this.conn;
+    this.child = null;
+    this.conn = null;
+    this.startPromise = null;
+    for (const localSessionId of new Set(this.acpToLocalSession.values())) {
+      this.eventBus.cancelSessionPermissions(localSessionId, 'connection closed');
+    }
+    this.acpToLocalSession.clear();
+    this.sessionMeta.clear();
+    this.terminalManager.closeAll();
+    if (conn) {
+      try {
+        conn.close(new Error('Connection closed'));
+      } catch {
+        // Ignore
+      }
+    }
+    this.state = 'idle';
+    this.killChild(child);
+  }
+}
