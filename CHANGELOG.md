@@ -14,6 +14,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 - Memoized transcript rows (`ToolRow`, `UserRow`, `ThoughtRow`, `ErrorRow`, `AssistantRow` via `React.memo`), cached markdown rendering and diff parsing, and gave `Transcript` ref-backed stable callbacks so streaming deltas re-render only the changed row (`#12`).
 - Streaming assistant messages no longer populate the shared markdown cache, so in-flight partials cannot evict finished messages or pin large near-duplicate strings in memory (`#12`).
 - Stripped ~40 unused zod v4 locales from `dist/app.html` via an esbuild stub plugin in `build.mjs` (English only) and replaced the direct `zod` import in `src/ui/App.tsx` with the SDK `ResultSchema`; bundle shrank from 834,457 to 571,648 bytes and the build test budget tightened to 620 KB (`#14`).
+- Pruned `lastTurnResults` in `deleteSession` (`src/server/acp-hub.mjs`) and stale `pollerLastSeen` entries older than `pollerTtlMs` (default 5 minutes) in `EventBus` (`src/server/event-bus.mjs`) (`#10`, `eba2de9`).
 
 ### Fixed
 - Wrapped `onSwitchWorkspaceNow` in `src/ui/App.tsx` (`() => refreshBootstrap(null)`) so clicking "Switch" no longer passes a React `MouseEvent` as `overrideCwd` (`#6`, `19c4bf7`).
