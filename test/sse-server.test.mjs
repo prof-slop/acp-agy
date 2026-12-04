@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -65,6 +66,30 @@ function openSseStream(url) {
       });
     });
     req.on('error', reject);
+  });
+}
+
+function sendRawHttpRequest(port, request) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1', () => socket.write(request));
+    let response = '';
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error('Timed out waiting for raw HTTP response'));
+    }, 2000);
+    socket.setEncoding('utf8');
+    socket.on('data', (chunk) => {
+      response += chunk;
+      if (response.includes('0\r\n\r\n')) {
+        clearTimeout(timer);
+        socket.destroy();
+        resolve(response);
+      }
+    });
+    socket.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
   });
 }
 
@@ -244,4 +269,100 @@ test('UI types and App.tsx wire EventSource SSE with acp_poll fallback (#30)', (
   assert.match(appSrc, /EventSource/);
   assert.match(appSrc, /es\.onerror/);
   assert.match(appSrc, /acp_poll/);
+});
+
+test('malformed request target returns 400 JSON and leaves the SSE server healthy (#36)', async () => {
+  const ctx = setupHub();
+  const sseServer = createSseServer({ hub: ctx.hub, eventBus: ctx.eventBus, heartbeatMs: 100 });
+  try {
+    const { url } = await sseServer.start();
+    const port = Number(new URL(url).port);
+    const raw = await sendRawHttpRequest(port, 'GET //[ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
+    assert.match(raw, /^HTTP\/1\.[01] 400 Bad Request\r\n/);
+    assert.match(raw, /\{"error":"Bad request"\}/);
+
+    const subsequent = await fetch(url);
+    assert.equal(subsequent.status, 401);
+    assert.deepEqual(await subsequent.json(), { error: 'Unauthorized' });
+  } finally {
+    await sseServer.close();
+    ctx.cleanup();
+  }
+});
+
+test('SSE stream stays open and receives events after the GET request finishes reading (#36)', async () => {
+  const serverSrc = readFileSync(path.resolve('src/server/sse-server.mjs'), 'utf8');
+  assert.ok(!/req\.on\(['"]close['"]/.test(serverSrc), 'must not close SSE streams on req close');
+  assert.ok(/res\.on\(['"]error['"]/.test(serverSrc), 'must close SSE streams on res error');
+
+  const ctx = setupHub();
+  const sseServer = createSseServer({ hub: ctx.hub, eventBus: ctx.eventBus, heartbeatMs: 120 });
+  try {
+    const { url, token } = await sseServer.start();
+    const stream = await openSseStream(`${url}?token=${token}&afterSeq=0&viewId=sse-after-read`);
+    try {
+      assert.equal(stream.res.statusCode, 200);
+      await stream.waitForChunk((txt) => txt.includes(': ok'));
+
+      // A completed GET must not tear down the SSE response.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(stream.res.readableEnded, false, 'SSE response ended when the GET request finished reading');
+
+      ctx.eventBus.push('session/item', {
+        sessionId: 's1',
+        item: { id: 'after-read', kind: 'tool', title: 'Read file', status: 'in_progress' },
+      });
+      const batch = await stream.waitForEvent((b) =>
+        b.events?.some((e) => e.type === 'session/item' && e.payload?.item?.id === 'after-read'),
+      );
+      assert.ok(batch.seq >= 1);
+    } finally {
+      stream.req.destroy();
+    }
+  } finally {
+    await sseServer.close();
+    ctx.cleanup();
+  }
+});
+
+test('close() racing with start() leaves the server closed with no client config (#36)', async () => {
+  const ctx = setupHub();
+  const sseServer = createSseServer({ hub: ctx.hub, eventBus: ctx.eventBus, heartbeatMs: 100 });
+  try {
+    const starting = sseServer.start();
+    await sseServer.close();
+    await starting;
+    assert.equal(sseServer.getClientConfig(), null);
+    await assert.rejects(() => sseServer.start(), /closed/i);
+  } finally {
+    await sseServer.close();
+    ctx.cleanup();
+  }
+});
+
+test('exceeding maxStreams returns 503 with Too many streams (#36)', async () => {
+  const ctx = setupHub();
+  const sseServer = createSseServer({
+    hub: ctx.hub,
+    eventBus: ctx.eventBus,
+    heartbeatMs: 120,
+    maxStreams: 1,
+  });
+  try {
+    const { url, token } = await sseServer.start();
+    const stream = await openSseStream(`${url}?token=${token}&afterSeq=0&viewId=sse-cap`);
+    try {
+      assert.equal(stream.res.statusCode, 200);
+      await stream.waitForChunk((txt) => txt.includes(': ok'));
+
+      const rejected = await fetch(`${url}?token=${token}`);
+      assert.equal(rejected.status, 503);
+      assert.deepEqual(await rejected.json(), { error: 'Too many streams' });
+    } finally {
+      stream.req.destroy();
+    }
+  } finally {
+    await sseServer.close();
+    ctx.cleanup();
+  }
 });
