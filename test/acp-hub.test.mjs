@@ -860,3 +860,159 @@ test('delegatePrompt and waitForTurn support waitSec: 0 for immediate fire-and-r
     ctx.cleanup();
   }
 });
+
+test('startTurn ignores session/load replay updates before sendPrompt while keeping session busy (#33)', async () => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'acp-replay-'));
+  const repo = path.join(dataDir, 'repo');
+  writeFileSync(
+    path.join(dataDir, 'agents.json'),
+    JSON.stringify({
+      agents: [{ id: 'mock-a', name: 'Mock A', command: process.execPath, args: [path.resolve('test/mock-acp-agent.mjs')] }],
+    }),
+  );
+  const prefsStore = createPrefsStore(dataDir);
+  prefsStore.save({ agent: 'mock-a', mode: 'ask' });
+  const workspaceStore = createWorkspaceStore(dataDir, prefsStore, repo);
+  const sessionStore = createSessionStore(dataDir);
+  const agentRegistry = createAgentRegistry({ pluginRoot: path.resolve('.'), dataDir });
+  const eventBus = createEventBus();
+
+  const makeMockConnection = (opts) => {
+    const sessionMeta = new Map();
+    const acpToLocal = new Map();
+    let seq = 1;
+    return {
+      sessionMeta,
+      acpToLocalSession: acpToLocal,
+      getStatus: () => ({ agentId: opts.agent.id, state: 'ready', pid: 1234, lastError: null }),
+      getCapabilities: () => ({ loadSession: true, sessionCapabilities: {} }),
+      ensureStarted: async () => ({ agentInfo: { name: 'Mock' }, agentCapabilities: { loadSession: true } }),
+      createSession: async ({ localSessionId } = {}) => {
+        const acpSessionId = `acp_${seq++}`;
+        if (localSessionId) acpToLocal.set(acpSessionId, localSessionId);
+        const meta = {
+          currentModeId: 'default',
+          currentModelId: 'mock-sonnet',
+          modes: [{ id: 'default', name: 'Ask' }],
+          models: [{ id: 'mock-sonnet', name: 'Mock Sonnet' }],
+          configOptions: [],
+        };
+        sessionMeta.set(acpSessionId, meta);
+        return { acpSessionId, ...meta };
+      },
+      loadSession: async ({ acpSessionId, localSessionId }) => {
+        if (localSessionId) acpToLocal.set(acpSessionId, localSessionId);
+        const meta = {
+          currentModeId: 'default',
+          currentModelId: 'mock-sonnet',
+          modes: [{ id: 'default', name: 'Ask' }],
+          models: [{ id: 'mock-sonnet', name: 'Mock Sonnet' }],
+          configOptions: [],
+        };
+        sessionMeta.set(acpSessionId, meta);
+        opts.onSessionUpdate({
+          acpSessionId,
+          localSessionId,
+          agentId: opts.agent.id,
+          update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Replayed old thought' } },
+        });
+        opts.onSessionUpdate({
+          acpSessionId,
+          localSessionId,
+          agentId: opts.agent.id,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Replayed old answer' } },
+        });
+        opts.onSessionUpdate({
+          acpSessionId,
+          localSessionId,
+          agentId: opts.agent.id,
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'tc_hist_replay',
+            title: 'Replayed old tool',
+            kind: 'read',
+            status: 'completed',
+          },
+        });
+        await new Promise((r) => setTimeout(r, 80));
+        return { acpSessionId, ...meta };
+      },
+      setMode: async () => ({ ok: true }),
+      setModel: async () => ({ ok: true }),
+      sendPrompt: async ({ acpSessionId }) => {
+        const localSessionId = acpToLocal.get(acpSessionId);
+        opts.onSessionUpdate({
+          acpSessionId,
+          localSessionId,
+          agentId: opts.agent.id,
+          update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Fresh thought' } },
+        });
+        opts.onSessionUpdate({
+          acpSessionId,
+          localSessionId,
+          agentId: opts.agent.id,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Fresh answer' } },
+        });
+        return { stopReason: 'end_turn' };
+      },
+      close: () => {},
+    };
+  };
+
+  const hub1 = createAcpHub({
+    prefsStore,
+    workspaceStore,
+    sessionStore,
+    agentRegistry,
+    eventBus,
+    connectionFactory: makeMockConnection,
+  });
+
+  let hub2 = null;
+  try {
+    const first = await hub1.delegatePrompt({ prompt: 'initial turn', waitSec: 5 });
+    assert.equal(first.status, 'completed');
+    await hub1.close();
+
+    // Fresh hub has empty sessionRuntime, so resuming first.sessionId runs conn.loadSession
+    const bus2 = createEventBus();
+    hub2 = createAcpHub({
+      prefsStore,
+      workspaceStore,
+      sessionStore,
+      agentRegistry,
+      eventBus: bus2,
+      connectionFactory: makeMockConnection,
+    });
+
+    const resumedPromise = hub2.delegatePrompt({
+      prompt: 'resumed turn',
+      sessionId: first.sessionId,
+      waitSec: 5,
+    });
+    // Concurrent turn while loadSession is still binding must still be rejected as busy
+    await new Promise((r) => setTimeout(r, 20));
+    const concurrent = await hub2.delegatePrompt({
+      prompt: 'collide during loadSession',
+      sessionId: first.sessionId,
+      waitSec: 1,
+    });
+    assert.equal(concurrent.status, 'error');
+    assert.match(concurrent.error, /busy/i);
+
+    const resumed = await resumedPromise;
+    assert.equal(resumed.status, 'completed');
+    assert.equal(resumed.responseText, 'Fresh answer');
+
+    const transcript = sessionStore.readTranscript(first.sessionId);
+    assert.equal(transcript.some((i) => i.text?.includes('Replayed old thought')), false, 'replayed thought must not leak');
+    assert.equal(transcript.some((i) => i.text?.includes('Replayed old answer')), false, 'replayed answer must not leak');
+    assert.equal(transcript.some((i) => i.toolCallId === 'tc_hist_replay'), false, 'replayed tool_call must not leak');
+    assert.ok(transcript.some((i) => i.kind === 'thought' && i.text === 'Fresh thought'));
+    assert.ok(transcript.some((i) => i.kind === 'assistant' && i.text === 'Fresh answer'));
+  } finally {
+    if (hub2) await hub2.close();
+    await hub1.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

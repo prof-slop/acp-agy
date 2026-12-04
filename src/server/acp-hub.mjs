@@ -180,7 +180,7 @@ export function createAcpHub({
     if (kind === 'agent_thought_chunk') {
       const delta = update.content?.type === 'text' ? String(update.content.text || '') : '';
       if (!delta) return;
-      if (turn) {
+      if (turn && turn.acceptingUpdates) {
         if (!turn.currentThoughtId) {
           turn.currentThoughtId = `thought_${turn.turnId}_${turn.seq++}`;
           turn.thoughtStartedAt = Date.now();
@@ -216,7 +216,7 @@ export function createAcpHub({
     if (kind === 'agent_message_chunk') {
       const delta = update.content?.type === 'text' ? String(update.content.text || '') : '';
       if (!delta) return;
-      if (turn) {
+      if (turn && turn.acceptingUpdates) {
         if (turn.currentThoughtId && !turn.thoughtClosed) {
           turn.thoughtClosed = true;
           updateTranscriptItem(
@@ -268,8 +268,8 @@ export function createAcpHub({
     }
 
     if (kind === 'tool_call' || kind === 'tool_call_update') {
-      // Ignore replayed historical updates during session/load when no turn is active
-      if (!turn) return;
+      // Ignore replayed historical updates during session/load when no turn is actively prompting
+      if (!turn || !turn.acceptingUpdates) return;
       const toolCallId = String(update.toolCallId || `tc_${Date.now()}`);
       if (turn.currentAssistantId && (kind === 'tool_call' || !turn.tools.has(toolCallId))) {
         finalizeCurrentAssistant(turn, localSessionId, agentId, { flush: false, touchIndex: false });
@@ -317,7 +317,7 @@ export function createAcpHub({
 
   function handleFileWritten(evt) {
     const turn = activeTurns.get(evt.localSessionId);
-    if (turn) {
+    if (turn && turn.acceptingUpdates) {
       if (turn.currentAssistantId) {
         finalizeCurrentAssistant(turn, evt.localSessionId, turn.agentId, { flush: false, touchIndex: false });
       }
@@ -860,6 +860,7 @@ export function createAcpHub({
       tools: new Map(),
       touchedFiles: new Map(),
       status: 'running',
+      acceptingUpdates: false,
       error: null,
       headlessBlockedReason: null,
       progressListeners: new Set(),
@@ -911,6 +912,7 @@ export function createAcpHub({
         if (bound.modelWarning) {
           turn.modelWarning = bound.modelWarning;
         }
+        turn.acceptingUpdates = true;
         const promptRes = await bound.conn.sendPrompt({ acpSessionId: bound.acpSessionId, promptBlocks });
         if (turn.currentThoughtId && !turn.thoughtClosed) {
           turn.thoughtClosed = true;
