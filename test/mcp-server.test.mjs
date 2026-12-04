@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { createPrefsStore, createSessionStore, createWorkspaceStore } from '../src/server/stores.mjs';
 import { createAgentRegistry } from '../src/server/agent-registry.mjs';
 import { createEventBus } from '../src/server/event-bus.mjs';
@@ -118,5 +119,25 @@ test('MCP server tools handle open_acp, delegation, file search, poll, and Coerc
     assert.deepEqual(coerced.params.arguments, { cwd: '/tmp' });
   } finally {
     await ctx.cleanup();
+  }
+});
+
+test('src/server/index.mjs starts and answers MCP initialize when invoked via symlinked plugin path', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-sym-srv-'));
+  const linkedRepo = path.join(dir, 'acp-agy');
+  symlinkSync(path.resolve('.'), linkedRepo, 'dir');
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(linkedRepo, 'src', 'server', 'index.mjs')],
+    env: { ...process.env, ACP_AGY_DATA_DIR: dir },
+  });
+  const client = new Client({ name: 'sym-test', version: '0.1.0' });
+  try {
+    await client.connect(transport);
+    const { tools } = await client.listTools();
+    assert.ok(tools.some((t) => t.name === 'open_acp'));
+  } finally {
+    await client.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

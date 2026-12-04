@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const MAX_RECENT = 10;
 
@@ -62,7 +62,16 @@ export function syncWorkspacePayload(payload, dataDir) {
   return true;
 }
 
-const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+function isEntrypoint(metaUrl) {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(fileURLToPath(metaUrl)) === realpathSync(path.resolve(process.argv[1]));
+  } catch {
+    return metaUrl === pathToFileURL(path.resolve(process.argv[1])).href;
+  }
+}
+
+const isMain = isEntrypoint(import.meta.url);
 if (isMain) {
   try {
     const raw = readFileSync(0, 'utf8').trim();

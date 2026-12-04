@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -42,5 +42,24 @@ test('sync-workspace-hook exits 0 with {} on malformed stdin, empty stdin, or mi
     const res = spawnSync(process.execPath, [HOOK_SCRIPT], { input, env, encoding: 'utf8' });
     assert.equal(res.status, 0);
     assert.equal(res.stdout.trim(), '{}');
+  }
+});
+
+test('sync-workspace-hook runs normally when invoked through a symlinked plugin directory', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-hook-sym-'));
+  const linkedRepo = path.join(dir, 'linked-plugin');
+  symlinkSync(path.resolve('.'), linkedRepo, 'dir');
+  try {
+    const res = spawnSync(process.execPath, [path.join(linkedRepo, 'scripts', 'sync-workspace-hook.mjs')], {
+      input: JSON.stringify({ conversationId: 'sym-1', cwd: '/tmp/sym-repo' }),
+      env: { ...process.env, PLUGIN_DATA: dir },
+      encoding: 'utf8',
+    });
+    assert.equal(res.status, 0);
+    assert.equal(res.stdout.trim(), '{}');
+    const saved = JSON.parse(readFileSync(path.join(dir, 'active-workspace.json'), 'utf8'));
+    assert.equal(saved.cwd, '/tmp/sym-repo');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

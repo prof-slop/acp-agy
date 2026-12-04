@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -49,7 +50,16 @@ export class CoercingStdioServerTransport extends StdioServerTransport {
   }
 }
 
-const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+function isEntrypoint(metaUrl) {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(fileURLToPath(metaUrl)) === realpathSync(path.resolve(process.argv[1]));
+  } catch {
+    return metaUrl === pathToFileURL(path.resolve(process.argv[1])).href;
+  }
+}
+
+const isMain = isEntrypoint(import.meta.url);
 if (isMain) {
   const dataDir = process.env.ACP_AGY_DATA_DIR || process.env.PLUGIN_DATA || path.join(PLUGIN_ROOT, '.data');
   const prefsStore = createPrefsStore(dataDir);
