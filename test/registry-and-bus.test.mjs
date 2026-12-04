@@ -1,0 +1,56 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createAgentRegistry } from '../src/server/agent-registry.mjs';
+import { createEventBus } from '../src/server/event-bus.mjs';
+
+test('AgentRegistry discovers built-ins, merges custom agents.json, and survives corrupt agents.json', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-reg-'));
+  try {
+    writeFileSync(path.join(dir, 'agents.json'), JSON.stringify({
+      agents: [{ id: 'custom-node', name: 'Custom', command: process.execPath, args: ['-v'] }],
+    }));
+    const reg = createAgentRegistry({ pluginRoot: path.resolve('.'), dataDir: dir });
+    const agents = reg.listAgents();
+    assert.ok(agents.some((a) => a.id === 'claude' && a.status === 'available'));
+    assert.ok(agents.some((a) => a.id === 'codex' && a.status === 'available'));
+    assert.ok(agents.some((a) => a.id === 'custom-node' && a.status === 'available'));
+
+    const mapped = reg.resolveModeForAgent('auto', [
+      { id: 'default', name: 'Default' },
+      { id: 'bypassPermissions', name: 'Bypass' },
+      { id: 'plan', name: 'Plan' },
+    ]);
+    assert.deepEqual(mapped, { nativeModeId: 'bypassPermissions', policy: 'auto' });
+
+    writeFileSync(path.join(dir, 'agents.json'), '{bad json');
+    assert.ok(reg.listAgents().length >= 3);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('EventBus streams events to long-pollers, tracks UI liveness, and resolves/cancels permissions', async () => {
+  const bus = createEventBus({ maxEvents: 50 });
+  assert.equal(bus.hasActiveUiPoller(15_000), false);
+
+  const pollPromise = bus.poll(0, 500, 'view-1');
+  assert.equal(bus.hasActiveUiPoller(15_000), true);
+  bus.push('session/delta', { sessionId: 's1', text: 'hi' });
+  const polled = await pollPromise;
+  assert.equal(polled.events.length, 1);
+  assert.equal(polled.events[0].type, 'session/delta');
+
+  const { permissionId, promise } = bus.enqueuePermission({
+    sessionId: 's1', agentId: 'claude', title: 'Run test', options: [{ optionId: 'allow_once', name: 'Allow' }],
+  });
+  assert.equal(bus.listPendingPermissions().length, 1);
+  assert.equal(bus.respondPermission(permissionId, { outcome: 'selected', optionId: 'allow_once' }).ok, true);
+  assert.deepEqual(await promise, { outcome: 'selected', optionId: 'allow_once' });
+
+  const p2 = bus.enqueuePermission({ sessionId: 's2', agentId: 'codex', title: 'Edit', options: [] });
+  bus.cancelSessionPermissions('s2', 'child exited');
+  assert.equal((await p2.promise).outcome, 'cancelled');
+});

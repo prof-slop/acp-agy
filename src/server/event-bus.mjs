@@ -1,0 +1,176 @@
+export function createEventBus({ maxEvents = 1000 } = {}) {
+  let seq = 0;
+  let nextPermId = 1;
+  const events = [];
+  const waiters = new Set();
+  const pendingPermissions = new Map();
+  const pollerLastSeen = new Map();
+
+  function wakeWaiters() {
+    if (waiters.size === 0) return;
+    const current = Array.from(waiters);
+    waiters.clear();
+    for (const wake of current) wake();
+  }
+
+  function getSeq() {
+    return seq;
+  }
+
+  function markPollerSeen(viewId = 'default') {
+    const key = String(viewId || 'default');
+    pollerLastSeen.set(key, Date.now());
+  }
+
+  function hasActiveUiPoller(windowMs = 15_000) {
+    const cutoff = Date.now() - Math.max(100, Number(windowMs) || 15_000);
+    for (const ts of pollerLastSeen.values()) {
+      if (ts >= cutoff) return true;
+    }
+    return false;
+  }
+
+  function push(type, payload = {}) {
+    seq += 1;
+    const event = {
+      seq,
+      ts: Date.now(),
+      type,
+      payload,
+    };
+    events.push(event);
+    if (events.length > maxEvents) {
+      events.splice(0, events.length - maxEvents);
+    }
+    wakeWaiters();
+    return event;
+  }
+
+  function listPendingPermissions() {
+    return Array.from(pendingPermissions.values()).map(({ permissionId, sessionId, agentId, title, kind, detail, options, createdAt }) => ({
+      permissionId,
+      sessionId,
+      agentId,
+      title,
+      kind,
+      detail,
+      options,
+      createdAt,
+    }));
+  }
+
+  function enqueuePermission({ sessionId, agentId, title, kind = 'other', detail = '', options = [] }) {
+    const permissionId = `perm_${nextPermId++}`;
+    let resolvePromise;
+    const promise = new Promise((resolve) => {
+      resolvePromise = resolve;
+    });
+    const entry = {
+      permissionId,
+      sessionId: String(sessionId || ''),
+      agentId: String(agentId || ''),
+      title: String(title || 'Permission requested'),
+      kind: String(kind || 'other'),
+      detail: String(detail || ''),
+      options: Array.isArray(options) ? options : [],
+      createdAt: Date.now(),
+      resolve: resolvePromise,
+    };
+    pendingPermissions.set(permissionId, entry);
+    push('permission/requested', {
+      permissionId: entry.permissionId,
+      sessionId: entry.sessionId,
+      agentId: entry.agentId,
+      title: entry.title,
+      kind: entry.kind,
+      detail: entry.detail,
+      options: entry.options,
+      createdAt: entry.createdAt,
+    });
+    return { permissionId, promise };
+  }
+
+  function respondPermission(permissionId, outcome) {
+    const key = String(permissionId || '').trim();
+    const entry = pendingPermissions.get(key);
+    if (!entry) {
+      return { ok: false, error: `Permission request "${key}" not found or already resolved.` };
+    }
+    pendingPermissions.delete(key);
+    const normalized =
+      outcome && outcome.outcome === 'selected' && typeof outcome.optionId === 'string' && outcome.optionId.trim()
+        ? { outcome: 'selected', optionId: outcome.optionId.trim() }
+        : { outcome: 'cancelled', reason: outcome?.reason || 'cancelled' };
+    entry.resolve(normalized);
+    push('permission/resolved', {
+      permissionId: key,
+      sessionId: entry.sessionId,
+      outcome: normalized,
+    });
+    return { ok: true, outcome: normalized };
+  }
+
+  function cancelSessionPermissions(sessionId, reason = 'cancelled') {
+    const target = String(sessionId || '');
+    for (const [key, entry] of Array.from(pendingPermissions.entries())) {
+      if (entry.sessionId === target) {
+        pendingPermissions.delete(key);
+        const outcome = { outcome: 'cancelled', reason };
+        entry.resolve(outcome);
+        push('permission/resolved', {
+          permissionId: key,
+          sessionId: entry.sessionId,
+          outcome,
+        });
+      }
+    }
+  }
+
+  async function poll(afterSeq = 0, timeoutMs = 12_000, viewId = 'default') {
+    markPollerSeen(viewId);
+    const cursor = Number.isFinite(Number(afterSeq)) ? Number(afterSeq) : 0;
+    const boundedTimeout = Math.max(50, Math.min(15_000, Number(timeoutMs) || 12_000));
+
+    const slice = () => events.filter((e) => e.seq > cursor);
+    const immediate = slice();
+    if (immediate.length > 0) {
+      return {
+        seq,
+        events: immediate,
+        pendingPermissions: listPendingPermissions(),
+      };
+    }
+
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        waiters.delete(finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, boundedTimeout);
+      waiters.add(finish);
+    });
+
+    markPollerSeen(viewId);
+    return {
+      seq,
+      events: slice(),
+      pendingPermissions: listPendingPermissions(),
+    };
+  }
+
+  return {
+    push,
+    poll,
+    getSeq,
+    markPollerSeen,
+    hasActiveUiPoller,
+    enqueuePermission,
+    respondPermission,
+    cancelSessionPermissions,
+    listPendingPermissions,
+  };
+}
