@@ -9,7 +9,25 @@ import {
 } from '@agentclientprotocol/sdk';
 import { createFsHandler, createTerminalManager } from './fs-terminal.mjs';
 
-function extractSessionMeta(res = {}) {
+function flattenConfigSelectOptions(options) {
+  if (!Array.isArray(options)) return [];
+  const out = [];
+  for (const item of options) {
+    if (!item || typeof item !== 'object') continue;
+    if (Array.isArray(item.options)) {
+      out.push(...flattenConfigSelectOptions(item.options));
+    } else if (item.value !== undefined) {
+      out.push({
+        id: String(item.value),
+        name: item.name || String(item.value),
+        description: item.description || '',
+      });
+    }
+  }
+  return out;
+}
+
+export function extractSessionMeta(res = {}) {
   const configOptions = Array.isArray(res?.configOptions) ? res.configOptions : [];
   const rawModes = Array.isArray(res?.modes?.availableModes) ? res.modes.availableModes : [];
   const rawModels = Array.isArray(res?.models?.availableModels) ? res.models.availableModels : [];
@@ -20,16 +38,12 @@ function extractSessionMeta(res = {}) {
   const modes =
     rawModes.length > 0
       ? rawModes.map((m) => ({ id: m.id, name: m.name || m.id, description: m.description || '' }))
-      : Array.isArray(modeConfig?.options)
-        ? modeConfig.options.map((o) => ({ id: String(o.value), name: o.name || String(o.value), description: o.description || '' }))
-        : [];
+      : flattenConfigSelectOptions(modeConfig?.options);
 
   const models =
     rawModels.length > 0
       ? rawModels.map((m) => ({ id: m.modelId || m.id, name: m.name || m.modelId || m.id, description: m.description || '' }))
-      : Array.isArray(modelConfig?.options)
-        ? modelConfig.options.map((o) => ({ id: String(o.value), name: o.name || String(o.value), description: o.description || '' }))
-        : [];
+      : flattenConfigSelectOptions(modelConfig?.options);
 
   return {
     currentModeId: res?.modes?.currentModeId || (modeConfig?.currentValue ? String(modeConfig.currentValue) : null),
@@ -507,6 +521,20 @@ export class AcpConnection {
     return { ok: true };
   }
 
+  mergeConfigOptions(acpSessionId, configOptions) {
+    if (!Array.isArray(configOptions)) return;
+    const prev = this.sessionMeta.get(acpSessionId) || { modes: [], models: [], configOptions: [] };
+    const extracted = extractSessionMeta({ configOptions });
+    this.sessionMeta.set(acpSessionId, {
+      ...prev,
+      configOptions,
+      modes: extracted.modes.length > 0 ? extracted.modes : prev.modes || [],
+      models: extracted.models.length > 0 ? extracted.models : prev.models || [],
+      currentModeId: extracted.currentModeId || prev.currentModeId || null,
+      currentModelId: extracted.currentModelId || prev.currentModelId || null,
+    });
+  }
+
   async setConfigOption(acpSessionId, configId, value) {
     await this.ensureStarted();
     const res = await this.conn.agent.request(AGENT_METHODS.session_set_config_option, {
@@ -515,8 +543,7 @@ export class AcpConnection {
       value,
     });
     if (Array.isArray(res?.configOptions)) {
-      const prev = this.sessionMeta.get(acpSessionId) || {};
-      this.sessionMeta.set(acpSessionId, { ...prev, ...extractSessionMeta({ configOptions: res.configOptions }) });
+      this.mergeConfigOptions(acpSessionId, res.configOptions);
     }
     return res;
   }

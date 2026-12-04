@@ -65,6 +65,10 @@ export function App() {
   const [pendingPermissions, setPendingPermissions] = useState<PendingPermission[]>([]);
   const [backgroundRuns, setBackgroundRuns] = useState<BackgroundRun[]>([]);
   const [deferredWorkspaceCwd, setDeferredWorkspaceCwd] = useState<string | null>(null);
+  const [ephemeralCwd, setEphemeralCwd] = useState<string | null>(null);
+  const [ephemeralAgent, setEphemeralAgent] = useState<string | null>(null);
+  const [bootstrapped, setBootstrapped] = useState(false);
+  const [toolInitSeq, setToolInitSeq] = useState(0);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -87,6 +91,7 @@ export function App() {
           agent: sc.initialAgent || null,
           sessionId: sc.initialSessionId || null,
         };
+        setToolInitSeq((n) => n + 1);
       };
     },
   });
@@ -142,9 +147,18 @@ export function App() {
     [callTool],
   );
 
-  const refreshBootstrap = useCallback(async () => {
+  const refreshBootstrap = useCallback(async (overrideCwd?: string | null) => {
     try {
-      const data = await callTool<BootstrapPayload>('acp_bootstrap', {});
+      const init = pendingInitRef.current;
+      pendingInitRef.current = {};
+      const requestedCwd = overrideCwd !== undefined ? overrideCwd : init.cwd || null;
+      if (init.cwd) setEphemeralCwd(init.cwd);
+      if (init.agent) setEphemeralAgent(init.agent);
+
+      const data = await callTool<BootstrapPayload>(
+        'acp_bootstrap',
+        requestedCwd ? { cwd: requestedCwd } : {},
+      );
       seqRef.current = data.seq || 0;
       setWorkspace(data.workspace);
       setAgents(data.agents || []);
@@ -160,29 +174,35 @@ export function App() {
       }
       setAgentCaps((prev) => ({ ...prev, ...capsMap }));
 
-      const init = pendingInitRef.current;
-      pendingInitRef.current = {};
-
       if (init.sessionId) {
         try {
           const opened = await callTool<any>('acp_session_open', { sessionId: init.sessionId });
+          activeSessionRef.current = opened.session;
           setActiveSession(opened.session);
           setTranscript(opened.transcript || []);
+          setBootstrapped(true);
           return;
         } catch {
           // Fall through to default active session
         }
       }
 
-      setActiveSession(data.activeSession || null);
-      setTranscript(data.transcript || []);
+      const nextActive =
+        init.agent && data.activeSession && data.activeSession.agentId !== init.agent
+          ? null
+          : data.activeSession || null;
+      activeSessionRef.current = nextActive;
+      setActiveSession(nextActive);
+      setTranscript(nextActive ? data.transcript || [] : []);
+      setBootstrapped(true);
 
-      const targetAgent = init.agent || data.activeSession?.agentId || data.prefs.agent;
+      const targetAgent = init.agent || nextActive?.agentId || data.prefs.agent;
       if (targetAgent) {
-        probeAgentCaps(targetAgent, init.cwd || data.workspace.cwd);
+        probeAgentCaps(targetAgent, requestedCwd || data.workspace.cwd);
       }
     } catch (err: any) {
       setErrorBanner(err?.message || 'Failed to connect to ACP server.');
+      setBootstrapped(true);
     }
   }, [callTool, probeAgentCaps]);
 
@@ -190,11 +210,11 @@ export function App() {
     if (isConnected && app) {
       refreshBootstrap();
     }
-  }, [isConnected, app, refreshBootstrap]);
+  }, [isConnected, app, toolInitSeq, refreshBootstrap]);
 
-  // Long-poll event loop
+  // Long-poll event loop (gated until initial bootstrap sets seqRef)
   useEffect(() => {
-    if (!isConnected || !app) return;
+    if (!isConnected || !app || !bootstrapped) return;
     let cancelled = false;
 
     const loop = async () => {
@@ -230,10 +250,29 @@ export function App() {
               const created = evt.payload.session as SessionRecord;
               setSessions((prev) => [created, ...prev.filter((s) => s.sessionId !== created.sessionId)]);
               if (!activeSessionRef.current) {
+                activeSessionRef.current = created;
                 setActiveSession(created);
+              }
+            } else if (evt.type === 'session/updated' && evt.payload?.session) {
+              const updated = evt.payload.session as SessionRecord;
+              setSessions((prev) => prev.map((s) => (s.sessionId === updated.sessionId ? updated : s)));
+              if (activeSessionRef.current?.sessionId === updated.sessionId) {
+                activeSessionRef.current = updated;
+                setActiveSession(updated);
               }
             } else if (evt.type === 'session/deleted' && evt.payload?.sessionId) {
               setSessions((prev) => prev.filter((s) => s.sessionId !== evt.payload.sessionId));
+            } else if (evt.type === 'session/meta' && evt.payload?.agentId) {
+              setAgentCaps((prev) => ({
+                ...prev,
+                [evt.payload.agentId]: {
+                  ...(prev[evt.payload.agentId] || {}),
+                  ...(Array.isArray(evt.payload.models) ? { models: evt.payload.models } : {}),
+                  ...(Array.isArray(evt.payload.modes) ? { modes: evt.payload.modes } : {}),
+                  ...(evt.payload.currentModeId ? { currentModeId: evt.payload.currentModeId } : {}),
+                  ...(evt.payload.currentModelId ? { currentModelId: evt.payload.currentModelId } : {}),
+                },
+              }));
             } else if (evt.type === 'agent/commands' && evt.payload?.agentId) {
               setAgentCaps((prev) => ({
                 ...prev,
@@ -253,9 +292,10 @@ export function App() {
               if (isStreamingRef.current) {
                 setDeferredWorkspaceCwd(nextWs.cwd);
               } else {
+                setEphemeralCwd(null);
                 setWorkspace(nextWs);
                 setDeferredWorkspaceCwd(null);
-                refreshBootstrap();
+                refreshBootstrap(null);
               }
             }
           }
@@ -271,7 +311,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [isConnected, app, callTool, refreshBootstrap]);
+  }, [isConnected, app, bootstrapped, callTool, refreshBootstrap]);
 
   const handleSelectSession = async (sessionId: string) => {
     try {
@@ -381,12 +421,14 @@ export function App() {
         sessionId: activeSession?.sessionId,
         text,
         files,
-        agentId: activeSession?.agentId || prefs.agent,
-        cwd: workspace.cwd,
+        agentId: activeSession?.agentId || ephemeralAgent || prefs.agent,
+        cwd: effectiveCwd,
         mode: prefs.mode,
       });
+      setEphemeralAgent(null);
       if (!activeSession || activeSession.sessionId !== res.sessionId) {
         const opened = await callTool<any>('acp_session_open', { sessionId: res.sessionId });
+        activeSessionRef.current = opened.session;
         setActiveSession(opened.session);
         setTranscript(opened.transcript || []);
       }
@@ -419,6 +461,7 @@ export function App() {
 
   const handlePinWorkspace = async (cwd: string) => {
     try {
+      setEphemeralCwd(null);
       const res = await callTool<any>('acp_workspace_set', { cwd });
       setWorkspace(res.workspace);
       setSessions(res.sessions || []);
@@ -434,11 +477,12 @@ export function App() {
 
   const handleFollowActiveWorkspace = async () => {
     try {
+      setEphemeralCwd(null);
       const res = await callTool<any>('acp_workspace_set', { followActive: true });
       setWorkspace(res.workspace);
       setSessions(res.sessions || []);
       setDeferredWorkspaceCwd(null);
-      refreshBootstrap();
+      refreshBootstrap(null);
     } catch (err: any) {
       setErrorBanner(err?.message || 'Failed to restore auto-sync');
     }
@@ -517,7 +561,8 @@ export function App() {
     }
   };
 
-  const selectedAgentId = activeSession?.agentId || prefs.agent;
+  const effectiveCwd = ephemeralCwd || workspace.cwd;
+  const selectedAgentId = activeSession?.agentId || ephemeralAgent || prefs.agent;
   const activeAgent = agents.find((a) => a.id === selectedAgentId) || agents[0];
   const currentCaps = agentCaps[selectedAgentId] || {};
   const selectedModelId = activeSession?.modelId || prefs.modelsByAgent[selectedAgentId] || null;

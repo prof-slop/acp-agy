@@ -174,10 +174,76 @@ test('configureSession persists mode globally across restarts and openSession re
       const opened = await hub2.openSession(session.sessionId, { focus: true });
       assert.ok(opened.transcript.some((item) => item.kind === 'user' && item.text.includes('remember this')));
       assert.ok(opened.transcript.some((item) => item.kind === 'assistant' && item.text.includes('remember this')));
+      // Critical #2: session/load replay must NOT duplicate historical tool_call items
+      const countAfterFirstOpen = opened.transcript.length;
+      assert.equal(opened.transcript.filter((i) => i.toolCallId === 'tc_hist_1').length, 0);
+      const openedAgain = await hub2.openSession(session.sessionId, { focus: true });
+      assert.equal(openedAgain.transcript.length, countAfterFirstOpen);
     } finally {
       hub2.close();
     }
   } finally {
     rmSync(ctx.dataDir, { recursive: true, force: true });
+  }
+});
+
+test('hub finalizes streaming on crash, updates focusedSessionId on workspace change, emits session/updated, caps readSession, and isolates overridden cwd/model', async () => {
+  const ctx = makeTestEnv();
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(ctx.repoA, { recursive: true });
+  mkdirSync(ctx.repoB, { recursive: true });
+  try {
+    // 1. Mid-turn crash must not leave any transcript item stuck in streaming: true
+    const crashRes = await ctx.hub.delegatePrompt({ prompt: '[crash]', cwd: ctx.repoA, waitSec: 5 });
+    assert.equal(crashRes.status, 'error');
+    const crashItems = ctx.sessionStore.readTranscript(crashRes.sessionId);
+    assert.equal(crashItems.some((i) => i.streaming === true), false, 'No item should stay streaming: true after crash');
+
+    // 2. First prompt updates session title and emits session/updated
+    const { session: sA } = await ctx.hub.createSession({ agentId: 'mock-a', cwd: ctx.repoA, modelId: 'mock-sonnet', focus: true });
+    const seqBefore = ctx.eventBus.getSeq();
+    await ctx.hub.delegatePrompt({ prompt: 'Title should sync', sessionId: sA.sessionId, model: 'mock-opus', waitSec: 5 });
+    const evts = (await ctx.hub.poll({ afterSeq: seqBefore, timeoutMs: 60, viewId: 'v1' })).events;
+    assert.ok(evts.some((e) => e.type === 'session/updated' && e.payload.session?.title === 'Title should sync'));
+
+    // 3. Delegated model override on reused session must not leak onto subsequent user turn
+    const { sessionId: userSid } = await ctx.hub.sendUserPrompt({ sessionId: sA.sessionId, text: 'follow up' });
+    await ctx.hub.waitForTurn({ sessionId: userSid, waitSec: 5 });
+    assert.equal(ctx.sessionStore.get(sA.sessionId).modelId, 'mock-sonnet');
+    assert.equal(ctx.hub.getRuntimeModelForTest(sA.sessionId), 'mock-sonnet');
+
+    // 4. Overridden cwd delegation must NOT allow writing into active Antigravity workspace repoA
+    const leakPath = path.join(ctx.repoA, 'leaked.txt');
+    const leakRes = await ctx.hub.delegatePrompt({
+      prompt: `[write:${leakPath}]`,
+      cwd: ctx.repoB,
+      mode: 'auto',
+      waitSec: 5,
+    });
+    assert.notEqual(leakRes.status, 'completed', 'Write into repoA from repoB delegation must be blocked/escalated');
+
+    // 5. readSession caps huge tool outputs well below 1 MiB
+    ctx.sessionStore.appendItem(sA.sessionId, {
+      id: 'huge_tool',
+      kind: 'tool',
+      title: 'Huge output',
+      status: 'completed',
+      output: 'A'.repeat(600_000),
+      diff: 'B'.repeat(600_000),
+    });
+    const readOut = ctx.hub.readSession({ sessionId: sA.sessionId });
+    assert.ok(JSON.stringify(readOut).length < 200_000, 'readSession payload must stay well under 1 MiB');
+
+    // 6. Switching workspace via active-workspace.json resets stale focusedSessionId
+    writeFileSync(
+      path.join(ctx.dataDir, 'active-workspace.json'),
+      JSON.stringify({ cwd: ctx.repoB, workspacePaths: [ctx.repoB], conversationId: 'conv-b', updatedAt: Date.now(), recentWorkspaces: [ctx.repoB] }),
+    );
+    await ctx.hub.poll({ afterSeq: ctx.eventBus.getSeq(), timeoutMs: 60, viewId: 'v1' });
+    ctx.hub.bootstrap();
+    const readAfterSwitch = ctx.hub.readSession({});
+    assert.notEqual(readAfterSwitch.session?.sessionId, sA.sessionId, 'readSession() must not return old repoA session after workspace switch');
+  } finally {
+    ctx.cleanup();
   }
 });

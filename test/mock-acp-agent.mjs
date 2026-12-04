@@ -83,7 +83,7 @@ const app = agent({ name: 'mock-acp-agent' })
       ],
     };
   })
-  .onRequest(AGENT_METHODS.session_load, async ({ params }) => {
+  .onRequest(AGENT_METHODS.session_load, async ({ params, client: clientCtx }) => {
     const state = sessions.get(params.sessionId) || {
       sessionId: params.sessionId,
       cwd: params.cwd,
@@ -91,6 +91,17 @@ const app = agent({ name: 'mock-acp-agent' })
       currentModelId: 'mock-sonnet',
     };
     sessions.set(params.sessionId, state);
+    // Simulate real ACP agents replaying historical tool_call updates during session/load
+    await clientCtx.notify(CLIENT_METHODS.session_update, {
+      sessionId: params.sessionId,
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc_hist_1',
+        title: 'Historical Read README.md',
+        kind: 'read',
+        status: 'completed',
+      },
+    });
     return {
       modes: {
         currentModeId: state.currentModeId,

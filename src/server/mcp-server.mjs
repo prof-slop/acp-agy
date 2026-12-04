@@ -130,7 +130,12 @@ export function createAcpServer({ hub, workspaceStore, eventBus, appHtmlPath = D
         name: 'acp_bootstrap',
         title: 'Bootstrap ACP Pane',
         description: 'App-only: fetch workspace, agents, prefs, sessions, active transcript, pending permissions, and event cursor.',
-        inputSchema: { type: 'object', properties: {} },
+        inputSchema: {
+          type: 'object',
+          properties: {
+            cwd: { type: 'string' },
+          },
+        },
         _meta: APP_ONLY,
       },
       {
@@ -404,7 +409,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, appHtmlPath = D
       }
 
       if (name === 'acp_bootstrap') {
-        const data = hub.bootstrap();
+        const data = hub.bootstrap({ cwd: args.cwd });
         return {
           content: [{ type: 'text', text: `Bootstrapped ACP (${data.agents.length} agents, ${data.sessions.length} sessions).` }],
           structuredContent: data,

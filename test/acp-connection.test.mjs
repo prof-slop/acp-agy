@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
-import { AcpConnection } from '../src/server/acp-connection.mjs';
+import { AcpConnection, extractSessionMeta } from '../src/server/acp-connection.mjs';
 import { createEventBus } from '../src/server/event-bus.mjs';
 import { resolveModeForAgent } from '../src/server/agent-registry.mjs';
 
@@ -146,6 +146,55 @@ test('AcpConnection cancels slow turn cleanly', async () => {
     await conn.cancel(created.acpSessionId);
     const res = await promptPromise;
     assert.equal(res.stopReason, 'cancelled');
+  } finally {
+    conn.close();
+  }
+});
+
+test('extractSessionMeta flattens grouped SessionConfigSelectGroup options and setConfigOption preserves modes/models', async () => {
+  const meta = extractSessionMeta({
+    configOptions: [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        currentValue: 'workspace-write',
+        options: [
+          {
+            group: 'sandbox',
+            name: 'Sandbox Modes',
+            options: [
+              { value: 'read-only', name: 'Read-only' },
+              { value: 'workspace-write', name: 'Workspace access' },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(
+    meta.modes.map((m) => m.id),
+    ['read-only', 'workspace-write'],
+  );
+
+  const bus = createEventBus();
+  const conn = new AcpConnection({
+    agent: MOCK_AGENT,
+    env: process.env,
+    eventBus: bus,
+    resolveSessionContext: () => ({ sessionId: 'local-cfg', cwd: os.tmpdir(), workspacePaths: [os.tmpdir()], policy: 'ask', isDelegated: false }),
+    resolveMode: resolveModeForAgent,
+  });
+  try {
+    const created = await conn.createSession({ cwd: os.tmpdir(), localSessionId: 'local-cfg', mode: 'ask' });
+    // Simulate a partial configOptions update that omits mode/model categories
+    const prev = conn.sessionMeta.get(created.acpSessionId);
+    assert.ok(prev.modes.length >= 3);
+    conn.mergeConfigOptions(created.acpSessionId, [{ id: 'reasoning', name: 'Reasoning', type: 'select', currentValue: 'high', options: [{ value: 'high', name: 'High' }] }]);
+    const after = conn.sessionMeta.get(created.acpSessionId);
+    assert.ok(after.modes.length >= 3, 'Existing modes should not be clobbered');
+    assert.ok(after.models.length >= 2, 'Existing models should not be clobbered');
   } finally {
     conn.close();
   }

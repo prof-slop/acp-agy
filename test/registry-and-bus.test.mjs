@@ -25,6 +25,17 @@ test('AgentRegistry discovers built-ins, merges custom agents.json, and survives
     ]);
     assert.deepEqual(mapped, { nativeModeId: 'bypassPermissions', policy: 'auto' });
 
+    // Real codex-acp native modes must map ask -> workspace-write and auto -> agent-full-access (not "Auto review")
+    const codexModes = [
+      { id: 'read-only', name: 'Read-only' },
+      { id: 'workspace-write', name: 'Workspace access' },
+      { id: 'agent', name: 'Auto review' },
+      { id: 'agent-full-access', name: 'Full access' },
+    ];
+    assert.deepEqual(reg.resolveModeForAgent('ask', codexModes), { nativeModeId: 'workspace-write', policy: 'ask' });
+    assert.deepEqual(reg.resolveModeForAgent('auto', codexModes), { nativeModeId: 'agent-full-access', policy: 'auto' });
+    assert.deepEqual(reg.resolveModeForAgent('plan', codexModes), { nativeModeId: 'read-only', policy: 'plan' });
+
     writeFileSync(path.join(dir, 'agents.json'), '{bad json');
     assert.ok(reg.listAgents().length >= 3);
   } finally {

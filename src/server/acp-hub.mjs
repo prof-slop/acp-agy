@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { AcpConnection } from './acp-connection.mjs';
+import { AcpConnection, extractSessionMeta } from './acp-connection.mjs';
+import { isPathWithinRoots } from './fs-terminal.mjs';
 
 function makeTitleFromText(text) {
   const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
@@ -68,6 +69,13 @@ export function createAcpHub({
     const state = workspaceStore.getActiveState();
     if (!state.pinned && state.hookCwd && state.hookCwd !== lastObservedHookCwd) {
       lastObservedHookCwd = state.hookCwd;
+      // Clear stale focusedSessionId if it belongs to another workspace
+      if (focusedSessionId) {
+        const focused = sessionStore.get(focusedSessionId);
+        if (!focused || path.resolve(focused.cwd) !== path.resolve(state.cwd)) {
+          focusedSessionId = null;
+        }
+      }
       eventBus.push('workspace/changed', {
         cwd: state.cwd,
         workspacePaths: state.workspacePaths,
@@ -129,8 +137,25 @@ export function createAcpHub({
 
     if (kind === 'config_option_update' && Array.isArray(update.configOptions)) {
       const prev = agentMetaCache.get(agentId) || {};
-      agentMetaCache.set(agentId, { ...prev, configOptions: update.configOptions });
-      eventBus.push('session/meta', { sessionId: localSessionId, configOptions: update.configOptions });
+      const extracted = extractSessionMeta({ configOptions: update.configOptions });
+      const nextCache = {
+        ...prev,
+        configOptions: update.configOptions,
+        modes: extracted.modes.length > 0 ? extracted.modes : prev.modes || [],
+        models: extracted.models.length > 0 ? extracted.models : prev.models || [],
+        currentModeId: extracted.currentModeId || prev.currentModeId || null,
+        currentModelId: extracted.currentModelId || prev.currentModelId || null,
+      };
+      agentMetaCache.set(agentId, nextCache);
+      eventBus.push('session/meta', {
+        sessionId: localSessionId,
+        agentId,
+        configOptions: update.configOptions,
+        modes: nextCache.modes,
+        models: nextCache.models,
+        currentModeId: nextCache.currentModeId,
+        currentModelId: nextCache.currentModelId,
+      });
       return;
     }
 
@@ -189,6 +214,8 @@ export function createAcpHub({
     }
 
     if (kind === 'tool_call' || kind === 'tool_call_update') {
+      // Ignore replayed historical updates during session/load when no turn is active
+      if (!turn) return;
       const toolCallId = String(update.toolCallId || `tc_${Date.now()}`);
       const itemId = turn ? `tool_${turn.turnId}_${toolCallId}` : `tool_${toolCallId}`;
       const existing = turn?.tools?.get(toolCallId) || {
@@ -287,10 +314,13 @@ export function createAcpHub({
         const ws = workspaceStore.getActiveState();
         const cwd = rt?.cwd || sessionStore.get(localSessionId)?.cwd || ws.cwd;
         const mode = turn?.mode || rt?.mode || prefsStore.load().mode;
+        const allowedRoots = isPathWithinRoots(cwd, ws.workspacePaths || [])
+          ? Array.from(new Set([cwd, ...(ws.workspacePaths || [])]))
+          : [cwd];
         return {
           sessionId: localSessionId,
           cwd,
-          workspacePaths: Array.from(new Set([cwd, ...(ws.workspacePaths || [])])),
+          workspacePaths: allowedRoots,
           policy: agentRegistry.classifyMode(mode),
           isDelegated: turn?.source === 'gemini',
           onHeadlessPermissionBlocked: (reason) => {
@@ -378,10 +408,11 @@ export function createAcpHub({
         }
         rt.mode = targetMode;
       }
-      if (modelOverride && modelOverride !== rt.modelId) {
+      const desiredModel = modelOverride || session.modelId || prefsStore.load().modelsByAgent[session.agentId] || null;
+      if (desiredModel && desiredModel !== rt.modelId) {
         try {
-          await conn.setModel(rt.acpSessionId, modelOverride);
-          rt.modelId = modelOverride;
+          await conn.setModel(rt.acpSessionId, desiredModel);
+          rt.modelId = desiredModel;
         } catch {
           // Ignore unsupported model switch
         }
@@ -562,6 +593,9 @@ export function createAcpHub({
     }
 
     eventBus.push('prefs/updated', { prefs, session: updatedSession });
+    if (updatedSession) {
+      eventBus.push('session/updated', { session: updatedSession });
+    }
     return { prefs, session: updatedSession };
   }
 
@@ -572,10 +606,14 @@ export function createAcpHub({
 
     const turnId = `turn_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
     const existingTranscript = sessionStore.readTranscript(session.sessionId);
+    let refreshedSession;
     if (existingTranscript.length === 0 || session.title === 'New session') {
-      sessionStore.update(session.sessionId, { title: makeTitleFromText(text), lastSource: source });
+      refreshedSession = sessionStore.update(session.sessionId, { title: makeTitleFromText(text), lastSource: source });
     } else {
-      sessionStore.update(session.sessionId, { lastSource: source });
+      refreshedSession = sessionStore.update(session.sessionId, { lastSource: source });
+    }
+    if (refreshedSession) {
+      eventBus.push('session/updated', { session: refreshedSession });
     }
 
     const userItem = {
@@ -703,6 +741,27 @@ export function createAcpHub({
           ts: Date.now(),
         });
       } finally {
+        if (turn.currentThoughtId && !turn.thoughtClosed) {
+          turn.thoughtClosed = true;
+          updateTranscriptItem(session.sessionId, {
+            id: turn.currentThoughtId,
+            turnId,
+            kind: 'thought',
+            text: turn.thoughtText,
+            durationMs: Date.now() - (turn.thoughtStartedAt || turn.startedAt),
+            streaming: false,
+          });
+        }
+        if (turn.currentAssistantId) {
+          updateTranscriptItem(session.sessionId, {
+            id: turn.currentAssistantId,
+            turnId,
+            kind: 'assistant',
+            agentId: session.agentId,
+            text: turn.responseText,
+            streaming: false,
+          });
+        }
         activeTurns.delete(session.sessionId);
         const result = buildTurnResult(turn);
         lastTurnResults.set(session.sessionId, result);
@@ -882,7 +941,10 @@ export function createAcpHub({
   }
 
   function readSession({ sessionId, maxTurns = 10 } = {}) {
-    const targetId = sessionId || focusedSessionId || sessionStore.list(workspaceStore.getActiveState().cwd)[0]?.sessionId || null;
+    const activeCwd = workspaceStore.getActiveState().cwd;
+    const focused = focusedSessionId ? sessionStore.get(focusedSessionId) : null;
+    const validFocused = focused && path.resolve(focused.cwd) === path.resolve(activeCwd) ? focused.sessionId : null;
+    const targetId = sessionId || validFocused || sessionStore.list(activeCwd)[0]?.sessionId || null;
     if (!targetId) {
       return { session: null, status: 'idle', turns: [], touchedFiles: [] };
     }
@@ -892,7 +954,28 @@ export function createAcpHub({
     }
     const items = sessionStore.readTranscript(targetId);
     const limit = Math.max(1, Math.min(50, Number(maxTurns) || 10));
-    const trimmed = items.slice(-limit * 4);
+    const slice = items.slice(-limit * 4);
+    const MAX_FIELD_CHARS = 4_000;
+    const MAX_TOTAL_CHARS = 120_000;
+    let totalChars = 0;
+    const trimmed = [];
+    for (let i = slice.length - 1; i >= 0; i--) {
+      const raw = slice[i];
+      const sanitized = { ...raw };
+      if (typeof sanitized.output === 'string' && sanitized.output.length > MAX_FIELD_CHARS) {
+        sanitized.output = `${sanitized.output.slice(0, MAX_FIELD_CHARS)}\n…[truncated ${sanitized.output.length - MAX_FIELD_CHARS} chars]`;
+      }
+      if (typeof sanitized.diff === 'string' && sanitized.diff.length > MAX_FIELD_CHARS) {
+        sanitized.diff = `${sanitized.diff.slice(0, MAX_FIELD_CHARS)}\n…[truncated ${sanitized.diff.length - MAX_FIELD_CHARS} chars]`;
+      }
+      if (typeof sanitized.text === 'string' && sanitized.text.length > MAX_FIELD_CHARS * 4) {
+        sanitized.text = `${sanitized.text.slice(0, MAX_FIELD_CHARS * 4)}\n…[truncated]`;
+      }
+      const size = JSON.stringify(sanitized).length;
+      if (totalChars + size > MAX_TOTAL_CHARS && trimmed.length > 0) break;
+      totalChars += size;
+      trimmed.unshift(sanitized);
+    }
     const touchedFiles = [];
     const seen = new Set();
     for (const item of items) {
@@ -913,24 +996,23 @@ export function createAcpHub({
     };
   }
 
-  function bootstrap() {
+  function bootstrap({ cwd } = {}) {
     const workspace = checkWorkspaceChanged();
+    const effectiveCwd = typeof cwd === 'string' && cwd.trim() ? path.resolve(cwd.trim()) : workspace.cwd;
     const prefs = prefsStore.load();
     const agents = agentRegistry.listAgents().map((a) => ({
       ...a,
       capabilities: agentMetaCache.get(a.id) || null,
     }));
-    const sessions = sessionStore.list(workspace.cwd);
+    const sessions = sessionStore.list(effectiveCwd);
     const activeSession =
       (focusedSessionId && sessions.find((s) => s.sessionId === focusedSessionId)) ||
       sessions[0] ||
       null;
-    if (activeSession && !focusedSessionId) {
-      focusedSessionId = activeSession.sessionId;
-    }
+    focusedSessionId = activeSession ? activeSession.sessionId : null;
     const transcript = activeSession ? sessionStore.readTranscript(activeSession.sessionId) : [];
     return {
-      workspace,
+      workspace: effectiveCwd !== workspace.cwd ? { ...workspace, cwd: effectiveCwd } : workspace,
       agents,
       prefs,
       sessions,
@@ -956,6 +1038,7 @@ export function createAcpHub({
   function setWorkspaceOverride({ cwd, followActive } = {}) {
     const workspace = followActive ? workspaceStore.clearManualPin() : workspaceStore.setManualPin(cwd);
     const sessions = sessionStore.list(workspace.cwd);
+    focusedSessionId = sessions[0]?.sessionId || null;
     eventBus.push('workspace/changed', {
       cwd: workspace.cwd,
       workspacePaths: workspace.workspacePaths,
@@ -963,6 +1046,10 @@ export function createAcpHub({
       workspace,
     });
     return { workspace, sessions };
+  }
+
+  function getRuntimeModelForTest(sessionId) {
+    return sessionRuntime.get(sessionId)?.modelId || null;
   }
 
   function close() {
@@ -987,6 +1074,7 @@ export function createAcpHub({
     readSession,
     poll,
     setWorkspaceOverride,
+    getRuntimeModelForTest,
     close,
   };
 }

@@ -1,26 +1,48 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-function resolveRealPathWithFallback(targetPath) {
+const MAX_SYMLINK_HOPS = 40;
+
+function resolveRealPathWithFallback(targetPath, depth = 0) {
+  if (depth > MAX_SYMLINK_HOPS) {
+    throw new Error(`Too many symbolic link hops resolving: ${targetPath}`);
+  }
   const abs = path.resolve(String(targetPath || ''));
   const pending = [];
   let cursor = abs;
-  while (!existsSync(cursor)) {
+
+  while (true) {
+    let stat = null;
+    try {
+      stat = lstatSync(cursor);
+    } catch {
+      stat = null;
+    }
+
+    if (stat) {
+      if (stat.isSymbolicLink()) {
+        const linkTarget = readlinkSync(cursor);
+        const resolvedLink = path.resolve(path.dirname(cursor), linkTarget);
+        const nextTarget = pending.length > 0 ? path.join(resolvedLink, ...pending) : resolvedLink;
+        return resolveRealPathWithFallback(nextTarget, depth + 1);
+      }
+      let base = cursor;
+      try {
+        base = realpathSync(cursor);
+      } catch {
+        base = cursor;
+      }
+      return pending.length > 0 ? path.join(base, ...pending) : base;
+    }
+
     const parent = path.dirname(cursor);
-    if (parent === cursor) break;
+    if (parent === cursor) {
+      return pending.length > 0 ? path.join(cursor, ...pending) : cursor;
+    }
     pending.unshift(path.basename(cursor));
     cursor = parent;
   }
-  let base = cursor;
-  try {
-    if (existsSync(cursor)) {
-      base = realpathSync(cursor);
-    }
-  } catch {
-    base = cursor;
-  }
-  return pending.length > 0 ? path.join(base, ...pending) : base;
 }
 
 export function isPathWithinRoots(targetPath, roots = []) {

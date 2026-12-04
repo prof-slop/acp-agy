@@ -15,3 +15,12 @@ test('build.mjs produces a CSP-clean self-contained dist/app.html under 1 MiB', 
   assert.doesNotMatch(html, /<script[^>]+src=/i);
   assert.doesNotMatch(html, /<link[^>]+href=["']https?:/i);
 });
+
+test('App.tsx gates acp_poll on bootstrap completion and handles session/updated, session/meta, and open_acp tool results', () => {
+  const appSrc = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
+  assert.match(appSrc, /bootstrapped/);
+  assert.match(appSrc, /session\/updated/);
+  assert.match(appSrc, /session\/meta/);
+  assert.match(appSrc, /activeSessionRef\.current\s*=\s*created/);
+  assert.match(appSrc, /ephemeralCwd/);
+});

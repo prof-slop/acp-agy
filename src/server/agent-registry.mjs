@@ -2,9 +2,32 @@ import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const AUTO_PATTERNS = ['bypasspermissions', 'bypass', 'full-auto', 'full_auto', 'fullaccess', 'danger', 'yolo', 'dontask', 'auto'];
+const AUTO_PATTERNS = [
+  'agent-full-access',
+  'full-access',
+  'full access',
+  'bypasspermissions',
+  'bypass',
+  'full-auto',
+  'full_auto',
+  'fullaccess',
+  'danger',
+  'yolo',
+  'dontask',
+  'auto',
+];
 const PLAN_PATTERNS = ['plan', 'read-only', 'readonly', 'architect', 'ask-only'];
-const ASK_PATTERNS = ['default', 'ask', 'on-request', 'accept_edits', 'acceptedits', 'code', 'normal'];
+const ASK_PATTERNS = [
+  'workspace-write',
+  'workspace access',
+  'default',
+  'ask',
+  'on-request',
+  'accept_edits',
+  'acceptedits',
+  'code',
+  'normal',
+];
 
 function isExecutable(filePath) {
   try {

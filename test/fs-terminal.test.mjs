@@ -42,6 +42,19 @@ test('FsHandler allows broad reads, writes in-workspace with diff tracking, and 
     );
     assert.equal(approvals.length, 1);
     assert.equal(readFileSync(path.join(outside, 'secret.txt'), 'utf8'), 'secret');
+
+    // Dangling symlink pointing to non-existent file/dir outside workspace must ALSO be caught
+    symlinkSync(path.join(outside, 'dangling-secret.txt'), path.join(ws, 'dangling-file.txt'));
+    symlinkSync(path.join(outside, 'dangling-dir'), path.join(ws, 'dangling-dir-link'));
+    await assert.rejects(
+      () => fsHandler.writeTextFile({ path: path.join(ws, 'dangling-file.txt'), content: 'pwn' }),
+      /denied|outside workspace/i,
+    );
+    await assert.rejects(
+      () => fsHandler.writeTextFile({ path: path.join(ws, 'dangling-dir-link', 'nested.txt'), content: 'pwn' }),
+      /denied|outside workspace/i,
+    );
+    assert.equal(approvals.length, 3);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
