@@ -60,8 +60,13 @@ export function parseDiffLines(diffText: string): DiffLine[] {
 const MARKDOWN_CACHE_MAX = 200;
 const markdownCache = new Map<string, string>();
 
-/** Memoized renderSafeMarkdown: identical input returns the cached HTML (small LRU). */
-export function renderSafeMarkdownCached(markdown: string): string {
+/**
+ * Memoized renderSafeMarkdown: identical input returns the cached HTML (small LRU).
+ * Pass `{ cache: false }` for streaming partials: every intermediate text is unique,
+ * so caching them would only evict finished messages and hold large strings in memory.
+ */
+export function renderSafeMarkdownCached(markdown: string, { cache = true }: { cache?: boolean } = {}): string {
+  if (!cache) return renderSafeMarkdown(markdown);
   const hit = markdownCache.get(markdown);
   if (hit !== undefined) {
     markdownCache.delete(markdown);
@@ -75,4 +80,9 @@ export function renderSafeMarkdownCached(markdown: string): string {
     if (oldest !== undefined) markdownCache.delete(oldest);
   }
   return html;
+}
+
+/** Number of entries in the shared markdown cache (for tests). */
+export function markdownCacheSize(): number {
+  return markdownCache.size;
 }

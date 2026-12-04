@@ -152,7 +152,10 @@ const AssistantRow = memo(function AssistantRow({
   onCopyText: (text: string) => void;
   onOpenLink: (url: string) => void;
 }) {
-  const html = useMemo(() => renderSafeMarkdownCached(item.text || ''), [item.text]);
+  const html = useMemo(
+    () => renderSafeMarkdownCached(item.text || '', { cache: !item.streaming }),
+    [item.text, item.streaming],
+  );
 
   const handleProseClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;

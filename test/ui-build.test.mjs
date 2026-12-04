@@ -40,7 +40,7 @@ test('memoized transcript rows and cached markdown helper (#12)', async () => {
   for (const name of ['ToolRow', 'UserRow', 'ThoughtRow', 'ErrorRow', 'AssistantRow']) {
     assert.match(src, new RegExp(`const ${name} = memo\\(`), `${name} must be wrapped in React.memo`);
   }
-  assert.match(src, /useMemo\(\(\) => renderSafeMarkdownCached/);
+  assert.match(src, /useMemo\(\s*\(\) => renderSafeMarkdownCached/);
   assert.match(src, /useMemo\(\(\) => \(tool\.diff \? parseDiffLines/);
   const appSrc = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
   assert.match(appSrc, /onOpenFile=\{stableOpenFile\}/);
@@ -58,4 +58,14 @@ test('memoized transcript rows and cached markdown helper (#12)', async () => {
   assert.match(a, /<strong>hello<\/strong>/);
   assert.equal(mod.renderSafeMarkdownCached('**hello** world'), a);
   assert.equal(a, mod.renderSafeMarkdown('**hello** world'));
+
+  // Streaming partials must not populate the shared cache (#12 follow-up):
+  // each intermediate text is unique and would evict finished messages.
+  const before = mod.markdownCacheSize();
+  for (let i = 0; i < 50; i += 1) {
+    const html = mod.renderSafeMarkdownCached(`partial ${'x'.repeat(i)}`, { cache: false });
+    assert.match(html, /partial/);
+  }
+  assert.equal(mod.markdownCacheSize(), before, 'uncached renders must not grow the cache');
+  assert.match(src, /renderSafeMarkdownCached\(item\.text \|\| '', \{ cache: !item\.streaming \}\)/);
 });
