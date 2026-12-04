@@ -29,6 +29,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 - Invalidated `agentMetaCache` on ACP child process exit and hub shutdown so models, modes, and commands re-probe cleanly after restarts (`#3`, `3a2b95c`).
 - Closed temporary ACP probe sessions (`AcpConnection.closeSession`) immediately after reading capabilities in `probeAgent` (`#4`, `e20e683`).
 - Declared `zod` (`^4.0.0`) explicitly in `package.json` dependencies instead of relying on transitive hoisting (`#5`, `ef39c12`).
+- Added keyboard navigation and ARIA roles to the sessions, workspace, agent, model and mode popovers via a shared `useMenuKeyboard` hook (`aria-haspopup`/`aria-expanded` triggers, `role="menu"` with `menuitem`/`menuitemradio`, focus on open, Arrow/Home/End skipping disabled items, Escape returns focus to the trigger, Tab closes); typing in the workspace input is not hijacked. Session rows are now a `menuitem` button with the delete controls as siblings, so pressing Enter on "Delete?" no longer also selects the session being deleted (`#22`, `f500bca`).
 
 ## [0.1.0] - 2026-12-05
 
