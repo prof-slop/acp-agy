@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useMenuKeyboard } from '../hooks/useMenuKeyboard';
 import type { AgentDescriptor, AgentMode, AgentModel, SlashCommand } from '../types';
 
 interface ComposerProps {
@@ -47,6 +48,11 @@ export function Composer({
   const [acQuery, setAcQuery] = useState('');
   const [acItems, setAcItems] = useState<Array<{ value: string; label: string; sub?: string }>>([]);
   const [acIndex, setAcIndex] = useState(0);
+
+  const closeMenu = () => setOpenMenu(null);
+  const agentMenu = useMenuKeyboard({ open: openMenu === 'agent', onClose: closeMenu });
+  const modelMenu = useMenuKeyboard({ open: openMenu === 'model', onClose: closeMenu });
+  const modeMenu = useMenuKeyboard({ open: openMenu === 'mode', onClose: closeMenu });
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -241,6 +247,7 @@ export function Composer({
               <button
                 type="button"
                 className="ctrl-pill"
+                {...agentMenu.triggerProps}
                 onClick={() => setOpenMenu(openMenu === 'agent' ? null : 'agent')}
               >
                 <span className={`dot ${activeAgent?.id || ''}`} />
@@ -248,12 +255,15 @@ export function Composer({
                 <span className="chevron">▾</span>
               </button>
               {openMenu === 'agent' && (
-                <div className="popover left up">
+                <div className="popover left up" {...agentMenu.menuProps} aria-label="Agent">
                   <div className="popover-heading">Agent</div>
                   {agents.map((a) => (
                     <button
                       key={a.id}
                       type="button"
+                      role="menuitemradio"
+                      aria-checked={a.id === selectedAgentId}
+                      tabIndex={-1}
                       disabled={a.status !== 'available'}
                       className={`popover-item ${a.id === selectedAgentId ? 'active' : ''}`}
                       title={a.status === 'available' ? a.name : a.hint || 'Not installed'}
@@ -279,18 +289,22 @@ export function Composer({
                 <button
                   type="button"
                   className="ctrl-pill"
-                  onClick={() => setOpenMenu(openMenu === 'model' ? null : 'model')}
+                  {...modelMenu.triggerProps}
+                onClick={() => setOpenMenu(openMenu === 'model' ? null : 'model')}
                 >
                   <span>{activeModel?.name || 'Default model'}</span>
                   <span className="chevron">▾</span>
                 </button>
                 {openMenu === 'model' && (
-                  <div className="popover left up">
+                  <div className="popover left up" {...modelMenu.menuProps} aria-label="Model">
                     <div className="popover-heading">Model</div>
                     {models.map((m) => (
                       <button
                         key={m.id}
                         type="button"
+                        role="menuitemradio"
+                        aria-checked={m.id === (selectedModelId || activeModel?.id)}
+                        tabIndex={-1}
                         className={`popover-item ${m.id === (selectedModelId || activeModel?.id) ? 'active' : ''}`}
                         onClick={() => {
                           onSelectModel(m.id);
@@ -310,18 +324,22 @@ export function Composer({
               <button
                 type="button"
                 className={`ctrl-pill ${modeClass}`}
+                {...modeMenu.triggerProps}
                 onClick={() => setOpenMenu(openMenu === 'mode' ? null : 'mode')}
               >
                 <span>{activeModeLabel}</span>
                 <span className="chevron">▾</span>
               </button>
               {openMenu === 'mode' && (
-                <div className="popover left up">
+                <div className="popover left up" {...modeMenu.menuProps} aria-label="Mode">
                   <div className="popover-heading">Mode (persists globally)</div>
                   {mergedModes.map((m) => (
                     <button
                       key={m.id}
                       type="button"
+                      role="menuitemradio"
+                      aria-checked={m.id.toLowerCase() === selectedMode.toLowerCase()}
+                      tabIndex={-1}
                       className={`popover-item ${m.id.toLowerCase() === selectedMode.toLowerCase() ? 'active' : ''}`}
                       onClick={() => {
                         onSelectMode(m.id);
