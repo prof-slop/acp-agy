@@ -11,6 +11,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 - Coalesced streaming transcript writes with an in-memory cache (250 ms debounce, flushed on turn boundaries and shutdown), moved session `updatedAt` bumps to turn boundaries, and switched thought/assistant chunk events to lightweight `session/delta` payloads (`#1`, `669e37d`).
 
 - Coalesced long-poll wakeups in `EventBus`: `session/delta` and `session/item` pushes wake pollers after a short unref'd `wakeDelayMs` (default 40 ms) so streamed tokens batch into one `acp_poll` response; permission, agent status, turn, and other events still wake immediately (`#13`).
+- Memoized transcript rows (`ToolRow`, `UserRow`, `ThoughtRow`, `ErrorRow`, `AssistantRow` via `React.memo`), cached markdown rendering and diff parsing, and gave `Transcript` ref-backed stable callbacks so streaming deltas re-render only the changed row (`#12`).
 
 ### Fixed
 - Added `oldestSeq` and `truncated` indicators to `EventBus.poll()` / `acp_poll` and forced UI re-bootstrap in `src/ui/App.tsx` whenever the event ring drops events behind the client cursor (`#2`, `5363ba5`).
