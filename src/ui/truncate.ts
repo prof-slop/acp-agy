@@ -18,3 +18,7 @@ export function capText(
   const restLines = rest.split('\n').length;
   return { shown: text.slice(0, cut), hiddenLines: nl > 0 ? restLines - 1 : restLines, truncated: true };
 }
+
+export function moreLines(n: number): string {
+  return `${n} more ${n === 1 ? 'line' : 'lines'}`;
+}

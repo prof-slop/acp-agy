@@ -47,7 +47,7 @@ test('memoized transcript rows and cached markdown helper (#12)', async () => {
     assert.match(src, new RegExp(`const ${name} = memo\\(`), `${name} must be wrapped in React.memo`);
   }
   assert.match(src, /useMemo\(\s*\(\) => renderSafeMarkdownCached/);
-  assert.match(src, /useMemo\(\(\) => \(tool\.diff \? parseDiffLines/);
+  assert.match(src, /useMemo\(\(\) => \(isOpen && tool\.diff \? parseDiffLines/);
   const appSrc = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
   assert.match(appSrc, /onOpenFile=\{stableOpenFile\}/);
 
@@ -139,9 +139,9 @@ test('large diffs and tool output are capped and details mount lazily (#19)', as
   const src = readFileSync(path.resolve('src/ui/components/Transcript.tsx'), 'utf8');
   assert.match(src, /onToggle=/, 'ToolRow must track open state');
   assert.match(src, /isOpen && \(/, 'detail content must mount only when open');
-  assert.match(src, /Show \$\{[^}]+\} more lines/);
+  assert.match(src, /Show \$\{moreLines\(/);
   assert.match(src, /Show full output/);
-  assert.match(src, /useMemo\(\(\) => \(tool\.diff \? parseDiffLines/);
+  assert.match(src, /useMemo\(\(\) => \(isOpen && tool\.diff \? parseDiffLines/);
 });
 
 test('session switch resets transcript scroll and focuses composer (#23)', () => {

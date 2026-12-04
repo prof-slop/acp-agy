@@ -53,6 +53,12 @@ export function TopBar({
     kind: 'dialog',
   });
 
+  // Closing unmounts the focused control; return focus to the trigger instead of <body> (#26).
+  const closeWorkspaceAfterSelect = () => {
+    workspaceMenu.triggerRef.current?.focus();
+    setOpenMenu(null);
+  };
+
   useEffect(() => {
     if (openMenu !== 'sessions') setConfirmDeleteId(null);
   }, [openMenu]);
@@ -205,13 +211,15 @@ export function TopBar({
                 <div className="ws-input-row">
                   <input
                     className="ws-input"
+                    aria-label="Workspace path"
                     value={manualPath}
                     onChange={(e) => setManualPath(e.target.value)}
                     placeholder="/path/to/repo"
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && manualPath.trim()) {
+                        e.preventDefault();
                         onPinWorkspace(manualPath.trim());
-                        setOpenMenu(null);
+                        closeWorkspaceAfterSelect();
                       }
                     }}
                   />
@@ -221,7 +229,7 @@ export function TopBar({
                     onClick={() => {
                       if (manualPath.trim()) {
                         onPinWorkspace(manualPath.trim());
-                        setOpenMenu(null);
+                        closeWorkspaceAfterSelect();
                       }
                     }}
                   >
@@ -234,7 +242,7 @@ export function TopBar({
                     className="btn-subtle"
                     onClick={() => {
                       onFollowActiveWorkspace();
-                      setOpenMenu(null);
+                      closeWorkspaceAfterSelect();
                     }}
                   >
                     Follow active conversation
@@ -254,7 +262,7 @@ export function TopBar({
                       className={`popover-item ${p === workspace.cwd ? 'active' : ''}`}
                       onClick={() => {
                         onPinWorkspace(p);
-                        setOpenMenu(null);
+                        closeWorkspaceAfterSelect();
                       }}
                     >
                       <span className="popover-item-title">{basename(p)}</span>

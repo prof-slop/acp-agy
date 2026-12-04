@@ -26,7 +26,8 @@ function isDisabled(el: HTMLElement): boolean {
  *
  * - triggerProps: ref, aria-haspopup=kind ("menu" | "dialog"), aria-expanded
  * - menuProps: ref, role=kind, onKeyDown (ArrowUp/Down/Home/End, Tab)
- * - On open, focuses the active ([aria-checked=true] / [data-active=true]) or first enabled item.
+ * - On open, focuses the active ([aria-checked=true] / [data-active=true]) or first enabled item,
+ *   else the first input, else the popover itself.
  * - Escape (document-level while open) closes and returns focus to the trigger.
  * - Tab closes, returning focus to the trigger so the natural tab order continues.
  * - Arrow/Home/End are ignored while typing in an input/textarea inside the menu.
@@ -60,7 +61,13 @@ export function useMenuKeyboard({
   useEffect(() => {
     if (!open) return;
     const items = getItems().filter((el) => !isDisabled(el));
-    const target = items.find((el) => el.matches(ACTIVE_SELECTOR)) || items[0];
+    // With no nav items (e.g. workspace dialog without recents), focus the first input or the
+    // popover itself so focus never stays on the trigger outside the dialog (#26).
+    const target =
+      items.find((el) => el.matches(ACTIVE_SELECTOR)) ||
+      items[0] ||
+      menuRef.current?.querySelector<HTMLElement>('input:not([disabled])') ||
+      menuRef.current;
     target?.focus();
   }, [open]);
 

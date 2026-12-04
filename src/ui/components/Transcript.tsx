@@ -1,6 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
-import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS } from '../truncate';
+import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS, moreLines } from '../truncate';
 import type { TranscriptItem } from '../types';
 
 interface TranscriptProps {
@@ -71,28 +71,34 @@ const ToolRow = memo(function ToolRow({
   canOpenFiles: boolean;
   onOpenFile: (filePath: string) => void;
 }) {
-  const diffLines = useMemo(() => (tool.diff ? parseDiffLines(tool.diff) : []), [tool.diff]);
   const detailsRef = useRef<HTMLDetailsElement | null>(null);
   const autoOpenedRef = useRef(false);
   const failed = tool.status === 'failed';
-  // Open failed tools once when they fail; uncontrolled so the user can still collapse them.
-  useEffect(() => {
-    if (tool.status === 'failed' && !autoOpenedRef.current && detailsRef.current) {
-      autoOpenedRef.current = true;
-      detailsRef.current.open = true;
-    }
-  }, [tool.status]);
   const running = isRunning(tool.status);
   const [isOpen, setIsOpen] = useState(false);
   const [showAllDiff, setShowAllDiff] = useState(false);
   const [showAllOutput, setShowAllOutput] = useState(false);
+  // Open failed tools once when they fail; uncontrolled so the user can still collapse them.
+  // setIsOpen in the same pass so the detail mounts without waiting for the async toggle event (#26).
+  useEffect(() => {
+    if (tool.status === 'failed' && !autoOpenedRef.current && detailsRef.current) {
+      autoOpenedRef.current = true;
+      detailsRef.current.open = true;
+      setIsOpen(true);
+    }
+  }, [tool.status]);
+  // Collapsed rows do no parsing or capping work (#26).
+  const diffLines = useMemo(() => (isOpen && tool.diff ? parseDiffLines(tool.diff) : []), [tool.diff, isOpen]);
   const diffCap = useMemo(
-    () => (showAllDiff ? { shown: diffLines, hidden: 0 } : capLines(diffLines, MAX_DIFF_LINES)),
-    [diffLines, showAllDiff],
+    () => (!isOpen || showAllDiff ? { shown: diffLines, hidden: 0 } : capLines(diffLines, MAX_DIFF_LINES)),
+    [diffLines, showAllDiff, isOpen],
   );
   const outputCap = useMemo(
-    () => (showAllOutput || !tool.output ? { shown: tool.output || '', hiddenLines: 0, truncated: false } : capText(tool.output, MAX_OUTPUT_CHARS)),
-    [tool.output, showAllOutput],
+    () =>
+      !isOpen || showAllOutput || !tool.output
+        ? { shown: tool.output || '', hiddenLines: 0, truncated: false }
+        : capText(tool.output, MAX_OUTPUT_CHARS),
+    [tool.output, showAllOutput, isOpen],
   );
   return (
     <details
@@ -114,7 +120,7 @@ const ToolRow = memo(function ToolRow({
           )}
         </span>
       </summary>
-      {isOpen && (tool.output || diffLines.length > 0 || (tool.files && tool.files.length > 0)) && (
+      {isOpen && (tool.output || Boolean(tool.diff) || (tool.files && tool.files.length > 0)) && (
         <div className="tool-detail">
           {tool.files && tool.files.length > 0 && (
             <div className="file-chip-row">
@@ -141,7 +147,7 @@ const ToolRow = memo(function ToolRow({
               ))}
               {diffCap.hidden > 0 && (
                 <button type="button" className="show-more-btn" onClick={() => setShowAllDiff(true)}>
-                  {`Show ${diffCap.hidden} more lines`}
+                  {`Show ${moreLines(diffCap.hidden)}`}
                 </button>
               )}
             </div>
@@ -151,7 +157,7 @@ const ToolRow = memo(function ToolRow({
               <pre className="tool-output">{outputCap.shown}</pre>
               {outputCap.truncated && (
                 <button type="button" className="show-more-btn" onClick={() => setShowAllOutput(true)}>
-                  {`Show full output (${outputCap.hiddenLines} more lines)`}
+                  {`Show full output (${moreLines(outputCap.hiddenLines)})`}
                 </button>
               )}
             </>

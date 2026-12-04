@@ -240,6 +240,7 @@ export function Composer({
         <textarea
           ref={textareaRef}
           className="composer-input"
+          aria-label={`Message ${activeAgent?.name || 'ACP'}`}
           rows={1}
           value={text}
           placeholder={`Ask ${activeAgent?.name || 'ACP'}… @ for files, / for commands`}
@@ -279,6 +280,7 @@ export function Composer({
                       title={a.status === 'available' ? a.name : a.hint || 'Not installed'}
                       onClick={() => {
                         onSelectAgent(a.id);
+                        agentMenu.triggerRef.current?.focus();
                         setOpenMenu(null);
                       }}
                     >
@@ -318,6 +320,7 @@ export function Composer({
                         className={`popover-item ${m.id === (selectedModelId || activeModel?.id) ? 'active' : ''}`}
                         onClick={() => {
                           onSelectModel(m.id);
+                          modelMenu.triggerRef.current?.focus();
                           setOpenMenu(null);
                         }}
                       >
@@ -353,6 +356,7 @@ export function Composer({
                       className={`popover-item ${m.id.toLowerCase() === selectedMode.toLowerCase() ? 'active' : ''}`}
                       onClick={() => {
                         onSelectMode(m.id);
+                        modeMenu.triggerRef.current?.focus();
                         setOpenMenu(null);
                       }}
                     >
