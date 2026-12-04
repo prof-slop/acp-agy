@@ -1,0 +1,11 @@
+{
+  "name": "codex-panel",
+  "displayName": "Codex",
+  "version": "0.1.0",
+  "description": "Interactive local Codex CLI panel inside Antigravity's side pane and sidebar, powered by codex app-server over stdio.",
+  "suggestedPrompts": [
+    "Open the Codex panel",
+    "Ask Codex to review the current repository",
+    "Start a new Codex thread in this workspace"
+  ]
+}
