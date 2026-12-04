@@ -1,0 +1,101 @@
+import { useEffect, useRef } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { nextIndex } from './menuNav';
+
+const ITEM_SELECTOR = '[role="menuitem"], [role="menuitemradio"]';
+const ACTIVE_SELECTOR = '[aria-checked="true"], [data-active="true"]';
+
+function isTextEntry(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable;
+}
+
+function isDisabled(el: HTMLElement): boolean {
+  return (el as HTMLButtonElement).disabled === true || el.getAttribute('aria-disabled') === 'true';
+}
+
+/**
+ * Shared menu behaviour for popovers (#22).
+ *
+ * Usage:
+ *   const m = useMenuKeyboard({ open, onClose });
+ *   <button {...m.triggerProps} />
+ *   {open && <div {...m.menuProps}> <button role="menuitem" /> ... </div>}
+ *
+ * - triggerProps: ref, aria-haspopup="menu", aria-expanded
+ * - menuProps: ref, role="menu", onKeyDown (ArrowUp/Down/Home/End, Tab)
+ * - On open, focuses the active ([aria-checked=true] / [data-active=true]) or first enabled item.
+ * - Escape (document-level while open) closes and returns focus to the trigger.
+ * - Tab closes, returning focus to the trigger so the natural tab order continues.
+ * - Arrow/Home/End are ignored while typing in an input/textarea inside the menu.
+ * - Enter/Space activate the focused item natively (items are real buttons).
+ */
+export function useMenuKeyboard({
+  open,
+  onClose,
+  closeOnTab = true,
+}: {
+  open: boolean;
+  onClose: () => void;
+  /** Set false for menus holding a form (workspace popover) so Tab moves between its controls. */
+  closeOnTab?: boolean;
+}) {
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const getItems = (): HTMLElement[] =>
+    menuRef.current ? Array.from(menuRef.current.querySelectorAll<HTMLElement>(ITEM_SELECTOR)) : [];
+
+  useEffect(() => {
+    if (!open) return;
+    const items = getItems().filter((el) => !isDisabled(el));
+    const target = items.find((el) => el.matches(ACTIVE_SELECTOR)) || items[0];
+    target?.focus();
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      onCloseRef.current();
+      triggerRef.current?.focus();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open]);
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLElement>) => {
+    if (e.key === 'Tab') {
+      if (!closeOnTab) return;
+      triggerRef.current?.focus();
+      onCloseRef.current();
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+    if (isTextEntry(e.target)) return;
+    const items = getItems();
+    const current = items.findIndex((el) => el === document.activeElement);
+    const next = nextIndex(current, e.key, items.length, items.map(isDisabled));
+    if (next < 0) return;
+    e.preventDefault();
+    items[next]?.focus();
+  };
+
+  return {
+    triggerRef,
+    menuRef,
+    triggerProps: {
+      ref: triggerRef,
+      'aria-haspopup': 'menu' as const,
+      'aria-expanded': open,
+    },
+    menuProps: {
+      ref: menuRef,
+      role: 'menu' as const,
+      tabIndex: -1,
+      onKeyDown,
+    },
+  };
+}

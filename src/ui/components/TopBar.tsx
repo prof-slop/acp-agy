@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useMenuKeyboard } from '../hooks/useMenuKeyboard';
 import type { BackgroundRun, SessionRecord, WorkspaceState } from '../types';
 
 interface TopBarProps {
@@ -43,6 +44,13 @@ export function TopBar({
   const [manualPath, setManualPath] = useState(workspace.cwd);
   const barRef = useRef<HTMLElement | null>(null);
 
+  const sessionsMenu = useMenuKeyboard({ open: openMenu === 'sessions', onClose: () => setOpenMenu(null) });
+  const workspaceMenu = useMenuKeyboard({
+    open: openMenu === 'workspace',
+    onClose: () => setOpenMenu(null),
+    closeOnTab: false,
+  });
+
   useEffect(() => {
     if (openMenu !== 'sessions') setConfirmDeleteId(null);
   }, [openMenu]);
@@ -58,15 +66,8 @@ export function TopBar({
         setOpenMenu(null);
       }
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenMenu(null);
-    };
     document.addEventListener('mousedown', onDocClick);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDocClick);
-      document.removeEventListener('keydown', onKey);
-    };
+    return () => document.removeEventListener('mousedown', onDocClick);
   }, [openMenu]);
 
   const runningIds = new Set(backgroundRuns.map((r) => r.sessionId));
@@ -80,6 +81,7 @@ export function TopBar({
           <button
             type="button"
             className="session-trigger"
+            {...sessionsMenu.triggerProps}
             onClick={() => setOpenMenu(openMenu === 'sessions' ? null : 'sessions')}
             title="Switch session"
           >
@@ -89,7 +91,7 @@ export function TopBar({
           </button>
 
           {openMenu === 'sessions' && (
-            <div className="popover left">
+            <div className="popover left" {...sessionsMenu.menuProps} aria-label="Sessions">
               <div className="popover-heading">Sessions in {wsName}</div>
               {sessions.length === 0 ? (
                 <div className="popover-heading">No saved sessions yet</div>
@@ -97,34 +99,39 @@ export function TopBar({
                 sessions.map((s) => (
                   <div
                     key={s.sessionId}
-                    className={`popover-item ${activeSession?.sessionId === s.sessionId ? 'active' : ''}`}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => {
-                      onSelectSession(s.sessionId);
-                      setOpenMenu(null);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
+                    className={`popover-item popover-row ${activeSession?.sessionId === s.sessionId ? 'active' : ''}`}
+                    role="none"
+                  >
+                    {/* Activation button; the delete controls below are siblings, not descendants,
+                        so key presses on them can never bubble into row selection (#22). */}
+                    <button
+                      type="button"
+                      className="popover-item-hit"
+                      role="menuitem"
+                      tabIndex={-1}
+                      data-active={activeSession?.sessionId === s.sessionId ? 'true' : undefined}
+                      onClick={() => {
                         onSelectSession(s.sessionId);
                         setOpenMenu(null);
-                      }
-                    }}
-                  >
-                    <div className="popover-item-main">
-                      <span className={`dot ${runningIds.has(s.sessionId) ? 'busy' : s.agentId}`} />
-                      <span className="popover-item-title">{s.title}</span>
-                    </div>
-                    <span className="popover-item-sub">{relativeTime(s.updatedAt)}</span>
+                      }}
+                    >
+                      <span className="popover-item-main">
+                        <span className={`dot ${runningIds.has(s.sessionId) ? 'busy' : s.agentId}`} />
+                        <span className="popover-item-title">{s.title}</span>
+                      </span>
+                      <span className="popover-item-sub">{relativeTime(s.updatedAt)}</span>
+                    </button>
                     {confirmDeleteId === s.sessionId ? (
-                      <span className="popover-confirm-group" onClick={(e) => e.stopPropagation()}>
+                      <span className="popover-confirm-group">
                         <button
                           type="button"
                           className="popover-delete-confirm"
+                          role="menuitem"
+                          tabIndex={-1}
                           title="Confirm permanent delete"
-                          onClick={(e) => {
-                            e.stopPropagation();
+                          onClick={() => {
                             setConfirmDeleteId(null);
+                            sessionsMenu.menuRef.current?.focus();
                             onDeleteSession(s.sessionId);
                           }}
                         >
@@ -133,9 +140,15 @@ export function TopBar({
                         <button
                           type="button"
                           className="popover-delete-cancel"
+                          role="menuitem"
+                          tabIndex={-1}
+                          autoFocus
                           title="Cancel delete"
                           onClick={(e) => {
-                            e.stopPropagation();
+                            e.currentTarget
+                              .closest<HTMLElement>('.popover-row')
+                              ?.querySelector<HTMLElement>('.popover-item-hit')
+                              ?.focus();
                             setConfirmDeleteId(null);
                           }}
                         >
@@ -146,11 +159,11 @@ export function TopBar({
                       <button
                         type="button"
                         className="popover-delete"
+                        role="menuitem"
+                        tabIndex={-1}
                         title="Delete session"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setConfirmDeleteId(s.sessionId);
-                        }}
+                        aria-label={`Delete session ${s.title}`}
+                        onClick={() => setConfirmDeleteId(s.sessionId)}
                       >
                         ×
                       </button>
@@ -168,6 +181,7 @@ export function TopBar({
           <button
             type="button"
             className="ws-chip"
+            {...workspaceMenu.triggerProps}
             onClick={() => setOpenMenu(openMenu === 'workspace' ? null : 'workspace')}
             title={workspace.cwd}
           >
@@ -176,7 +190,7 @@ export function TopBar({
           </button>
 
           {openMenu === 'workspace' && (
-            <div className="popover right" style={{ minWidth: 270 }}>
+            <div className="popover right" style={{ minWidth: 270 }} {...workspaceMenu.menuProps} aria-label="Workspace">
               <div className="popover-heading">
                 {workspace.pinned
                   ? 'Pinned workspace'
@@ -233,6 +247,9 @@ export function TopBar({
                     <button
                       key={p}
                       type="button"
+                      role="menuitem"
+                      tabIndex={-1}
+                      data-active={p === workspace.cwd ? 'true' : undefined}
                       className={`popover-item ${p === workspace.cwd ? 'active' : ''}`}
                       onClick={() => {
                         onPinWorkspace(p);
