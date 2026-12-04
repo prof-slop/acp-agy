@@ -29,6 +29,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 - Invalidated `agentMetaCache` on ACP child process exit and hub shutdown so models, modes, and commands re-probe cleanly after restarts (`#3`, `3a2b95c`).
 - Closed temporary ACP probe sessions (`AcpConnection.closeSession`) immediately after reading capabilities in `probeAgent` (`#4`, `e20e683`).
 - Declared `zod` (`^4.0.0`) explicitly in `package.json` dependencies instead of relying on transitive hoisting (`#5`, `ef39c12`).
+- Fixed `scripts/gh-issues.mjs view` printing nothing when stdout is not a TTY: non-TTY now uses `gh issue view --json` and a new `formatIssueView` helper to print title, state, labels, body, and comments; `buildGhArgs` takes an `{ isTTY }` option and stays pure (`#24`, `df15dc6`).
 
 ## [0.1.0] - 2026-12-05
 

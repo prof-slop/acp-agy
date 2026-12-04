@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildGhArgs, parseCliArgs } from '../scripts/gh-issues.mjs';
+import { buildGhArgs, formatIssueView, parseCliArgs } from '../scripts/gh-issues.mjs';
 
 test('parseCliArgs extracts command, positional args, and flags cleanly', () => {
   const parsed = parseCliArgs([
@@ -57,4 +57,38 @@ test('buildGhArgs constructs exact gh CLI invocations for list, view, create, co
 
   assert.throws(() => buildGhArgs({ command: 'create', positionals: [], flags: {} }), /--title/);
   assert.throws(() => buildGhArgs({ command: 'close', positionals: [], flags: {} }), /issue number/i);
+});
+
+test('buildGhArgs view uses --json when stdout is not a TTY so output is never empty', () => {
+  assert.deepEqual(buildGhArgs({ command: 'view', positionals: ['24'], flags: {} }, { isTTY: false }), [
+    'issue',
+    'view',
+    '24',
+    '--json',
+    'number,title,state,labels,body,comments,url',
+  ]);
+  assert.deepEqual(buildGhArgs({ command: 'view', positionals: ['24'], flags: { repo: 'o/r' } }, { isTTY: true }), [
+    'issue',
+    'view',
+    '24',
+    '--repo',
+    'o/r',
+    '--comments',
+  ]);
+});
+
+test('formatIssueView renders title, state, labels, body, and comments as plain text', () => {
+  const out = formatIssueView({
+    number: 24,
+    title: 'T',
+    state: 'OPEN',
+    url: 'http://x/24',
+    labels: [{ name: 'bug' }, { name: 'P1' }],
+    body: 'Body text',
+    comments: [{ author: { login: 'me' }, createdAt: '2026-01-01T00:00:00Z', body: 'hello' }],
+  });
+  for (const s of ['#24', 'T', 'OPEN', 'bug, P1', 'Body text', 'me', 'hello', 'http://x/24']) {
+    assert.ok(out.includes(s), `missing ${s}`);
+  }
+  assert.ok(formatIssueView({ number: 1, title: 'a', state: 'OPEN', labels: [], body: '', comments: [] }).includes('#1'));
 });
