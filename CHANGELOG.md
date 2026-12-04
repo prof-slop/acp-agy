@@ -22,6 +22,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 ### Fixed
 - Wrapped `onSwitchWorkspaceNow` in `src/ui/App.tsx` (`() => refreshBootstrap(null)`) so clicking "Switch" no longer passes a React `MouseEvent` as `overrideCwd` (`#6`, `19c4bf7`).
 - Stripped inherited `ANTIGRAVITY_*` host env vars in `createTerminal` (while allowing explicit `params.env` overrides), required explicit `shell: true` instead of guessing from whitespace, and capped `readTextFile` output at `maxReadBytes` (default 256 KB) with a truncation notice (`#8`, `831ae71`).
+- Returned `agentError` from `hub.createSession` and `hub.openSession` when `ensureAcpSessionBound` fails, and surfaced it in `src/ui/App.tsx` via `setErrorBanner` (`#9`, `b1e7624`).
 - Added `oldestSeq` and `truncated` indicators to `EventBus.poll()` / `acp_poll` and forced UI re-bootstrap in `src/ui/App.tsx` whenever the event ring drops events behind the client cursor (`#2`, `5363ba5`).
 - Invalidated `agentMetaCache` on ACP child process exit and hub shutdown so models, modes, and commands re-probe cleanly after restarts (`#3`, `3a2b95c`).
 - Closed temporary ACP probe sessions (`AcpConnection.closeSession`) immediately after reading capabilities in `probeAgent` (`#4`, `e20e683`).
