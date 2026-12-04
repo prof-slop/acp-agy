@@ -7,7 +7,7 @@ Run your local OAuth/subscription-backed coding agents — **Claude Code**, **Co
 ## Features
 
 - **Antigravity-native UI:** Minimal single-line top bar, collapsible `Thought for Xs` rows, grouped tool/step cards with expandable output and colorized unified diffs, clickable file chips that open in Antigravity's file viewer, floating bottom composer with inline **Agent / Model / Mode** pills, `@file` mentions, `/` slash commands, and full light/dark theme inheritance via Antigravity host CSS tokens.
-- **Automatic workspace sync:** Ships a lightweight `hooks.json` (`SessionStart` + `PreInvocation`) that tracks the active Antigravity conversation's working directory in `${PLUGIN_DATA}/active-workspace.json`. Switching conversations auto-switches the pane when idle (and surfaces a non-intrusive switch banner if streaming). You can also pin any folder manually from the workspace pill.
+- **Automatic workspace sync:** Ships a lightweight `hooks.json` (`SessionStart` + `PreInvocation`) that tracks the active Antigravity conversation's working directory in `${PLUGIN_DATA}/active-workspace.json`. Subagent invocations and ephemeral agent worktrees are ignored. Switching conversations auto-switches the pane when idle (and surfaces a non-intrusive switch banner if streaming). You can also pin any folder manually from the workspace pill.
 - **Unified multi-agent ACP hub:** Built on `@agentclientprotocol/sdk`, supporting:
   - **Claude Code** via `@agentclientprotocol/claude-agent-acp` (reuses local `claude login`)
   - **Codex** via `@agentclientprotocol/codex-acp` (reuses local `codex login`)

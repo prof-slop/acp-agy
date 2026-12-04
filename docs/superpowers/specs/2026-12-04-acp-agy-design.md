@@ -110,7 +110,7 @@ acp-agy/
 
 ### 5.2 Automatic Workspace Sync
 1. `hooks.json` registers `scripts/sync-workspace-hook.mjs` on `SessionStart` and `PreInvocation`.
-2. On each hook invocation, the script parses stdin JSON (`cwd`, `workspacePaths`, `conversationId`) and atomically writes `${PLUGIN_DATA}/active-workspace.json` (`{ cwd, workspacePaths, conversationId, updatedAt }`), also keeping a deduplicated list of the last 10 workspaces.
+2. On each hook invocation, the script parses stdin JSON (`cwd`, `workspacePaths`, `conversationId`) and atomically writes `${PLUGIN_DATA}/active-workspace.json` (`{ cwd, workspacePaths, conversationId, updatedAt }`), also keeping a deduplicated list of the last 10 workspaces. Payloads with subagent metadata (`isSubagent`, `parentConversationId`, `subagentRole`, `subagentType`) or pointing into ephemeral agent worktrees are skipped, and the server filters such paths out when reading the file (manual pins are exempt).
 3. The MCP server resolves the pane's active workspace in this priority order:
    - User-pinned manual workspace override (set explicitly via the pane's workspace popover).
    - Latest `cwd` from `${PLUGIN_DATA}/active-workspace.json` (falling back to `workspacePaths[0]`).
