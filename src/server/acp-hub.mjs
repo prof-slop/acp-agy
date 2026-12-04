@@ -577,16 +577,71 @@ export function createAcpHub({
     };
   }
 
-  function deleteSession(sessionId) {
+  async function deleteSession(sessionId, { localOnly = false } = {}) {
+    const session = sessionStore.get(sessionId);
+    const rt = sessionRuntime.get(sessionId);
+    const acpSessionId = rt?.acpSessionId || session?.acpSessionId || null;
+    const agentId = rt?.agentId || session?.agentId || null;
+
     if (activeTurns.has(sessionId)) {
-      cancelTurn(sessionId).catch(() => {});
+      const turn = activeTurns.get(sessionId);
+      await cancelTurn(sessionId).catch(() => {});
+      await Promise.race([turn.donePromise, new Promise((r) => setTimeout(r, 2000))]);
+    }
+
+    eventBus.cancelSessionPermissions(sessionId, 'session deleted');
+    if (agentId) {
+      connections.get(agentId)?.terminalManager?.killAllForSession?.(sessionId);
     }
     sessionRuntime.delete(sessionId);
     lastTurnResults.delete(sessionId);
     if (focusedSessionId === sessionId) focusedSessionId = null;
+
+    let agentDeleted = false;
+    let agentClosed = false;
+    let warning;
+
+    if (!localOnly && acpSessionId && agentId) {
+      let conn = connections.get(agentId) || null;
+      let startErr = null;
+      if (!conn || conn.getStatus().state !== 'ready') {
+        try {
+          conn = getOrCreateConnection(agentId);
+          await conn.ensureStarted();
+        } catch (err) {
+          startErr = err?.message || String(err);
+          conn = null;
+        }
+      }
+
+      if (conn) {
+        const caps = conn.getCapabilities?.() || {};
+        if (caps.sessionCapabilities?.delete && typeof conn.deleteSession === 'function') {
+          const d = await conn.deleteSession(acpSessionId);
+          if (d?.ok) agentDeleted = true;
+          else warning = d?.error || `Failed to delete session on agent "${agentId}"; removed local history only.`;
+        } else if (caps.sessionCapabilities?.close && typeof conn.closeSession === 'function') {
+          const c = await conn.closeSession(acpSessionId);
+          if (c?.ok) agentClosed = true;
+          else warning = c?.error || `Failed to close session on agent "${agentId}"; removed local history only.`;
+        } else {
+          conn.sessionMeta?.delete(acpSessionId);
+          conn.acpToLocalSession?.delete(acpSessionId);
+          warning = `Agent "${agentId}" does not advertise session delete or close; removed local history only (agent-side session may still exist).`;
+        }
+      } else if (startErr) {
+        warning = `Could not connect to agent "${agentId}" to remove remote session (${startErr}); removed local history only.`;
+      }
+    }
+
     const res = sessionStore.delete(sessionId);
     eventBus.push('session/deleted', { sessionId });
-    return res;
+    return {
+      ok: res.ok,
+      agentDeleted,
+      agentClosed,
+      ...(warning ? { warning } : {}),
+    };
   }
 
   async function configureSession({ sessionId, agentId, modelId, mode, configId, value } = {}) {
@@ -1127,12 +1182,45 @@ export function createAcpHub({
 
   function close() {
     sessionStore.flushAll?.();
-    for (const conn of connections.values()) {
-      conn.close();
+    const closePromises = [];
+    for (const rt of sessionRuntime.values()) {
+      const conn = connections.get(rt.agentId);
+      if (
+        rt.acpSessionId &&
+        conn &&
+        conn.getStatus().state === 'ready' &&
+        conn.getCapabilities?.().sessionCapabilities?.close &&
+        typeof conn.closeSession === 'function'
+      ) {
+        closePromises.push(conn.closeSession(rt.acpSessionId).catch(() => {}));
+      }
     }
-    connections.clear();
     sessionRuntime.clear();
     agentMetaCache.clear();
+
+    const finalize = () => {
+      for (const conn of connections.values()) {
+        conn.close();
+      }
+      connections.clear();
+    };
+
+    if (closePromises.length === 0) {
+      finalize();
+      return Promise.resolve();
+    }
+
+    let timer = null;
+    return Promise.race([
+      Promise.allSettled(closePromises),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, 150);
+        timer.unref?.();
+      }),
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+      finalize();
+    });
   }
 
   return {

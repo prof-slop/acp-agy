@@ -107,6 +107,14 @@ test('MCP server tools handle open_acp, delegation, file search, poll, and Coerc
     const filesRes = await ctx.client.callTool({ name: 'acp_workspace_files', arguments: { cwd: ctx.repo, query: 'hel' } });
     assert.deepEqual(filesRes.structuredContent.files, ['hello.ts']);
 
+    const delSessRes = await ctx.client.callTool({
+      name: 'acp_session_delete',
+      arguments: { sessionId: delRes.structuredContent.sessionId },
+    });
+    assert.equal(delSessRes.structuredContent.ok, true);
+    assert.equal(delSessRes.structuredContent.agentDeleted, true);
+    assert.equal(delSessRes.structuredContent.agentClosed, false);
+
     const pollRes = await ctx.client.callTool({ name: 'acp_poll', arguments: { afterSeq: 0, timeoutMs: 60, viewId: 'test-v' } });
     assert.ok(Array.isArray(pollRes.structuredContent.events));
 

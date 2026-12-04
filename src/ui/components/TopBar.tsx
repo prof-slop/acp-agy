@@ -39,8 +39,13 @@ export function TopBar({
   onFollowActiveWorkspace,
 }: TopBarProps) {
   const [openMenu, setOpenMenu] = useState<'sessions' | 'workspace' | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [manualPath, setManualPath] = useState(workspace.cwd);
   const barRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (openMenu !== 'sessions') setConfirmDeleteId(null);
+  }, [openMenu]);
 
   useEffect(() => {
     setManualPath(workspace.cwd);
@@ -111,17 +116,45 @@ export function TopBar({
                       <span className="popover-item-title">{s.title}</span>
                     </div>
                     <span className="popover-item-sub">{relativeTime(s.updatedAt)}</span>
-                    <button
-                      type="button"
-                      className="popover-delete"
-                      title="Delete session"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDeleteSession(s.sessionId);
-                      }}
-                    >
-                      ×
-                    </button>
+                    {confirmDeleteId === s.sessionId ? (
+                      <span className="popover-confirm-group" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          className="popover-delete-confirm"
+                          title="Confirm permanent delete"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmDeleteId(null);
+                            onDeleteSession(s.sessionId);
+                          }}
+                        >
+                          Delete?
+                        </button>
+                        <button
+                          type="button"
+                          className="popover-delete-cancel"
+                          title="Cancel delete"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmDeleteId(null);
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="popover-delete"
+                        title="Delete session"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmDeleteId(s.sessionId);
+                        }}
+                      >
+                        ×
+                      </button>
+                    )}
                   </div>
                 ))
               )}

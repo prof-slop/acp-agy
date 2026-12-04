@@ -10,7 +10,19 @@ import {
 
 let sessionCounter = 1;
 const sessions = new Map();
+const activeSessions = new Map();
 const cancelledSessions = new Set();
+
+const capsMode =
+  process.argv.find((a) => a.startsWith('--caps='))?.slice('--caps='.length) ||
+  process.env.MOCK_SESSION_CAPS ||
+  'all';
+
+function buildSessionCapabilities() {
+  if (capsMode === 'none') return {};
+  if (capsMode === 'close') return { close: {}, list: {} };
+  return { close: {}, delete: {}, list: {} };
+}
 
 const DEFAULT_MODES = [
   { id: 'default', name: 'Ask', description: 'Ask before running tools' },
@@ -42,6 +54,7 @@ const app = agent({ name: 'mock-acp-agent' })
     agentCapabilities: {
       loadSession: true,
       promptCapabilities: { embeddedContext: true },
+      sessionCapabilities: buildSessionCapabilities(),
     },
   }))
   .onRequest(AGENT_METHODS.session_new, async ({ params }) => {
@@ -53,6 +66,7 @@ const app = agent({ name: 'mock-acp-agent' })
       currentModelId: 'mock-sonnet',
     };
     sessions.set(sessionId, state);
+    activeSessions.set(sessionId, state);
     return {
       sessionId,
       modes: {
@@ -118,8 +132,19 @@ const app = agent({ name: 'mock-acp-agent' })
     if (state) state.currentModeId = params.modeId;
     return {};
   })
-  .onRequest(AGENT_METHODS.session_close, async ({ params }) => {
+  .onRequest(AGENT_METHODS.session_list, async () => ({
+    sessions: Array.from(sessions.values()).map((s) => ({
+      sessionId: s.sessionId,
+      cwd: s.cwd,
+    })),
+  }))
+  .onRequest(AGENT_METHODS.session_delete, async ({ params }) => {
+    activeSessions.delete(params.sessionId);
     sessions.delete(params.sessionId);
+    return {};
+  })
+  .onRequest(AGENT_METHODS.session_close, async ({ params }) => {
+    activeSessions.delete(params.sessionId);
     return {};
   })
   .onRequest(AGENT_METHODS.session_set_config_option, async ({ params }) => {

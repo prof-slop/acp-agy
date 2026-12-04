@@ -72,10 +72,10 @@ if (isMain) {
   const transport = new CoercingStdioServerTransport();
 
   let shuttingDown = false;
-  const shutdown = () => {
+  const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
-    hub.close();
+    await Promise.race([hub.close(), new Promise((r) => setTimeout(r, 250))]);
     process.exit(0);
   };
   process.on('SIGINT', shutdown);

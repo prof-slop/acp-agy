@@ -34,6 +34,9 @@ test('App.tsx gates acp_poll on bootstrap completion and handles session/updated
   assert.match(appSrc, /onSwitchWorkspaceNow=\{\(\) => refreshBootstrap\(null\)\}/);
   assert.match(appSrc, /created\.agentError[\s\S]*setErrorBanner\(created\.agentError\)/);
   assert.match(appSrc, /opened\.agentError[\s\S]*setErrorBanner\(opened\.agentError\)/);
+  assert.match(appSrc, /acp_session_delete[\s\S]*warning/);
+  const topBarSrc = readFileSync(path.resolve('src/ui/components/TopBar.tsx'), 'utf8');
+  assert.match(topBarSrc, /confirmDeleteId/);
   const pkg = JSON.parse(readFileSync(path.resolve('package.json'), 'utf8'));
   assert.ok(pkg.dependencies?.zod, 'zod must be declared explicitly in package.json dependencies (#5)');
 });

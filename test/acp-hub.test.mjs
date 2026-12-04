@@ -314,7 +314,7 @@ test('deleteSession prunes lastTurnResults so waitForTurn no longer returns dele
     const cached = await ctx.hub.waitForTurn({ sessionId: res.sessionId, turnId: res.turnId, waitSec: 1 });
     assert.equal(cached.status, 'completed');
 
-    ctx.hub.deleteSession(res.sessionId);
+    await ctx.hub.deleteSession(res.sessionId);
     const afterDelete = await ctx.hub.waitForTurn({ sessionId: res.sessionId, turnId: res.turnId, waitSec: 1 });
     assert.equal(afterDelete.status, 'error');
     assert.match(afterDelete.error, /No active or recent turn found/);
@@ -449,6 +449,109 @@ test('createSession and openSession surface ACP startup/auth errors via agentErr
     assert.ok(typeof opened.agentError === 'string' && opened.agentError.length > 0, 'openSession must return agentError on startup failure');
   } finally {
     hub.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('deleteSession propagates session/delete, falls back to session/close, warns when unsupported, cancels active turns, and respects localOnly (#11)', async () => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'acp-del-'));
+  const repo = path.join(dataDir, 'repo');
+  writeFileSync(
+    path.join(dataDir, 'agents.json'),
+    JSON.stringify({
+      agents: [
+        { id: 'mock-del', name: 'Mock Del', command: process.execPath, args: [path.resolve('test/mock-acp-agent.mjs'), '--caps=all'] },
+        { id: 'mock-close', name: 'Mock Close', command: process.execPath, args: [path.resolve('test/mock-acp-agent.mjs'), '--caps=close'] },
+        { id: 'mock-none', name: 'Mock None', command: process.execPath, args: [path.resolve('test/mock-acp-agent.mjs'), '--caps=none'] },
+      ],
+    }),
+  );
+  const prefsStore = createPrefsStore(dataDir);
+  prefsStore.save({ agent: 'mock-del', mode: 'ask' });
+  const workspaceStore = createWorkspaceStore(dataDir, prefsStore, repo);
+  const sessionStore = createSessionStore(dataDir);
+  const agentRegistry = createAgentRegistry({ pluginRoot: path.resolve('.'), dataDir });
+  const eventBus = createEventBus();
+  const { AcpConnection } = await import('../src/server/acp-connection.mjs');
+
+  const conns = new Map();
+  const closedOnHubClose = [];
+  const hub = createAcpHub({
+    prefsStore,
+    workspaceStore,
+    sessionStore,
+    agentRegistry,
+    eventBus,
+    connectionFactory: (opts) => {
+      const c = new AcpConnection(opts);
+      const origCloseSess = c.closeSession.bind(c);
+      c.closeSession = async (sid) => {
+        closedOnHubClose.push({ agentId: opts.agent.id, sid });
+        return origCloseSess(sid);
+      };
+      conns.set(opts.agent.id, c);
+      return c;
+    },
+  });
+
+  try {
+    // 1. Agent with sessionCapabilities.delete removes from agent session/list and clears maps
+    const { session: sDel } = await hub.createSession({ agentId: 'mock-del', cwd: repo, focus: true });
+    assert.ok(conns.get('mock-del').getCapabilities().sessionCapabilities?.delete);
+    const delAcpId = sDel.acpSessionId;
+    const delRes = await hub.deleteSession(sDel.sessionId);
+    assert.equal(delRes.ok, true);
+    assert.equal(delRes.agentDeleted, true);
+    assert.equal(delRes.agentClosed, false);
+    assert.equal(conns.get('mock-del').acpToLocalSession.has(delAcpId), false);
+    assert.equal(conns.get('mock-del').sessionMeta.has(delAcpId), false);
+    const listAfterDel = await conns.get('mock-del').conn.agent.request('session/list', {});
+    assert.equal(listAfterDel.sessions.some((s) => s.sessionId === delAcpId), false, 'Deleted session must not remain in session/list');
+
+    // 2. localOnly: true preserves agent-side session
+    const { session: sLocal } = await hub.createSession({ agentId: 'mock-del', cwd: repo, focus: true });
+    const localAcpId = sLocal.acpSessionId;
+    const localRes = await hub.deleteSession(sLocal.sessionId, { localOnly: true });
+    assert.equal(localRes.ok, true);
+    assert.equal(localRes.agentDeleted, false);
+    assert.equal(localRes.agentClosed, false);
+    const listAfterLocal = await conns.get('mock-del').conn.agent.request('session/list', {});
+    assert.equal(listAfterLocal.sessions.some((s) => s.sessionId === localAcpId), true, 'localOnly delete must keep session on agent');
+
+    // 3. Active turn is cancelled before deletion and permissions are cleaned up
+    const { session: sSlow } = await hub.createSession({ agentId: 'mock-del', cwd: repo, focus: true });
+    await hub.sendUserPrompt({ sessionId: sSlow.sessionId, text: '[slow:4000]' });
+    await new Promise((r) => setTimeout(r, 80));
+    const slowDel = await hub.deleteSession(sSlow.sessionId);
+    assert.equal(slowDel.ok, true);
+    assert.equal(slowDel.agentDeleted, true);
+    assert.equal(eventBus.listPendingPermissions().filter((p) => p.sessionId === sSlow.sessionId).length, 0);
+
+    // 4. Close-only fallback when agent advertises close but not delete
+    const { session: sClose } = await hub.createSession({ agentId: 'mock-close', cwd: repo, focus: true });
+    const closeAcpId = sClose.acpSessionId;
+    const closeRes = await hub.deleteSession(sClose.sessionId);
+    assert.equal(closeRes.ok, true);
+    assert.equal(closeRes.agentDeleted, false);
+    assert.equal(closeRes.agentClosed, true);
+    assert.equal(conns.get('mock-close').acpToLocalSession.has(closeAcpId), false);
+
+    // 5. Neither delete nor close advertised -> local deletion succeeds with explicit warning
+    const { session: sNone } = await hub.createSession({ agentId: 'mock-none', cwd: repo, focus: true });
+    const noneRes = await hub.deleteSession(sNone.sessionId);
+    assert.equal(noneRes.ok, true);
+    assert.equal(noneRes.agentDeleted, false);
+    assert.equal(noneRes.agentClosed, false);
+    assert.ok(typeof noneRes.warning === 'string' && noneRes.warning.length > 0, 'Expected explicit warning when agent supports neither delete nor close');
+
+    // 6. hub.close() sends best-effort closeSession for bound sessions before killing child
+    const { session: sBound } = await hub.createSession({ agentId: 'mock-close', cwd: repo, focus: true });
+    const boundAcpId = sBound.acpSessionId;
+    closedOnHubClose.length = 0;
+    await hub.close();
+    assert.ok(closedOnHubClose.some((x) => x.agentId === 'mock-close' && x.sid === boundAcpId), 'hub.close() should call closeSession for bound sessions');
+  } finally {
+    await hub.close();
     rmSync(dataDir, { recursive: true, force: true });
   }
 });

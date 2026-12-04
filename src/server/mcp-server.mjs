@@ -182,10 +182,17 @@ export function createAcpServer({ hub, workspaceStore, eventBus, appHtmlPath = D
       {
         name: 'acp_session_delete',
         title: 'Delete ACP Session',
-        description: 'App-only: delete a session and its saved transcript.',
+        description:
+          'App-only: delete a session and its saved transcript, propagating deletion/close to the ACP agent when supported unless localOnly is true.',
         inputSchema: {
           type: 'object',
-          properties: { sessionId: { type: 'string' } },
+          properties: {
+            sessionId: { type: 'string' },
+            localOnly: {
+              type: 'boolean',
+              description: 'When true, remove only local history and leave the agent-side session untouched.',
+            },
+          },
           required: ['sessionId'],
         },
         _meta: APP_ONLY,
@@ -441,9 +448,16 @@ export function createAcpServer({ hub, workspaceStore, eventBus, appHtmlPath = D
       }
 
       if (name === 'acp_session_delete') {
-        const data = hub.deleteSession(args.sessionId);
+        const data = await hub.deleteSession(args.sessionId, { localOnly: Boolean(args.localOnly) });
+        const detail = data.agentDeleted
+          ? ' (deleted on agent)'
+          : data.agentClosed
+            ? ' (closed on agent)'
+            : data.warning
+              ? ` (${data.warning})`
+              : '';
         return {
-          content: [{ type: 'text', text: `Deleted session ${args.sessionId}.` }],
+          content: [{ type: 'text', text: `Deleted session ${args.sessionId}${detail}.` }],
           structuredContent: data,
         };
       }

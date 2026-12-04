@@ -105,6 +105,7 @@ export class AcpConnection {
     return {
       loadSession: Boolean(this.agentCapabilities?.loadSession),
       promptCapabilities: this.agentCapabilities?.promptCapabilities || {},
+      sessionCapabilities: this.agentCapabilities?.sessionCapabilities || {},
       agentInfo: this.agentInfo,
     };
   }
@@ -489,15 +490,36 @@ export class AcpConnection {
     await this.conn.agent.notify(AGENT_METHODS.session_cancel, { sessionId: acpSessionId });
   }
 
-  async closeSession(acpSessionId) {
-    if (!acpSessionId) return;
+  async deleteSession(acpSessionId) {
+    if (!acpSessionId) return { ok: false, supported: false };
     this.sessionMeta.delete(acpSessionId);
     this.acpToLocalSession.delete(acpSessionId);
-    if (!this.conn) return;
+    const supported = Boolean(this.agentCapabilities?.sessionCapabilities?.delete);
+    if (!this.conn || !supported) {
+      return { ok: false, supported };
+    }
+    try {
+      await this.conn.agent.request(AGENT_METHODS.session_delete, { sessionId: acpSessionId });
+      return { ok: true, supported: true };
+    } catch (err) {
+      return { ok: false, supported: true, error: err?.message || String(err) };
+    }
+  }
+
+  async closeSession(acpSessionId) {
+    if (!acpSessionId) return { ok: false, supported: false };
+    this.sessionMeta.delete(acpSessionId);
+    this.acpToLocalSession.delete(acpSessionId);
+    const supported = Boolean(this.agentCapabilities?.sessionCapabilities?.close);
+    if (!this.conn || !supported) {
+      return { ok: false, supported };
+    }
     try {
       await this.conn.agent.request(AGENT_METHODS.session_close, { sessionId: acpSessionId });
-    } catch {
+      return { ok: true, supported: true };
+    } catch (err) {
       // Many ACP agents do not implement optional session/close; local cleanup still completes.
+      return { ok: false, supported: true, error: err?.message || String(err) };
     }
   }
 

@@ -390,11 +390,17 @@ export function App() {
 
   const handleDeleteSession = async (sessionId: string) => {
     try {
-      await callTool('acp_session_delete', { sessionId });
+      const res = await callTool<{ ok?: boolean; agentDeleted?: boolean; agentClosed?: boolean; warning?: string }>(
+        'acp_session_delete',
+        { sessionId },
+      );
       setSessions((prev) => prev.filter((s) => s.sessionId !== sessionId));
       if (activeSession?.sessionId === sessionId) {
         setActiveSession(null);
         setTranscript([]);
+      }
+      if (res?.warning) {
+        showToast(res.warning);
       }
     } catch (err: any) {
       setErrorBanner(err?.message || 'Failed to delete session');
