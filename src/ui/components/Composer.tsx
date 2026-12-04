@@ -1,0 +1,366 @@
+import React, { useEffect, useRef, useState } from 'react';
+import type { AgentDescriptor, AgentMode, AgentModel, SlashCommand } from '../types';
+
+interface ComposerProps {
+  agents: AgentDescriptor[];
+  selectedAgentId: string;
+  models: AgentModel[];
+  selectedModelId: string | null;
+  modes: AgentMode[];
+  selectedMode: string;
+  commands: SlashCommand[];
+  isStreaming: boolean;
+  onSend: (text: string, files: string[]) => void;
+  onStop: () => void;
+  onSelectAgent: (agentId: string) => void;
+  onSelectModel: (modelId: string) => void;
+  onSelectMode: (modeId: string) => void;
+  onSearchFiles: (query: string) => Promise<string[]>;
+}
+
+const CANONICAL_MODES: AgentMode[] = [
+  { id: 'ask', name: 'Ask', description: 'Confirm tool actions in the pane' },
+  { id: 'auto', name: 'Auto', description: 'Auto-approve workspace edits and commands' },
+  { id: 'plan', name: 'Plan', description: 'Read-only planning and review' },
+];
+
+export function Composer({
+  agents,
+  selectedAgentId,
+  models,
+  selectedModelId,
+  modes,
+  selectedMode,
+  commands,
+  isStreaming,
+  onSend,
+  onStop,
+  onSelectAgent,
+  onSelectModel,
+  onSelectMode,
+  onSearchFiles,
+}: ComposerProps) {
+  const [text, setText] = useState('');
+  const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
+  const [openMenu, setOpenMenu] = useState<'agent' | 'model' | 'mode' | null>(null);
+  const [acKind, setAcKind] = useState<'file' | 'command' | null>(null);
+  const [acQuery, setAcQuery] = useState('');
+  const [acItems, setAcItems] = useState<Array<{ value: string; label: string; sub?: string }>>([]);
+  const [acIndex, setAcIndex] = useState(0);
+
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(140, Math.max(24, el.scrollHeight))}px`;
+  }, [text]);
+
+  useEffect(() => {
+    if (!openMenu && !acKind) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+        setAcKind(null);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [openMenu, acKind]);
+
+  useEffect(() => {
+    if (acKind === 'file') {
+      let cancelled = false;
+      const timer = setTimeout(async () => {
+        try {
+          const files = await onSearchFiles(acQuery);
+          if (!cancelled) {
+            setAcItems(files.map((f) => ({ value: f, label: f })));
+            setAcIndex(0);
+          }
+        } catch {
+          if (!cancelled) setAcItems([]);
+        }
+      }, 120);
+      return () => {
+        cancelled = true;
+        clearTimeout(timer);
+      };
+    }
+    if (acKind === 'command') {
+      const q = acQuery.toLowerCase();
+      const filtered = commands
+        .filter((c) => !q || c.name.toLowerCase().includes(q) || (c.description || '').toLowerCase().includes(q))
+        .map((c) => ({ value: `/${c.name} `, label: `/${c.name}`, sub: c.description }));
+      setAcItems(filtered);
+      setAcIndex(0);
+    }
+  }, [acKind, acQuery, commands, onSearchFiles]);
+
+  const detectAutocomplete = (value: string) => {
+    const slashMatch = value.match(/^\/([^\s]*)$/);
+    if (slashMatch && commands.length > 0) {
+      setAcKind('command');
+      setAcQuery(slashMatch[1]);
+      return;
+    }
+    const atMatch = value.match(/(?:^|\s)@([^\s]*)$/);
+    if (atMatch) {
+      setAcKind('file');
+      setAcQuery(atMatch[1]);
+      return;
+    }
+    setAcKind(null);
+  };
+
+  const applyAutocomplete = (item: { value: string; label: string }) => {
+    if (acKind === 'file') {
+      setAttachedFiles((prev) => (prev.includes(item.value) ? prev : [...prev, item.value]));
+      setText((prev) => prev.replace(/(^|\s)@[^\s]*$/, '$1'));
+    } else if (acKind === 'command') {
+      setText(item.value);
+    }
+    setAcKind(null);
+    textareaRef.current?.focus();
+  };
+
+  const submit = () => {
+    const trimmed = text.trim();
+    if (!trimmed || isStreaming) return;
+    onSend(trimmed, attachedFiles);
+    setText('');
+    setAttachedFiles([]);
+    setAcKind(null);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (acKind && acItems.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setAcIndex((i) => (i + 1) % acItems.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setAcIndex((i) => (i - 1 + acItems.length) % acItems.length);
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        applyAutocomplete(acItems[acIndex]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setAcKind(null);
+        return;
+      }
+    }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      submit();
+    }
+  };
+
+  const activeAgent = agents.find((a) => a.id === selectedAgentId) || agents[0];
+  const activeModel = models.find((m) => m.id === selectedModelId) || models[0] || null;
+  const mergedModes: AgentMode[] = [
+    ...CANONICAL_MODES,
+    ...modes.filter(
+      (m) => !CANONICAL_MODES.some((c) => c.id === m.id.toLowerCase() || c.name.toLowerCase() === m.name.toLowerCase()),
+    ),
+  ];
+  const activeModeLabel =
+    mergedModes.find((m) => m.id.toLowerCase() === selectedMode.toLowerCase())?.name ||
+    selectedMode.charAt(0).toUpperCase() + selectedMode.slice(1);
+  const modeClass =
+    selectedMode.toLowerCase().includes('auto') || selectedMode.toLowerCase().includes('bypass')
+      ? 'mode-auto'
+      : selectedMode.toLowerCase().includes('plan')
+        ? 'mode-plan'
+        : '';
+
+  return (
+    <div className="composer-wrap" ref={wrapRef}>
+      {acKind && acItems.length > 0 && (
+        <div className="ac-popover">
+          {acItems.map((item, idx) => (
+            <button
+              key={item.value}
+              type="button"
+              className={`popover-item ${idx === acIndex ? 'active' : ''}`}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                applyAutocomplete(item);
+              }}
+            >
+              <span className="popover-item-title">{item.label}</span>
+              {item.sub && <span className="popover-item-sub">{item.sub}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="composer-card">
+        {attachedFiles.length > 0 && (
+          <div className="composer-chips">
+            {attachedFiles.map((fp) => (
+              <span key={fp} className="attached-chip">
+                @{fp}
+                <button
+                  type="button"
+                  aria-label={`Remove ${fp}`}
+                  onClick={() => setAttachedFiles((prev) => prev.filter((x) => x !== fp))}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        <textarea
+          ref={textareaRef}
+          className="composer-input"
+          rows={1}
+          value={text}
+          placeholder={`Ask ${activeAgent?.name || 'ACP'}… @ for files, / for commands`}
+          onChange={(e) => {
+            setText(e.target.value);
+            detectAutocomplete(e.target.value);
+          }}
+          onKeyDown={handleKeyDown}
+        />
+
+        <div className="composer-bar">
+          <div className="composer-pills">
+            {/* Agent Picker */}
+            <div className="popover-anchor">
+              <button
+                type="button"
+                className="ctrl-pill"
+                onClick={() => setOpenMenu(openMenu === 'agent' ? null : 'agent')}
+              >
+                <span className={`dot ${activeAgent?.id || ''}`} />
+                <span>{activeAgent?.name || 'Agent'}</span>
+                <span className="chevron">▾</span>
+              </button>
+              {openMenu === 'agent' && (
+                <div className="popover left up">
+                  <div className="popover-heading">Agent</div>
+                  {agents.map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      disabled={a.status !== 'available'}
+                      className={`popover-item ${a.id === selectedAgentId ? 'active' : ''}`}
+                      title={a.status === 'available' ? a.name : a.hint || 'Not installed'}
+                      onClick={() => {
+                        onSelectAgent(a.id);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span className="popover-item-main">
+                        <span className={`dot ${a.status === 'available' ? a.id : ''}`} />
+                        <span className="popover-item-title">{a.name}</span>
+                      </span>
+                      <span className="popover-item-sub">{a.status === 'available' ? '' : 'missing'}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Model Picker */}
+            {models.length > 0 && (
+              <div className="popover-anchor">
+                <button
+                  type="button"
+                  className="ctrl-pill"
+                  onClick={() => setOpenMenu(openMenu === 'model' ? null : 'model')}
+                >
+                  <span>{activeModel?.name || 'Default model'}</span>
+                  <span className="chevron">▾</span>
+                </button>
+                {openMenu === 'model' && (
+                  <div className="popover left up">
+                    <div className="popover-heading">Model</div>
+                    {models.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        className={`popover-item ${m.id === (selectedModelId || activeModel?.id) ? 'active' : ''}`}
+                        onClick={() => {
+                          onSelectModel(m.id);
+                          setOpenMenu(null);
+                        }}
+                      >
+                        <span className="popover-item-title">{m.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Mode Picker */}
+            <div className="popover-anchor">
+              <button
+                type="button"
+                className={`ctrl-pill ${modeClass}`}
+                onClick={() => setOpenMenu(openMenu === 'mode' ? null : 'mode')}
+              >
+                <span>{activeModeLabel}</span>
+                <span className="chevron">▾</span>
+              </button>
+              {openMenu === 'mode' && (
+                <div className="popover left up">
+                  <div className="popover-heading">Mode (persists globally)</div>
+                  {mergedModes.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      className={`popover-item ${m.id.toLowerCase() === selectedMode.toLowerCase() ? 'active' : ''}`}
+                      onClick={() => {
+                        onSelectMode(m.id);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span className="popover-item-title">{m.name}</span>
+                      {m.description && <span className="popover-item-sub">{m.description.slice(0, 26)}</span>}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {isStreaming ? (
+            <button
+              type="button"
+              className="send-btn stop"
+              title="Stop generation"
+              aria-label="Stop"
+              onClick={onStop}
+            >
+              ■
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="send-btn"
+              title="Send message"
+              aria-label="Send"
+              disabled={!text.trim()}
+              onClick={submit}
+            >
+              ↑
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

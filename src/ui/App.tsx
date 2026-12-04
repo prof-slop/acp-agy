@@ -1,0 +1,607 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useApp, useHostStyles } from '@modelcontextprotocol/ext-apps/react';
+import { z } from 'zod';
+import { TopBar } from './components/TopBar';
+import { StatusStrip } from './components/StatusStrip';
+import { Transcript } from './components/Transcript';
+import { PermissionBanner } from './components/PermissionBanner';
+import { Composer } from './components/Composer';
+import type {
+  AgentCapabilities,
+  AgentDescriptor,
+  BackgroundRun,
+  BootstrapPayload,
+  PendingPermission,
+  PrefsState,
+  SessionRecord,
+  TranscriptItem,
+  WorkspaceState,
+} from './types';
+
+function toFileUri(filePath: string, cwd: string): string {
+  const cleaned = filePath.trim();
+  const abs = cleaned.startsWith('/') ? cleaned : `${cwd.replace(/\/+$/, '')}/${cleaned.replace(/^\.\//, '')}`;
+  const encoded = abs
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  return `file://${encoded}`;
+}
+
+function basename(p: string): string {
+  const cleaned = p.replace(/\/+$/, '');
+  const parts = cleaned.split('/');
+  return parts[parts.length - 1] || cleaned || '/';
+}
+
+export function App() {
+  const viewIdRef = useRef(`view_${Math.random().toString(36).slice(2, 10)}`);
+  const seqRef = useRef(0);
+  const activeSessionRef = useRef<SessionRecord | null>(null);
+  const isStreamingRef = useRef(false);
+
+  const [workspace, setWorkspace] = useState<WorkspaceState>({
+    cwd: '',
+    workspacePaths: [],
+    conversationId: null,
+    pinned: false,
+    autoSynced: false,
+    hookCwd: null,
+    recentWorkspaces: [],
+    updatedAt: null,
+  });
+  const [agents, setAgents] = useState<AgentDescriptor[]>([]);
+  const [agentCaps, setAgentCaps] = useState<Record<string, AgentCapabilities>>({});
+  const [prefs, setPrefs] = useState<PrefsState>({
+    agent: 'claude',
+    mode: 'ask',
+    modelsByAgent: {},
+    cwd: null,
+    pinnedCwd: null,
+  });
+  const [sessions, setSessions] = useState<SessionRecord[]>([]);
+  const [activeSession, setActiveSession] = useState<SessionRecord | null>(null);
+  const [transcript, setTranscript] = useState<TranscriptItem[]>([]);
+  const [pendingPermissions, setPendingPermissions] = useState<PendingPermission[]>([]);
+  const [backgroundRuns, setBackgroundRuns] = useState<BackgroundRun[]>([]);
+  const [deferredWorkspaceCwd, setDeferredWorkspaceCwd] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const pendingInitRef = useRef<{ cwd?: string | null; agent?: string | null; sessionId?: string | null }>({});
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2200);
+  }, []);
+
+  const { app, isConnected, error: connectError } = useApp({
+    appInfo: { name: 'acp-agy', version: '0.1.0' },
+    capabilities: {},
+    onAppCreated: (createdApp) => {
+      createdApp.ontoolresult = (result: any) => {
+        const sc = result?.structuredContent;
+        if (!sc) return;
+        pendingInitRef.current = {
+          cwd: sc.initialCwd || null,
+          agent: sc.initialAgent || null,
+          sessionId: sc.initialSessionId || null,
+        };
+      };
+    },
+  });
+
+  useHostStyles(app, app?.getHostContext());
+
+  const hostCaps = app?.getHostCapabilities() as Record<string, unknown> | undefined;
+  const canSendToHost = Boolean(hostCaps?.message);
+  const canAttachToHost = Boolean(hostCaps?.updateModelContext);
+  const canOpenFiles = canSendToHost || canAttachToHost;
+
+  const isStreaming = Boolean(
+    activeSession && backgroundRuns.some((r) => r.sessionId === activeSession.sessionId),
+  );
+
+  useEffect(() => {
+    activeSessionRef.current = activeSession;
+    isStreamingRef.current = isStreaming;
+  }, [activeSession, isStreaming]);
+
+  const callTool = useCallback(
+    async <T = any,>(name: string, args: Record<string, unknown> = {}): Promise<T> => {
+      if (!app) throw new Error('App not connected');
+      const res: any = await app.callServerTool({ name, arguments: args });
+      if (res?.isError) {
+        const msg = res?.structuredContent?.error || res?.content?.[0]?.text || `${name} failed`;
+        throw new Error(msg);
+      }
+      return (res?.structuredContent ?? {}) as T;
+    },
+    [app],
+  );
+
+  const probeAgentCaps = useCallback(
+    async (agentId: string, cwd?: string) => {
+      try {
+        const res = await callTool<AgentCapabilities & { agentId: string; status: string }>('acp_agent_probe', {
+          agentId,
+          cwd,
+        });
+        setAgentCaps((prev) => ({
+          ...prev,
+          [agentId]: {
+            models: res.models || [],
+            modes: res.modes || [],
+            commands: res.commands || [],
+          },
+        }));
+      } catch {
+        // Non-fatal: agent may require login or not be ready yet
+      }
+    },
+    [callTool],
+  );
+
+  const refreshBootstrap = useCallback(async () => {
+    try {
+      const data = await callTool<BootstrapPayload>('acp_bootstrap', {});
+      seqRef.current = data.seq || 0;
+      setWorkspace(data.workspace);
+      setAgents(data.agents || []);
+      setPrefs(data.prefs);
+      setSessions(data.sessions || []);
+      setPendingPermissions(data.pendingPermissions || []);
+      setBackgroundRuns(data.backgroundRuns || []);
+      setDeferredWorkspaceCwd(null);
+
+      const capsMap: Record<string, AgentCapabilities> = {};
+      for (const a of data.agents || []) {
+        if (a.capabilities) capsMap[a.id] = a.capabilities;
+      }
+      setAgentCaps((prev) => ({ ...prev, ...capsMap }));
+
+      const init = pendingInitRef.current;
+      pendingInitRef.current = {};
+
+      if (init.sessionId) {
+        try {
+          const opened = await callTool<any>('acp_session_open', { sessionId: init.sessionId });
+          setActiveSession(opened.session);
+          setTranscript(opened.transcript || []);
+          return;
+        } catch {
+          // Fall through to default active session
+        }
+      }
+
+      setActiveSession(data.activeSession || null);
+      setTranscript(data.transcript || []);
+
+      const targetAgent = init.agent || data.activeSession?.agentId || data.prefs.agent;
+      if (targetAgent) {
+        probeAgentCaps(targetAgent, init.cwd || data.workspace.cwd);
+      }
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to connect to ACP server.');
+    }
+  }, [callTool, probeAgentCaps]);
+
+  useEffect(() => {
+    if (isConnected && app) {
+      refreshBootstrap();
+    }
+  }, [isConnected, app, refreshBootstrap]);
+
+  // Long-poll event loop
+  useEffect(() => {
+    if (!isConnected || !app) return;
+    let cancelled = false;
+
+    const loop = async () => {
+      while (!cancelled) {
+        try {
+          const res = await callTool<any>('acp_poll', {
+            afterSeq: seqRef.current,
+            timeoutMs: 10_000,
+            viewId: viewIdRef.current,
+          });
+          if (cancelled) break;
+          if (typeof res.seq === 'number') seqRef.current = res.seq;
+          if (Array.isArray(res.pendingPermissions)) setPendingPermissions(res.pendingPermissions);
+          if (Array.isArray(res.backgroundRuns)) setBackgroundRuns(res.backgroundRuns);
+
+          const events = Array.isArray(res.events) ? res.events : [];
+          for (const evt of events) {
+            if (evt.type === 'session/item' && evt.payload?.item) {
+              const sid = evt.payload.sessionId;
+              if (activeSessionRef.current?.sessionId === sid) {
+                const incoming = evt.payload.item as TranscriptItem;
+                setTranscript((prev) => {
+                  const idx = prev.findIndex((x) => x.id === incoming.id);
+                  if (idx >= 0) {
+                    const next = prev.slice();
+                    next[idx] = incoming;
+                    return next;
+                  }
+                  return [...prev, incoming];
+                });
+              }
+            } else if (evt.type === 'session/created' && evt.payload?.session) {
+              const created = evt.payload.session as SessionRecord;
+              setSessions((prev) => [created, ...prev.filter((s) => s.sessionId !== created.sessionId)]);
+              if (!activeSessionRef.current) {
+                setActiveSession(created);
+              }
+            } else if (evt.type === 'session/deleted' && evt.payload?.sessionId) {
+              setSessions((prev) => prev.filter((s) => s.sessionId !== evt.payload.sessionId));
+            } else if (evt.type === 'agent/commands' && evt.payload?.agentId) {
+              setAgentCaps((prev) => ({
+                ...prev,
+                [evt.payload.agentId]: {
+                  ...(prev[evt.payload.agentId] || {}),
+                  commands: evt.payload.commands || [],
+                },
+              }));
+            } else if (evt.type === 'prefs/updated' && evt.payload?.prefs) {
+              setPrefs(evt.payload.prefs);
+            } else if (evt.type === 'agent/status' && evt.payload?.state === 'error') {
+              setErrorBanner(
+                `${evt.payload.error || 'ACP agent exited unexpectedly'}. If auth expired, run \`claude login\` or \`codex login\` in terminal.`,
+              );
+            } else if (evt.type === 'workspace/changed' && evt.payload?.workspace) {
+              const nextWs = evt.payload.workspace as WorkspaceState;
+              if (isStreamingRef.current) {
+                setDeferredWorkspaceCwd(nextWs.cwd);
+              } else {
+                setWorkspace(nextWs);
+                setDeferredWorkspaceCwd(null);
+                refreshBootstrap();
+              }
+            }
+          }
+        } catch {
+          if (!cancelled) {
+            await new Promise((r) => setTimeout(r, 1200));
+          }
+        }
+      }
+    };
+
+    loop();
+    return () => {
+      cancelled = true;
+    };
+  }, [isConnected, app, callTool, refreshBootstrap]);
+
+  const handleSelectSession = async (sessionId: string) => {
+    try {
+      const opened = await callTool<any>('acp_session_open', { sessionId });
+      setActiveSession(opened.session);
+      setTranscript(opened.transcript || []);
+      if (opened.capabilities) {
+        setAgentCaps((prev) => ({ ...prev, [opened.session.agentId]: opened.capabilities }));
+      }
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to open session');
+    }
+  };
+
+  const handleNewSession = async () => {
+    try {
+      const created = await callTool<any>('acp_session_create', {
+        agentId: activeSession?.agentId || prefs.agent,
+        cwd: workspace.cwd,
+        mode: prefs.mode,
+      });
+      setActiveSession(created.session);
+      setTranscript([]);
+      setSessions((prev) => [created.session, ...prev.filter((s) => s.sessionId !== created.session.sessionId)]);
+      if (created.capabilities) {
+        setAgentCaps((prev) => ({ ...prev, [created.session.agentId]: created.capabilities }));
+      }
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to start session');
+    }
+  };
+
+  const handleDeleteSession = async (sessionId: string) => {
+    try {
+      await callTool('acp_session_delete', { sessionId });
+      setSessions((prev) => prev.filter((s) => s.sessionId !== sessionId));
+      if (activeSession?.sessionId === sessionId) {
+        setActiveSession(null);
+        setTranscript([]);
+      }
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to delete session');
+    }
+  };
+
+  const handleSelectAgent = async (agentId: string) => {
+    try {
+      const hasTurns = transcript.length > 0;
+      if (hasTurns || !activeSession) {
+        const created = await callTool<any>('acp_session_create', {
+          agentId,
+          cwd: workspace.cwd,
+          mode: prefs.mode,
+        });
+        setActiveSession(created.session);
+        setTranscript([]);
+        setSessions((prev) => [created.session, ...prev.filter((s) => s.sessionId !== created.session.sessionId)]);
+        setPrefs((p) => ({ ...p, agent: agentId }));
+      } else {
+        await callTool('acp_session_configure', { agentId });
+        const created = await callTool<any>('acp_session_create', {
+          agentId,
+          cwd: workspace.cwd,
+          mode: prefs.mode,
+        });
+        await callTool('acp_session_delete', { sessionId: activeSession.sessionId });
+        setActiveSession(created.session);
+        setTranscript([]);
+      }
+      probeAgentCaps(agentId, workspace.cwd);
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to switch agent');
+    }
+  };
+
+  const handleSelectModel = async (modelId: string) => {
+    try {
+      const res = await callTool<any>('acp_session_configure', {
+        sessionId: activeSession?.sessionId,
+        agentId: activeSession?.agentId || prefs.agent,
+        modelId,
+      });
+      if (res.prefs) setPrefs(res.prefs);
+      if (res.session) setActiveSession(res.session);
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to switch model');
+    }
+  };
+
+  const handleSelectMode = async (mode: string) => {
+    try {
+      const res = await callTool<any>('acp_session_configure', {
+        sessionId: activeSession?.sessionId,
+        mode,
+      });
+      if (res.prefs) setPrefs(res.prefs);
+      if (res.session) setActiveSession(res.session);
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to switch mode');
+    }
+  };
+
+  const handleSend = async (text: string, files: string[]) => {
+    setErrorBanner(null);
+    try {
+      const res = await callTool<any>('acp_prompt_send', {
+        sessionId: activeSession?.sessionId,
+        text,
+        files,
+        agentId: activeSession?.agentId || prefs.agent,
+        cwd: workspace.cwd,
+        mode: prefs.mode,
+      });
+      if (!activeSession || activeSession.sessionId !== res.sessionId) {
+        const opened = await callTool<any>('acp_session_open', { sessionId: res.sessionId });
+        setActiveSession(opened.session);
+        setTranscript(opened.transcript || []);
+      }
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to send prompt');
+    }
+  };
+
+  const handleStop = async () => {
+    if (!activeSession) return;
+    try {
+      await callTool('acp_prompt_cancel', { sessionId: activeSession.sessionId });
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to stop turn');
+    }
+  };
+
+  const handleRespondPermission = async (
+    permissionId: string,
+    outcome: 'selected' | 'cancelled',
+    optionId?: string,
+  ) => {
+    try {
+      await callTool('acp_permission_respond', { permissionId, outcome, optionId });
+      setPendingPermissions((prev) => prev.filter((p) => p.permissionId !== permissionId));
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to answer permission');
+    }
+  };
+
+  const handlePinWorkspace = async (cwd: string) => {
+    try {
+      const res = await callTool<any>('acp_workspace_set', { cwd });
+      setWorkspace(res.workspace);
+      setSessions(res.sessions || []);
+      setActiveSession(res.sessions?.[0] || null);
+      setTranscript([]);
+      if (res.sessions?.[0]) {
+        handleSelectSession(res.sessions[0].sessionId);
+      }
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to update workspace');
+    }
+  };
+
+  const handleFollowActiveWorkspace = async () => {
+    try {
+      const res = await callTool<any>('acp_workspace_set', { followActive: true });
+      setWorkspace(res.workspace);
+      setSessions(res.sessions || []);
+      setDeferredWorkspaceCwd(null);
+      refreshBootstrap();
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to restore auto-sync');
+    }
+  };
+
+  const handleSearchFiles = useCallback(
+    async (query: string) => {
+      const res = await callTool<{ files: string[] }>('acp_workspace_files', {
+        cwd: workspace.cwd,
+        query,
+        limit: 25,
+      });
+      return res.files || [];
+    },
+    [callTool, workspace.cwd],
+  );
+
+  const handleSendToGemini = async (text: string) => {
+    if (!app || !canSendToHost) return;
+    const label = activeAgent?.name || 'ACP';
+    try {
+      const res: any = await app.sendMessage({
+        role: 'user',
+        content: [{ type: 'text', text: `[From ${label}]\n${text}` }],
+      });
+      showToast(res?.isError ? 'Antigravity declined the message' : 'Sent to Gemini chat');
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to send to Gemini');
+    }
+  };
+
+  const handleAttachToGemini = async (text: string) => {
+    if (!app || !canAttachToHost) return;
+    const label = activeAgent?.name || 'ACP';
+    try {
+      await app.updateModelContext({
+        content: [{ type: 'text', text: `[From ${label}]\n${text}` }],
+      });
+      showToast('Attached to next Gemini message');
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to attach context');
+    }
+  };
+
+  const handleOpenFile = async (filePath: string) => {
+    if (!app) return;
+    try {
+      const res = await (app as any).request(
+        {
+          method: 'com.google.antigravity/toggle-aux-pane',
+          params: { tabType: 'fileView', uri: toFileUri(filePath, workspace.cwd) },
+        },
+        z.object({ isError: z.boolean().optional() }).passthrough(),
+      );
+      if (res?.isError) showToast('Could not open file in side pane');
+    } catch {
+      showToast('File viewer unavailable in this view');
+    }
+  };
+
+  const handleOpenLink = async (url: string) => {
+    if (!app) return;
+    try {
+      await app.openLink({ url });
+    } catch {
+      // Ignore unsupported link open
+    }
+  };
+
+  const handleCopyText = async (content: string) => {
+    try {
+      await navigator.clipboard.writeText(content);
+      showToast('Copied');
+    } catch {
+      showToast('Clipboard unavailable');
+    }
+  };
+
+  const selectedAgentId = activeSession?.agentId || prefs.agent;
+  const activeAgent = agents.find((a) => a.id === selectedAgentId) || agents[0];
+  const currentCaps = agentCaps[selectedAgentId] || {};
+  const selectedModelId = activeSession?.modelId || prefs.modelsByAgent[selectedAgentId] || null;
+
+  if (connectError) {
+    return (
+      <div className="acp-shell">
+        <div className="error-banner">{connectError.message}</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="acp-shell">
+      <TopBar
+        sessions={sessions}
+        activeSession={activeSession}
+        workspace={workspace}
+        backgroundRuns={backgroundRuns}
+        onSelectSession={handleSelectSession}
+        onNewSession={handleNewSession}
+        onDeleteSession={handleDeleteSession}
+        onPinWorkspace={handlePinWorkspace}
+        onFollowActiveWorkspace={handleFollowActiveWorkspace}
+      />
+
+      <StatusStrip
+        backgroundRuns={backgroundRuns}
+        activeSessionId={activeSession?.sessionId || null}
+        agents={agents}
+        deferredWorkspaceCwd={deferredWorkspaceCwd}
+        onJumpToSession={handleSelectSession}
+        onSwitchWorkspaceNow={refreshBootstrap}
+      />
+
+      {errorBanner && (
+        <div className="error-banner" role="alert">
+          <span>{errorBanner}</span>
+          <button type="button" onClick={() => setErrorBanner(null)} aria-label="Dismiss error">
+            ×
+          </button>
+        </div>
+      )}
+
+      <Transcript
+        items={transcript}
+        activeAgentName={activeAgent?.name || 'ACP'}
+        workspaceName={basename(workspace.cwd || '.')}
+        canSendToHost={canSendToHost}
+        canAttachToHost={canAttachToHost}
+        canOpenFiles={canOpenFiles}
+        onSendToGemini={handleSendToGemini}
+        onAttachToGemini={handleAttachToGemini}
+        onCopyText={handleCopyText}
+        onOpenFile={handleOpenFile}
+        onOpenLink={handleOpenLink}
+      />
+
+      <PermissionBanner
+        permissions={pendingPermissions}
+        activeSessionId={activeSession?.sessionId || null}
+        sessions={sessions}
+        agents={agents}
+        onRespond={handleRespondPermission}
+      />
+
+      <Composer
+        agents={agents}
+        selectedAgentId={selectedAgentId}
+        models={currentCaps.models || []}
+        selectedModelId={selectedModelId}
+        modes={currentCaps.modes || []}
+        selectedMode={prefs.mode}
+        commands={currentCaps.commands || []}
+        isStreaming={isStreaming}
+        onSend={handleSend}
+        onStop={handleStop}
+        onSelectAgent={handleSelectAgent}
+        onSelectModel={handleSelectModel}
+        onSelectMode={handleSelectMode}
+        onSearchFiles={handleSearchFiles}
+      />
+
+      {toast && <div className="toast">{toast}</div>}
+    </div>
+  );
+}
