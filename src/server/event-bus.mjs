@@ -132,10 +132,18 @@ export function createEventBus({ maxEvents = 1000 } = {}) {
     const boundedTimeout = Math.max(50, Math.min(15_000, Number(timeoutMs) || 12_000));
 
     const slice = () => events.filter((e) => e.seq > cursor);
+    const meta = () => {
+      const oldestSeq = events.length > 0 ? events[0].seq : seq;
+      const truncated = cursor > 0 && events.length > 0 && oldestSeq > cursor + 1;
+      return { oldestSeq, truncated };
+    };
     const immediate = slice();
-    if (immediate.length > 0) {
+    const immediateMeta = meta();
+    if (immediate.length > 0 || immediateMeta.truncated) {
       return {
         seq,
+        oldestSeq: immediateMeta.oldestSeq,
+        truncated: immediateMeta.truncated,
         events: immediate,
         pendingPermissions: listPendingPermissions(),
       };
@@ -155,8 +163,11 @@ export function createEventBus({ maxEvents = 1000 } = {}) {
     });
 
     markPollerSeen(viewId);
+    const finalMeta = meta();
     return {
       seq,
+      oldestSeq: finalMeta.oldestSeq,
+      truncated: finalMeta.truncated,
       events: slice(),
       pendingPermissions: listPendingPermissions(),
     };

@@ -64,4 +64,13 @@ test('EventBus streams events to long-pollers, tracks UI liveness, and resolves/
   const p2 = bus.enqueuePermission({ sessionId: 's2', agentId: 'codex', title: 'Edit', options: [] });
   bus.cancelSessionPermissions('s2', 'child exited');
   assert.equal((await p2.promise).outcome, 'cancelled');
+
+  // Event-ring truncation detection (#2)
+  const smallBus = createEventBus({ maxEvents: 5 });
+  for (let i = 0; i < 12; i++) smallBus.push('tick', { i });
+  const gapPoll = await smallBus.poll(2, 50, 'v-gap');
+  assert.equal(gapPoll.oldestSeq, 8);
+  assert.equal(gapPoll.truncated, true);
+  const cleanPoll = await smallBus.poll(7, 50, 'v-gap');
+  assert.equal(cleanPoll.truncated, false);
 });

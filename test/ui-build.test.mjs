@@ -23,4 +23,5 @@ test('App.tsx gates acp_poll on bootstrap completion and handles session/updated
   assert.match(appSrc, /session\/meta/);
   assert.match(appSrc, /activeSessionRef\.current\s*=\s*created/);
   assert.match(appSrc, /ephemeralCwd/);
+  assert.match(appSrc, /res\.truncated/);
 });

@@ -226,6 +226,10 @@ export function App() {
             viewId: viewIdRef.current,
           });
           if (cancelled) break;
+          if (res.truncated) {
+            await refreshBootstrap();
+            continue;
+          }
           if (typeof res.seq === 'number') seqRef.current = res.seq;
           if (Array.isArray(res.pendingPermissions)) setPendingPermissions(res.pendingPermissions);
           if (Array.isArray(res.backgroundRuns)) setBackgroundRuns(res.backgroundRuns);
