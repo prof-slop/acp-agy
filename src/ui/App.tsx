@@ -687,6 +687,7 @@ export function App() {
         sessions={sessions}
         agents={agents}
         onRespond={handleRespondPermission}
+        onJumpToSession={handleSelectSession}
       />
 
       <Composer
