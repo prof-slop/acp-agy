@@ -9,6 +9,7 @@ import { createAgentRegistry } from './agent-registry.mjs';
 import { createEventBus } from './event-bus.mjs';
 import { createAcpHub } from './acp-hub.mjs';
 import { createAcpServer } from './mcp-server.mjs';
+import { createSseServer } from './sse-server.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, '..', '..');
@@ -68,14 +69,23 @@ if (isMain) {
   const agentRegistry = createAgentRegistry({ pluginRoot: PLUGIN_ROOT, dataDir });
   const eventBus = createEventBus();
   const hub = createAcpHub({ prefsStore, workspaceStore, sessionStore, agentRegistry, eventBus });
-  const server = createAcpServer({ hub, workspaceStore, eventBus });
+  const sseServer = createSseServer({ hub, eventBus });
+  try {
+    await sseServer.start();
+  } catch {
+    // Restricted sandboxes may disallow loopback listen; acp_poll fallback remains active.
+  }
+  const server = createAcpServer({ hub, workspaceStore, eventBus, sseServer });
   const transport = new CoercingStdioServerTransport();
 
   let shuttingDown = false;
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
-    await Promise.race([hub.close(), new Promise((r) => setTimeout(r, 250))]);
+    await Promise.race([
+      Promise.allSettled([hub.close(), sseServer.close()]),
+      new Promise((r) => setTimeout(r, 250)),
+    ]);
     process.exit(0);
   };
   process.on('SIGINT', shutdown);

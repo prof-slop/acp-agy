@@ -122,4 +122,5 @@ export interface BootstrapPayload {
   pendingPermissions: PendingPermission[];
   backgroundRuns: BackgroundRun[];
   seq: number;
+  sse?: { url: string; token: string } | null;
 }

@@ -75,6 +75,8 @@ export function App() {
   const [ephemeralCwd, setEphemeralCwd] = useState<string | null>(null);
   const [ephemeralAgent, setEphemeralAgent] = useState<string | null>(null);
   const [bootstrapped, setBootstrapped] = useState(false);
+  const [sseConfig, setSseConfig] = useState<{ url: string; token: string } | null>(null);
+  const [sseFailedKey, setSseFailedKey] = useState<string | null>(null);
   const [toolInitSeq, setToolInitSeq] = useState(0);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -174,6 +176,10 @@ export function App() {
       setPendingPermissions(data.pendingPermissions || []);
       setBackgroundRuns(data.backgroundRuns || []);
       setDeferredWorkspaceCwd(null);
+      const nextSse = data.sse && data.sse.url && data.sse.token ? { url: data.sse.url, token: data.sse.token } : null;
+      setSseConfig((prev) =>
+        prev && nextSse && prev.url === nextSse.url && prev.token === nextSse.token ? prev : nextSse,
+      );
 
       const capsMap: Record<string, AgentCapabilities> = {};
       for (const a of data.agents || []) {
@@ -220,10 +226,159 @@ export function App() {
     }
   }, [isConnected, app, toolInitSeq, refreshBootstrap]);
 
-  // Long-poll event loop (gated until initial bootstrap sets seqRef)
+  const applyEventBatch = useCallback(
+    async (res: any): Promise<boolean> => {
+      if (!res || typeof res !== 'object') return false;
+      if (res.truncated) {
+        await refreshBootstrap();
+        return true;
+      }
+      if (typeof res.seq === 'number') seqRef.current = res.seq;
+      if (Array.isArray(res.pendingPermissions)) setPendingPermissions(res.pendingPermissions);
+      if (Array.isArray(res.backgroundRuns)) setBackgroundRuns(res.backgroundRuns);
+
+      const events = Array.isArray(res.events) ? res.events : [];
+      for (const evt of events) {
+        if (evt.type === 'session/delta' && evt.payload?.id) {
+          const sid = evt.payload.sessionId;
+          if (activeSessionRef.current?.sessionId === sid) {
+            const { id, turnId, kind, agentId, delta, durationMs, streaming } = evt.payload;
+            setTranscript((prev) => {
+              const idx = prev.findIndex((x) => x.id === id);
+              if (idx >= 0) {
+                const next = prev.slice();
+                next[idx] = {
+                  ...next[idx],
+                  text: `${next[idx].text || ''}${delta || ''}`,
+                  ...(durationMs !== undefined ? { durationMs } : {}),
+                  streaming: Boolean(streaming),
+                };
+                return next;
+              }
+              return [
+                ...prev,
+                {
+                  id,
+                  turnId,
+                  kind,
+                  agentId,
+                  text: String(delta || ''),
+                  durationMs,
+                  streaming: Boolean(streaming),
+                },
+              ];
+            });
+          }
+        } else if (evt.type === 'session/item' && evt.payload?.item) {
+          const sid = evt.payload.sessionId;
+          if (activeSessionRef.current?.sessionId === sid) {
+            const incoming = evt.payload.item as TranscriptItem;
+            setTranscript((prev) => {
+              const idx = prev.findIndex((x) => x.id === incoming.id);
+              if (idx >= 0) {
+                const next = prev.slice();
+                next[idx] = incoming;
+                return next;
+              }
+              return [...prev, incoming];
+            });
+          }
+        } else if (evt.type === 'session/created' && evt.payload?.session) {
+          const created = evt.payload.session as SessionRecord;
+          setSessions((prev) => [created, ...prev.filter((s) => s.sessionId !== created.sessionId)]);
+          if (!activeSessionRef.current) {
+            activeSessionRef.current = created;
+            setActiveSession(created);
+          }
+        } else if (evt.type === 'session/updated' && evt.payload?.session) {
+          const updated = evt.payload.session as SessionRecord;
+          setSessions((prev) => prev.map((s) => (s.sessionId === updated.sessionId ? updated : s)));
+          if (activeSessionRef.current?.sessionId === updated.sessionId) {
+            activeSessionRef.current = updated;
+            setActiveSession(updated);
+          }
+        } else if (evt.type === 'session/deleted' && evt.payload?.sessionId) {
+          setSessions((prev) => prev.filter((s) => s.sessionId !== evt.payload.sessionId));
+        } else if (evt.type === 'session/meta' && evt.payload?.agentId) {
+          setAgentCaps((prev) => ({
+            ...prev,
+            [evt.payload.agentId]: {
+              ...(prev[evt.payload.agentId] || {}),
+              ...(Array.isArray(evt.payload.models) ? { models: evt.payload.models } : {}),
+              ...(Array.isArray(evt.payload.modes) ? { modes: evt.payload.modes } : {}),
+              ...(evt.payload.currentModeId ? { currentModeId: evt.payload.currentModeId } : {}),
+              ...(evt.payload.currentModelId ? { currentModelId: evt.payload.currentModelId } : {}),
+            },
+          }));
+        } else if (evt.type === 'agent/commands' && evt.payload?.agentId) {
+          setAgentCaps((prev) => ({
+            ...prev,
+            [evt.payload.agentId]: {
+              ...(prev[evt.payload.agentId] || {}),
+              commands: evt.payload.commands || [],
+            },
+          }));
+        } else if (evt.type === 'prefs/updated' && evt.payload?.prefs) {
+          setPrefs(evt.payload.prefs);
+        } else if (evt.type === 'agent/status' && evt.payload?.state === 'error') {
+          setErrorBanner(
+            `${evt.payload.error || 'ACP agent exited unexpectedly'}. If auth expired, run \`claude login\` or \`codex login\` in terminal.`,
+          );
+        } else if (evt.type === 'workspace/changed' && evt.payload?.workspace) {
+          const nextWs = evt.payload.workspace as WorkspaceState;
+          if (isStreamingRef.current) {
+            setDeferredWorkspaceCwd(nextWs.cwd);
+          } else {
+            setEphemeralCwd(null);
+            setWorkspace(nextWs);
+            setDeferredWorkspaceCwd(null);
+            refreshBootstrap(null);
+          }
+        }
+      }
+      return false;
+    },
+    [refreshBootstrap],
+  );
+
+  // Live event stream: prefer loopback SSE (streams during blocking acp_delegate/acp_wait),
+  // falling back cleanly to acp_poll if SSE is unavailable or errors out.
   useEffect(() => {
     if (!isConnected || !app || !bootstrapped) return;
     let cancelled = false;
+
+    const sseKey = sseConfig ? `${sseConfig.url}|${sseConfig.token}` : null;
+    const canUseSse = Boolean(
+      sseConfig && sseKey && sseFailedKey !== sseKey && typeof EventSource !== 'undefined',
+    );
+
+    if (canUseSse && sseConfig && sseKey) {
+      const streamUrl = `${sseConfig.url}?token=${encodeURIComponent(sseConfig.token)}&afterSeq=${seqRef.current}&viewId=${encodeURIComponent(viewIdRef.current)}`;
+      try {
+        const es = new EventSource(streamUrl);
+        es.onmessage = (msg) => {
+          if (cancelled) return;
+          try {
+            const res = JSON.parse(msg.data);
+            void applyEventBatch(res);
+          } catch {
+            // Ignore malformed SSE frame
+          }
+        };
+        es.onerror = () => {
+          if (cancelled) return;
+          es.close();
+          setSseFailedKey(sseKey);
+        };
+        return () => {
+          cancelled = true;
+          es.close();
+        };
+      } catch {
+        setSseFailedKey(sseKey);
+        return;
+      }
+    }
 
     const loop = async () => {
       while (!cancelled) {
@@ -234,113 +389,7 @@ export function App() {
             viewId: viewIdRef.current,
           });
           if (cancelled) break;
-          if (res.truncated) {
-            await refreshBootstrap();
-            continue;
-          }
-          if (typeof res.seq === 'number') seqRef.current = res.seq;
-          if (Array.isArray(res.pendingPermissions)) setPendingPermissions(res.pendingPermissions);
-          if (Array.isArray(res.backgroundRuns)) setBackgroundRuns(res.backgroundRuns);
-
-          const events = Array.isArray(res.events) ? res.events : [];
-          for (const evt of events) {
-            if (evt.type === 'session/delta' && evt.payload?.id) {
-              const sid = evt.payload.sessionId;
-              if (activeSessionRef.current?.sessionId === sid) {
-                const { id, turnId, kind, agentId, delta, durationMs, streaming } = evt.payload;
-                setTranscript((prev) => {
-                  const idx = prev.findIndex((x) => x.id === id);
-                  if (idx >= 0) {
-                    const next = prev.slice();
-                    next[idx] = {
-                      ...next[idx],
-                      text: `${next[idx].text || ''}${delta || ''}`,
-                      ...(durationMs !== undefined ? { durationMs } : {}),
-                      streaming: Boolean(streaming),
-                    };
-                    return next;
-                  }
-                  return [
-                    ...prev,
-                    {
-                      id,
-                      turnId,
-                      kind,
-                      agentId,
-                      text: String(delta || ''),
-                      durationMs,
-                      streaming: Boolean(streaming),
-                    },
-                  ];
-                });
-              }
-            } else if (evt.type === 'session/item' && evt.payload?.item) {
-              const sid = evt.payload.sessionId;
-              if (activeSessionRef.current?.sessionId === sid) {
-                const incoming = evt.payload.item as TranscriptItem;
-                setTranscript((prev) => {
-                  const idx = prev.findIndex((x) => x.id === incoming.id);
-                  if (idx >= 0) {
-                    const next = prev.slice();
-                    next[idx] = incoming;
-                    return next;
-                  }
-                  return [...prev, incoming];
-                });
-              }
-            } else if (evt.type === 'session/created' && evt.payload?.session) {
-              const created = evt.payload.session as SessionRecord;
-              setSessions((prev) => [created, ...prev.filter((s) => s.sessionId !== created.sessionId)]);
-              if (!activeSessionRef.current) {
-                activeSessionRef.current = created;
-                setActiveSession(created);
-              }
-            } else if (evt.type === 'session/updated' && evt.payload?.session) {
-              const updated = evt.payload.session as SessionRecord;
-              setSessions((prev) => prev.map((s) => (s.sessionId === updated.sessionId ? updated : s)));
-              if (activeSessionRef.current?.sessionId === updated.sessionId) {
-                activeSessionRef.current = updated;
-                setActiveSession(updated);
-              }
-            } else if (evt.type === 'session/deleted' && evt.payload?.sessionId) {
-              setSessions((prev) => prev.filter((s) => s.sessionId !== evt.payload.sessionId));
-            } else if (evt.type === 'session/meta' && evt.payload?.agentId) {
-              setAgentCaps((prev) => ({
-                ...prev,
-                [evt.payload.agentId]: {
-                  ...(prev[evt.payload.agentId] || {}),
-                  ...(Array.isArray(evt.payload.models) ? { models: evt.payload.models } : {}),
-                  ...(Array.isArray(evt.payload.modes) ? { modes: evt.payload.modes } : {}),
-                  ...(evt.payload.currentModeId ? { currentModeId: evt.payload.currentModeId } : {}),
-                  ...(evt.payload.currentModelId ? { currentModelId: evt.payload.currentModelId } : {}),
-                },
-              }));
-            } else if (evt.type === 'agent/commands' && evt.payload?.agentId) {
-              setAgentCaps((prev) => ({
-                ...prev,
-                [evt.payload.agentId]: {
-                  ...(prev[evt.payload.agentId] || {}),
-                  commands: evt.payload.commands || [],
-                },
-              }));
-            } else if (evt.type === 'prefs/updated' && evt.payload?.prefs) {
-              setPrefs(evt.payload.prefs);
-            } else if (evt.type === 'agent/status' && evt.payload?.state === 'error') {
-              setErrorBanner(
-                `${evt.payload.error || 'ACP agent exited unexpectedly'}. If auth expired, run \`claude login\` or \`codex login\` in terminal.`,
-              );
-            } else if (evt.type === 'workspace/changed' && evt.payload?.workspace) {
-              const nextWs = evt.payload.workspace as WorkspaceState;
-              if (isStreamingRef.current) {
-                setDeferredWorkspaceCwd(nextWs.cwd);
-              } else {
-                setEphemeralCwd(null);
-                setWorkspace(nextWs);
-                setDeferredWorkspaceCwd(null);
-                refreshBootstrap(null);
-              }
-            }
-          }
+          await applyEventBatch(res);
         } catch {
           if (!cancelled) {
             await new Promise((r) => setTimeout(r, 1200));
@@ -353,7 +402,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [isConnected, app, bootstrapped, callTool, refreshBootstrap]);
+  }, [isConnected, app, bootstrapped, sseConfig, sseFailedKey, callTool, applyEventBatch]);
 
   // Bumped only by user-initiated session switches so the composer takes focus then,
   // and never on bootstrap or poll-driven session changes (#23).

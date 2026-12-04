@@ -40,7 +40,19 @@ function makeProgressSender(server, progressToken) {
   };
 }
 
-export function createAcpServer({ hub, workspaceStore, eventBus, appHtmlPath = DEFAULT_HTML_PATH } = {}) {
+export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appHtmlPath = DEFAULT_HTML_PATH } = {}) {
+  const getResourceMeta = () => {
+    const origin = sseServer?.getClientConfig()?.origin;
+    if (!origin) return RESOURCE_META;
+    return {
+      ui: {
+        ...RESOURCE_META.ui,
+        csp: {
+          connectDomains: [origin],
+        },
+      },
+    };
+  };
   const server = new Server(
     { name: 'acp-agy', version: '0.1.0' },
     { capabilities: { tools: {}, resources: {} } },
@@ -309,7 +321,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, appHtmlPath = D
         uri: APP_URI,
         name: 'ACP Side Pane',
         mimeType: 'text/html;profile=mcp-app',
-        _meta: RESOURCE_META,
+        _meta: getResourceMeta(),
       },
     ],
   }));
@@ -325,7 +337,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, appHtmlPath = D
           uri: APP_URI,
           mimeType: 'text/html;profile=mcp-app',
           text: html,
-          _meta: RESOURCE_META,
+          _meta: getResourceMeta(),
         },
       ],
     };
@@ -417,9 +429,13 @@ export function createAcpServer({ hub, workspaceStore, eventBus, appHtmlPath = D
 
       if (name === 'acp_bootstrap') {
         const data = hub.bootstrap({ cwd: args.cwd });
+        const sseCfg = sseServer?.getClientConfig();
+        const structuredContent = sseCfg
+          ? { ...data, sse: { url: sseCfg.url, token: sseCfg.token } }
+          : data;
         return {
           content: [{ type: 'text', text: `Bootstrapped ACP (${data.agents.length} agents, ${data.sessions.length} sessions).` }],
-          structuredContent: data,
+          structuredContent,
         };
       }
 
