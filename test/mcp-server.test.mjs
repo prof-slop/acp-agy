@@ -173,3 +173,54 @@ test('acp_list_agents exposes prefs.modelsByAgent defaults and cached model IDs 
     await ctx.cleanup();
   }
 });
+
+test('acp_delegate and acp_wait do not emit noisy progress notifications and support waitSec: 0 (#32)', async () => {
+  const ctx = await setupServer();
+  try {
+    // Warm up session so waitSec: 0 measures immediate return without spawn overhead
+    await ctx.client.callTool({ name: 'acp_session_create', arguments: { agentId: 'mock', cwd: ctx.repo } });
+
+    const delegateProgress = [];
+    const started = Date.now();
+    const fireRes = await ctx.client.callTool(
+      { name: 'acp_delegate', arguments: { prompt: '[slow:700]', waitSec: 0 } },
+      undefined,
+      { onprogress: (p) => delegateProgress.push(p) },
+    );
+    const elapsed = Date.now() - started;
+    assert.equal(fireRes.structuredContent.status, 'running');
+    assert.ok(fireRes.structuredContent.sessionId);
+    assert.ok(fireRes.structuredContent.turnId);
+    assert.ok(elapsed < 250, `Expected immediate return for waitSec: 0, took ${elapsed}ms`);
+    assert.equal(delegateProgress.length, 0, 'acp_delegate must not emit noisy notifications/progress');
+
+    const waitProgress = [];
+    const waitRes = await ctx.client.callTool(
+      {
+        name: 'acp_wait',
+        arguments: {
+          sessionId: fireRes.structuredContent.sessionId,
+          turnId: fireRes.structuredContent.turnId,
+          waitSec: 5,
+        },
+      },
+      undefined,
+      { onprogress: (p) => waitProgress.push(p) },
+    );
+    assert.equal(waitRes.structuredContent.status, 'completed');
+    assert.match(waitRes.structuredContent.responseText, /chunk-0/);
+    assert.equal(waitProgress.length, 0, 'acp_wait must not emit noisy notifications/progress');
+
+    // Also verify a waiting acp_delegate call with progressToken emits zero progress notifications
+    const blockingProgress = [];
+    const blockingRes = await ctx.client.callTool(
+      { name: 'acp_delegate', arguments: { prompt: '[slow:250]', waitSec: 5 } },
+      undefined,
+      { onprogress: (p) => blockingProgress.push(p) },
+    );
+    assert.equal(blockingRes.structuredContent.status, 'completed');
+    assert.equal(blockingProgress.length, 0, 'waiting acp_delegate must not emit noisy notifications/progress');
+  } finally {
+    await ctx.cleanup();
+  }
+});

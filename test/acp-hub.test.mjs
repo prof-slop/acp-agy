@@ -826,3 +826,37 @@ test('interleaves assistant text blocks around tool calls instead of concatenati
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('delegatePrompt and waitForTurn support waitSec: 0 for immediate fire-and-return (#32)', async () => {
+  const ctx = makeTestEnv();
+  try {
+    await ctx.hub.createSession({ agentId: 'mock-a', cwd: ctx.repoA, focus: true });
+    const started = Date.now();
+    const res = await ctx.hub.delegatePrompt({
+      prompt: '[slow:800]',
+      waitSec: 0,
+    });
+    const elapsed = Date.now() - started;
+    assert.equal(res.status, 'running');
+    assert.ok(res.sessionId);
+    assert.ok(res.turnId);
+    assert.ok(elapsed < 250, `Expected immediate return for waitSec: 0, took ${elapsed}ms`);
+
+    const pollImmediate = await ctx.hub.waitForTurn({
+      sessionId: res.sessionId,
+      turnId: res.turnId,
+      waitSec: 0,
+    });
+    assert.equal(pollImmediate.status, 'running');
+
+    const final = await ctx.hub.waitForTurn({
+      sessionId: res.sessionId,
+      turnId: res.turnId,
+      waitSec: 5,
+    });
+    assert.equal(final.status, 'completed');
+    assert.match(final.responseText, /chunk-0/);
+  } finally {
+    ctx.cleanup();
+  }
+});

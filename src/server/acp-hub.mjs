@@ -1045,7 +1045,18 @@ export function createAcpHub({
   }
 
   async function waitOnTurn(turn, waitSec = 45, onProgress) {
-    const clampedMs = Math.max(100, Math.min(120_000, (Number(waitSec) || 45) * 1000));
+    const isExplicitZero =
+      waitSec !== undefined &&
+      waitSec !== null &&
+      waitSec !== '' &&
+      typeof waitSec !== 'boolean' &&
+      Number(waitSec) === 0;
+    if (isExplicitZero) {
+      return buildTurnResult(turn);
+    }
+    const parsed = Number(waitSec);
+    const effectiveSec = Number.isFinite(parsed) && parsed > 0 ? parsed : 45;
+    const clampedMs = Math.max(100, Math.min(120_000, effectiveSec * 1000));
     if (typeof onProgress === 'function') turn.progressListeners.add(onProgress);
     let timer = null;
     try {

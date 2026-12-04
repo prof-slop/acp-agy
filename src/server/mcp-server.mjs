@@ -22,24 +22,6 @@ const RESOURCE_META = {
 
 const APP_ONLY = { ui: { visibility: ['app'] } };
 
-function makeProgressSender(server, progressToken) {
-  if (progressToken === undefined || progressToken === null) return undefined;
-  let step = 0;
-  return (info) => {
-    step += 1;
-    server
-      .notification({
-        method: 'notifications/progress',
-        params: {
-          progressToken,
-          progress: step,
-          message: info?.message || 'Working…',
-        },
-      })
-      .catch(() => {});
-  };
-}
-
 export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appHtmlPath = DEFAULT_HTML_PATH } = {}) {
   const getResourceMeta = () => {
     const origin = sseServer?.getClientConfig()?.origin;
@@ -105,7 +87,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             cwd: { type: 'string', description: 'Optional working directory override (scoped to this call).' },
             sessionId: { type: 'string', description: 'Optional existing session ID to continue.' },
             newSession: { type: 'boolean', description: 'Force starting a fresh session instead of reusing the active idle pane session.' },
-            waitSec: { type: 'number', description: 'Bounded wait window in seconds (default 45, max 120). If still running, call acp_wait.' },
+            waitSec: { type: 'number', description: 'Bounded wait window in seconds (default 45, max 120; pass 0 for immediate fire-and-return with status "running"). If still running, call acp_wait.' },
           },
           required: ['prompt'],
         },
@@ -119,7 +101,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
           properties: {
             sessionId: { type: 'string' },
             turnId: { type: 'string' },
-            waitSec: { type: 'number', description: 'Bounded wait window in seconds (default 45, max 120).' },
+            waitSec: { type: 'number', description: 'Bounded wait window in seconds (default 45, max 120; pass 0 to check status immediately without waiting).' },
           },
           required: ['sessionId'],
         },
@@ -346,7 +328,6 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const name = req.params.name;
     const args = req.params.arguments && typeof req.params.arguments === 'object' ? req.params.arguments : {};
-    const progressToken = req.params._meta?.progressToken;
 
     try {
       if (name === 'open_acp') {
@@ -401,10 +382,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       }
 
       if (name === 'acp_delegate') {
-        const result = await hub.delegatePrompt({
-          ...args,
-          onProgress: makeProgressSender(server, progressToken),
-        });
+        const result = await hub.delegatePrompt(args);
         const text =
           result.status === 'completed'
             ? result.responseText || '(Completed with no text output)'
@@ -419,10 +397,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       }
 
       if (name === 'acp_wait') {
-        const result = await hub.waitForTurn({
-          ...args,
-          onProgress: makeProgressSender(server, progressToken),
-        });
+        const result = await hub.waitForTurn(args);
         const text =
           result.status === 'completed'
             ? result.responseText || '(Completed with no text output)'
