@@ -643,7 +643,7 @@ export function App() {
         agents={agents}
         deferredWorkspaceCwd={deferredWorkspaceCwd}
         onJumpToSession={handleSelectSession}
-        onSwitchWorkspaceNow={refreshBootstrap}
+        onSwitchWorkspaceNow={() => refreshBootstrap(null)}
       />
 
       {errorBanner && (
