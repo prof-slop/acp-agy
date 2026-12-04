@@ -358,12 +358,18 @@ export class AcpConnection {
         },
       });
 
+      let initTimer = null;
       const initRes = await Promise.race([
         initPromise,
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error(`ACP initialize timeout (${this.initTimeoutMs}ms) for ${this.agent.id}`)), this.initTimeoutMs),
-        ),
-      ]);
+        new Promise((_, reject) => {
+          initTimer = setTimeout(
+            () => reject(new Error(`ACP initialize timeout (${this.initTimeoutMs}ms) for ${this.agent.id}`)),
+            this.initTimeoutMs,
+          );
+        }),
+      ]).finally(() => {
+        if (initTimer) clearTimeout(initTimer);
+      });
 
       this.agentInfo = initRes?.agentInfo || { name: this.agent.name };
       this.agentCapabilities = initRes?.agentCapabilities || {};

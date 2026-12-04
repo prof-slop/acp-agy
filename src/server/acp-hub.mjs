@@ -1,0 +1,992 @@
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { AcpConnection } from './acp-connection.mjs';
+
+function makeTitleFromText(text) {
+  const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return 'New session';
+  return cleaned.length > 52 ? `${cleaned.slice(0, 51)}…` : cleaned;
+}
+
+function extractToolText(content) {
+  if (!Array.isArray(content)) return '';
+  const parts = [];
+  for (const item of content) {
+    if (!item || typeof item !== 'object') continue;
+    if (item.type === 'content' && item.content?.type === 'text' && item.content.text) {
+      parts.push(String(item.content.text));
+    } else if (item.type === 'text' && item.text) {
+      parts.push(String(item.text));
+    }
+  }
+  return parts.join('\n').trim();
+}
+
+function extractToolDiff(content) {
+  if (!Array.isArray(content)) return null;
+  for (const item of content) {
+    if (item && item.type === 'diff' && item.path) {
+      const oldText = String(item.oldText ?? '');
+      const newText = String(item.newText ?? '');
+      const oldLines = oldText ? oldText.split('\n') : [];
+      const newLines = newText ? newText.split('\n') : [];
+      const diff = [
+        `--- a/${item.path}`,
+        `+++ b/${item.path}`,
+        ...oldLines.map((l) => `-${l}`),
+        ...newLines.map((l) => `+${l}`),
+      ].join('\n');
+      return {
+        path: item.path,
+        diff,
+        additions: newLines.length,
+        deletions: oldLines.length,
+      };
+    }
+  }
+  return null;
+}
+
+export function createAcpHub({
+  prefsStore,
+  workspaceStore,
+  sessionStore,
+  agentRegistry,
+  eventBus,
+  connectionFactory,
+} = {}) {
+  const connections = new Map();
+  const agentMetaCache = new Map();
+  const activeTurns = new Map();
+  const lastTurnResults = new Map();
+  const sessionRuntime = new Map(); // sessionId -> { acpSessionId, agentId, policy, mode, modelId, cwd }
+  let focusedSessionId = null;
+  let lastObservedHookCwd = workspaceStore.getActiveState().hookCwd;
+
+  function checkWorkspaceChanged() {
+    const state = workspaceStore.getActiveState();
+    if (!state.pinned && state.hookCwd && state.hookCwd !== lastObservedHookCwd) {
+      lastObservedHookCwd = state.hookCwd;
+      eventBus.push('workspace/changed', {
+        cwd: state.cwd,
+        workspacePaths: state.workspacePaths,
+        conversationId: state.conversationId,
+        workspace: state,
+      });
+    } else if (state.hookCwd) {
+      lastObservedHookCwd = state.hookCwd;
+    }
+    return state;
+  }
+
+  function listBackgroundRuns() {
+    const out = [];
+    for (const turn of activeTurns.values()) {
+      const sess = sessionStore.get(turn.sessionId);
+      out.push({
+        sessionId: turn.sessionId,
+        turnId: turn.turnId,
+        agentId: turn.agentId,
+        source: turn.source,
+        title: sess?.title || 'Running session',
+        startedAt: turn.startedAt,
+      });
+    }
+    return out;
+  }
+
+  function updateTranscriptItem(sessionId, item) {
+    sessionStore.appendItem(sessionId, item);
+    eventBus.push('session/item', { sessionId, item });
+  }
+
+  function handleSessionUpdate({ localSessionId, agentId, update }) {
+    if (!update || typeof update !== 'object') return;
+    const kind = update.sessionUpdate;
+    const turn = activeTurns.get(localSessionId);
+
+    if (kind === 'available_commands_update') {
+      const commands = Array.isArray(update.availableCommands)
+        ? update.availableCommands.map((c) => ({
+            name: c.name,
+            description: c.description || '',
+            inputHint: c.input?.hint || '',
+          }))
+        : [];
+      const prev = agentMetaCache.get(agentId) || {};
+      agentMetaCache.set(agentId, { ...prev, commands });
+      eventBus.push('agent/commands', { agentId, sessionId: localSessionId, commands });
+      return;
+    }
+
+    if (kind === 'current_mode_update' && update.currentModeId) {
+      const prev = agentMetaCache.get(agentId) || {};
+      agentMetaCache.set(agentId, { ...prev, currentModeId: update.currentModeId });
+      eventBus.push('session/meta', { sessionId: localSessionId, currentModeId: update.currentModeId });
+      return;
+    }
+
+    if (kind === 'config_option_update' && Array.isArray(update.configOptions)) {
+      const prev = agentMetaCache.get(agentId) || {};
+      agentMetaCache.set(agentId, { ...prev, configOptions: update.configOptions });
+      eventBus.push('session/meta', { sessionId: localSessionId, configOptions: update.configOptions });
+      return;
+    }
+
+    if (kind === 'agent_thought_chunk') {
+      const delta = update.content?.type === 'text' ? String(update.content.text || '') : '';
+      if (!delta) return;
+      if (turn) {
+        if (!turn.currentThoughtId) {
+          turn.currentThoughtId = `thought_${turn.turnId}_${turn.seq++}`;
+          turn.thoughtStartedAt = Date.now();
+          turn.thoughtText = '';
+        }
+        turn.thoughtText += delta;
+        updateTranscriptItem(localSessionId, {
+          id: turn.currentThoughtId,
+          turnId: turn.turnId,
+          kind: 'thought',
+          text: turn.thoughtText,
+          durationMs: Date.now() - turn.thoughtStartedAt,
+          streaming: true,
+        });
+      }
+      return;
+    }
+
+    if (kind === 'agent_message_chunk') {
+      const delta = update.content?.type === 'text' ? String(update.content.text || '') : '';
+      if (!delta) return;
+      if (turn) {
+        if (turn.currentThoughtId && !turn.thoughtClosed) {
+          turn.thoughtClosed = true;
+          updateTranscriptItem(localSessionId, {
+            id: turn.currentThoughtId,
+            turnId: turn.turnId,
+            kind: 'thought',
+            text: turn.thoughtText,
+            durationMs: Date.now() - turn.thoughtStartedAt,
+            streaming: false,
+          });
+        }
+        if (!turn.currentAssistantId) {
+          turn.currentAssistantId = `asst_${turn.turnId}_${turn.seq++}`;
+        }
+        turn.responseText += delta;
+        updateTranscriptItem(localSessionId, {
+          id: turn.currentAssistantId,
+          turnId: turn.turnId,
+          kind: 'assistant',
+          agentId,
+          text: turn.responseText,
+          streaming: true,
+        });
+        turn.notifyProgress(`Streaming response (${turn.responseText.length} chars)`);
+      }
+      return;
+    }
+
+    if (kind === 'tool_call' || kind === 'tool_call_update') {
+      const toolCallId = String(update.toolCallId || `tc_${Date.now()}`);
+      const itemId = turn ? `tool_${turn.turnId}_${toolCallId}` : `tool_${toolCallId}`;
+      const existing = turn?.tools?.get(toolCallId) || {
+        id: itemId,
+        turnId: turn?.turnId || null,
+        kind: 'tool',
+        toolCallId,
+        title: update.title || 'Tool call',
+        toolKind: update.kind || 'other',
+        status: update.status || 'in_progress',
+        output: '',
+        files: [],
+        diff: null,
+        additions: 0,
+        deletions: 0,
+      };
+      if (update.title) existing.title = update.title;
+      if (update.kind) existing.toolKind = update.kind;
+      if (update.status) existing.status = update.status;
+      const textOut = extractToolText(update.content);
+      if (textOut) existing.output = textOut;
+      const diffInfo = extractToolDiff(update.content);
+      if (diffInfo) {
+        existing.diff = diffInfo.diff;
+        existing.additions = diffInfo.additions;
+        existing.deletions = diffInfo.deletions;
+        if (!existing.files.includes(diffInfo.path)) existing.files.push(diffInfo.path);
+        turn?.touchedFiles?.set(diffInfo.path, diffInfo);
+      }
+      if (Array.isArray(update.locations)) {
+        for (const loc of update.locations) {
+          if (loc?.path && !existing.files.includes(loc.path)) {
+            existing.files.push(loc.path);
+          }
+        }
+      }
+      turn?.tools?.set(toolCallId, existing);
+      updateTranscriptItem(localSessionId, { ...existing });
+      turn?.notifyProgress(`${existing.title} (${existing.status})`);
+    }
+  }
+
+  function handleFileWritten(evt) {
+    const turn = activeTurns.get(evt.localSessionId);
+    if (turn) {
+      turn.touchedFiles.set(evt.path, {
+        path: evt.path,
+        diff: evt.diff,
+        additions: evt.additions,
+        deletions: evt.deletions,
+      });
+      const id = `edit_${turn.turnId}_${path.basename(evt.path)}`;
+      updateTranscriptItem(evt.localSessionId, {
+        id,
+        turnId: turn.turnId,
+        kind: 'tool',
+        toolCallId: id,
+        title: `Edited ${path.basename(evt.path)}`,
+        toolKind: 'edit',
+        status: 'completed',
+        output: '',
+        files: [evt.path],
+        diff: evt.diff,
+        additions: evt.additions,
+        deletions: evt.deletions,
+      });
+    }
+    eventBus.push('session/file_written', {
+      sessionId: evt.localSessionId,
+      path: evt.path,
+      additions: evt.additions,
+      deletions: evt.deletions,
+    });
+  }
+
+  function getOrCreateConnection(agentId) {
+    const existing = connections.get(agentId);
+    if (existing) return existing;
+    const agent = agentRegistry.getAgent(agentId);
+    if (!agent) throw new Error(`Unknown agent: ${agentId}`);
+    if (agent.status !== 'available') {
+      throw new Error(`Agent "${agent.name}" is not installed or unavailable. ${agent.hint || ''}`.trim());
+    }
+    const env = agentRegistry.getSpawnEnv(agentId);
+    const factory =
+      connectionFactory ||
+      ((opts) => new AcpConnection(opts));
+
+    const conn = factory({
+      agent,
+      env,
+      eventBus,
+      resolveSessionContext: ({ localSessionId }) => {
+        const rt = sessionRuntime.get(localSessionId);
+        const turn = activeTurns.get(localSessionId);
+        const ws = workspaceStore.getActiveState();
+        const cwd = rt?.cwd || sessionStore.get(localSessionId)?.cwd || ws.cwd;
+        const mode = turn?.mode || rt?.mode || prefsStore.load().mode;
+        return {
+          sessionId: localSessionId,
+          cwd,
+          workspacePaths: Array.from(new Set([cwd, ...(ws.workspacePaths || [])])),
+          policy: agentRegistry.classifyMode(mode),
+          isDelegated: turn?.source === 'gemini',
+          onHeadlessPermissionBlocked: (reason) => {
+            if (turn) {
+              turn.headlessBlockedReason = reason;
+            }
+          },
+        };
+      },
+      resolveMode: agentRegistry.resolveModeForAgent,
+      onSessionUpdate: handleSessionUpdate,
+      onFileWritten: handleFileWritten,
+      onChildExit: ({ affectedSessions }) => {
+        for (const sid of affectedSessions) {
+          sessionRuntime.delete(sid);
+        }
+      },
+    });
+    connections.set(agentId, conn);
+    return conn;
+  }
+
+  async function probeAgent(agentId, cwd) {
+    const agent = agentRegistry.getAgent(agentId);
+    if (!agent) throw new Error(`Unknown agent: ${agentId}`);
+    if (agent.status !== 'available') {
+      return {
+        agentId: agent.id,
+        status: agent.status,
+        hint: agent.hint || '',
+        models: [],
+        modes: [],
+        configOptions: [],
+        commands: [],
+      };
+    }
+    const cached = agentMetaCache.get(agentId);
+    if (cached && cached.probed) {
+      return {
+        agentId,
+        status: 'available',
+        models: cached.models || [],
+        modes: cached.modes || [],
+        configOptions: cached.configOptions || [],
+        commands: cached.commands || [],
+      };
+    }
+    const conn = getOrCreateConnection(agentId);
+    const ws = workspaceStore.getActiveState();
+    const probeSess = await conn.createSession({ cwd: cwd || ws.cwd });
+    const meta = {
+      probed: true,
+      models: probeSess.models || [],
+      modes: probeSess.modes || [],
+      configOptions: probeSess.configOptions || [],
+      currentModeId: probeSess.currentModeId || null,
+      currentModelId: probeSess.currentModelId || null,
+      commands: agentMetaCache.get(agentId)?.commands || [],
+    };
+    agentMetaCache.set(agentId, meta);
+    return {
+      agentId,
+      status: 'available',
+      models: meta.models,
+      modes: meta.modes,
+      configOptions: meta.configOptions,
+      commands: meta.commands,
+    };
+  }
+
+  async function ensureAcpSessionBound(session, { modeOverride, modelOverride } = {}) {
+    const conn = getOrCreateConnection(session.agentId);
+    const rt = sessionRuntime.get(session.sessionId);
+    if (rt && rt.acpSessionId && conn.getStatus().state === 'ready') {
+      const targetMode = modeOverride || session.modeId || prefsStore.load().mode;
+      const meta = agentMetaCache.get(session.agentId);
+      if (targetMode && targetMode !== rt.mode) {
+        const resolved = agentRegistry.resolveModeForAgent(targetMode, meta?.modes || []);
+        if (resolved.nativeModeId) {
+          try {
+            await conn.setMode(rt.acpSessionId, resolved.nativeModeId);
+          } catch {
+            // Client-side policy still applies
+          }
+        }
+        rt.mode = targetMode;
+      }
+      if (modelOverride && modelOverride !== rt.modelId) {
+        try {
+          await conn.setModel(rt.acpSessionId, modelOverride);
+          rt.modelId = modelOverride;
+        } catch {
+          // Ignore unsupported model switch
+        }
+      }
+      return { conn, acpSessionId: rt.acpSessionId, contextReset: false };
+    }
+
+    let contextReset = false;
+    let bound;
+    if (session.acpSessionId) {
+      try {
+        await conn.ensureStarted();
+        if (conn.getCapabilities().loadSession) {
+          bound = await conn.loadSession({
+            acpSessionId: session.acpSessionId,
+            cwd: session.cwd,
+            localSessionId: session.sessionId,
+          });
+        }
+      } catch {
+        bound = null;
+      }
+    }
+
+    const effectiveMode = modeOverride || session.modeId || prefsStore.load().mode;
+    const effectiveModel = modelOverride || session.modelId || prefsStore.load().modelsByAgent[session.agentId] || null;
+
+    if (!bound) {
+      contextReset = Boolean(session.acpSessionId);
+      bound = await conn.createSession({
+        cwd: session.cwd,
+        localSessionId: session.sessionId,
+        mode: effectiveMode,
+        modelId: effectiveModel,
+      });
+      sessionStore.update(session.sessionId, { acpSessionId: bound.acpSessionId });
+    }
+
+    const prevCache = agentMetaCache.get(session.agentId) || {};
+    agentMetaCache.set(session.agentId, {
+      ...prevCache,
+      probed: true,
+      models: bound.models?.length ? bound.models : prevCache.models || [],
+      modes: bound.modes?.length ? bound.modes : prevCache.modes || [],
+      configOptions: bound.configOptions?.length ? bound.configOptions : prevCache.configOptions || [],
+    });
+
+    sessionRuntime.set(session.sessionId, {
+      acpSessionId: bound.acpSessionId,
+      agentId: session.agentId,
+      cwd: session.cwd,
+      mode: effectiveMode,
+      modelId: effectiveModel || bound.currentModelId || null,
+    });
+
+    return { conn, acpSessionId: bound.acpSessionId, contextReset };
+  }
+
+  async function createSession({ agentId, cwd, modelId, mode, title, focus = true, persistPrefs = false } = {}) {
+    const prefs = prefsStore.load();
+    const ws = workspaceStore.getActiveState();
+    const resolvedAgent = agentId || prefs.agent;
+    const resolvedCwd = cwd ? path.resolve(cwd) : ws.cwd;
+    const resolvedMode = mode || prefs.mode;
+    const resolvedModel = modelId !== undefined ? modelId : prefs.modelsByAgent[resolvedAgent] || null;
+
+    const session = sessionStore.create({
+      agentId: resolvedAgent,
+      cwd: resolvedCwd,
+      title: title || 'New session',
+      modelId: resolvedModel,
+      modeId: resolvedMode,
+    });
+
+    if (persistPrefs) {
+      prefsStore.save({
+        agent: resolvedAgent,
+        mode: resolvedMode,
+        ...(resolvedModel ? { modelsByAgent: { [resolvedAgent]: resolvedModel } } : {}),
+      });
+    }
+
+    let capabilities = agentMetaCache.get(resolvedAgent) || { models: [], modes: [], configOptions: [], commands: [] };
+    try {
+      await ensureAcpSessionBound(session, { modeOverride: resolvedMode, modelOverride: resolvedModel });
+      capabilities = agentMetaCache.get(resolvedAgent) || capabilities;
+    } catch {
+      // Allow creating an empty session shell even if agent isn't ready yet
+    }
+
+    if (focus) focusedSessionId = session.sessionId;
+    const updated = sessionStore.get(session.sessionId) || session;
+    eventBus.push('session/created', { session: updated });
+    return { session: updated, capabilities };
+  }
+
+  async function openSession(sessionId, { focus = true } = {}) {
+    const session = sessionStore.get(sessionId);
+    if (!session) throw new Error(`Session not found: ${sessionId}`);
+    if (focus) focusedSessionId = session.sessionId;
+    const transcript = sessionStore.readTranscript(session.sessionId);
+    let contextReset = false;
+    try {
+      const bound = await ensureAcpSessionBound(session);
+      contextReset = bound.contextReset;
+    } catch {
+      // Still return persisted transcript if agent cannot start yet
+    }
+    const capabilities = agentMetaCache.get(session.agentId) || { models: [], modes: [], configOptions: [], commands: [] };
+    return {
+      session: sessionStore.get(session.sessionId) || session,
+      transcript,
+      capabilities,
+      contextReset,
+    };
+  }
+
+  function deleteSession(sessionId) {
+    if (activeTurns.has(sessionId)) {
+      cancelTurn(sessionId).catch(() => {});
+    }
+    sessionRuntime.delete(sessionId);
+    if (focusedSessionId === sessionId) focusedSessionId = null;
+    const res = sessionStore.delete(sessionId);
+    eventBus.push('session/deleted', { sessionId });
+    return res;
+  }
+
+  async function configureSession({ sessionId, agentId, modelId, mode, configId, value } = {}) {
+    const targetSession = sessionId ? sessionStore.get(sessionId) : focusedSessionId ? sessionStore.get(focusedSessionId) : null;
+    const targetAgent = agentId || targetSession?.agentId || prefsStore.load().agent;
+
+    const patch = {};
+    if (agentId) patch.agent = agentId;
+    if (mode) patch.mode = mode;
+    if (modelId !== undefined && targetAgent) {
+      patch.modelsByAgent = { [targetAgent]: modelId };
+    }
+    const prefs = prefsStore.save(patch);
+
+    let updatedSession = targetSession;
+    if (targetSession) {
+      updatedSession = sessionStore.update(targetSession.sessionId, {
+        ...(mode ? { modeId: mode } : {}),
+        ...(modelId !== undefined ? { modelId } : {}),
+      });
+      const rt = sessionRuntime.get(targetSession.sessionId);
+      const conn = connections.get(targetSession.agentId);
+      if (rt && conn && conn.getStatus().state === 'ready') {
+        if (mode) {
+          const meta = agentMetaCache.get(targetSession.agentId);
+          const resolved = agentRegistry.resolveModeForAgent(mode, meta?.modes || []);
+          rt.mode = mode;
+          if (resolved.nativeModeId) {
+            try {
+              await conn.setMode(rt.acpSessionId, resolved.nativeModeId);
+            } catch {
+              // Fallback handled client-side
+            }
+          }
+        }
+        if (modelId) {
+          rt.modelId = modelId;
+          try {
+            await conn.setModel(rt.acpSessionId, modelId);
+          } catch {
+            // Ignore
+          }
+        }
+        if (configId && value !== undefined) {
+          try {
+            await conn.setConfigOption(rt.acpSessionId, configId, value);
+          } catch {
+            // Ignore
+          }
+        }
+      }
+    }
+
+    eventBus.push('prefs/updated', { prefs, session: updatedSession });
+    return { prefs, session: updatedSession };
+  }
+
+  function startTurn({ session, text, files = [], source = 'user', mode, modelId }) {
+    if (activeTurns.has(session.sessionId)) {
+      throw new Error(`Session "${session.sessionId}" is currently busy`);
+    }
+
+    const turnId = `turn_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
+    const existingTranscript = sessionStore.readTranscript(session.sessionId);
+    if (existingTranscript.length === 0 || session.title === 'New session') {
+      sessionStore.update(session.sessionId, { title: makeTitleFromText(text), lastSource: source });
+    } else {
+      sessionStore.update(session.sessionId, { lastSource: source });
+    }
+
+    const userItem = {
+      id: `user_${turnId}`,
+      turnId,
+      kind: 'user',
+      source,
+      text,
+      files: Array.isArray(files) ? files : [],
+      ts: Date.now(),
+    };
+    updateTranscriptItem(session.sessionId, userItem);
+
+    let resolveDone;
+    const donePromise = new Promise((resolve) => {
+      resolveDone = resolve;
+    });
+
+    const effectiveMode = mode || session.modeId || prefsStore.load().mode;
+    const effectiveModel = modelId || session.modelId || prefsStore.load().modelsByAgent[session.agentId] || null;
+
+    const turn = {
+      turnId,
+      sessionId: session.sessionId,
+      agentId: session.agentId,
+      source,
+      mode: effectiveMode,
+      modelId: effectiveModel,
+      startedAt: Date.now(),
+      thoughtStartedAt: null,
+      thoughtText: '',
+      thoughtClosed: false,
+      currentThoughtId: null,
+      currentAssistantId: null,
+      seq: 1,
+      responseText: '',
+      tools: new Map(),
+      touchedFiles: new Map(),
+      status: 'running',
+      error: null,
+      headlessBlockedReason: null,
+      progressListeners: new Set(),
+      donePromise,
+      resolveDone,
+      notifyProgress(message) {
+        const payload = {
+          sessionId: session.sessionId,
+          turnId,
+          message,
+          chars: turn.responseText.length,
+        };
+        for (const fn of turn.progressListeners) {
+          try {
+            fn(payload);
+          } catch {
+            // Ignore listener errors
+          }
+        }
+      },
+    };
+
+    activeTurns.set(session.sessionId, turn);
+    eventBus.push('turn/started', {
+      sessionId: session.sessionId,
+      turnId,
+      agentId: session.agentId,
+      source,
+      title: sessionStore.get(session.sessionId)?.title || session.title,
+    });
+
+    const promptBlocks = [{ type: 'text', text }];
+    for (const relOrAbs of files || []) {
+      const abs = path.isAbsolute(relOrAbs) ? relOrAbs : path.resolve(session.cwd, relOrAbs);
+      promptBlocks.push({
+        type: 'resource_link',
+        uri: pathToFileURL(abs).href,
+        name: path.basename(abs),
+      });
+    }
+
+    (async () => {
+      try {
+        const { conn, acpSessionId } = await ensureAcpSessionBound(session, {
+          modeOverride: effectiveMode,
+          modelOverride: effectiveModel,
+        });
+        const promptRes = await conn.sendPrompt({ acpSessionId, promptBlocks });
+        if (turn.currentThoughtId && !turn.thoughtClosed) {
+          turn.thoughtClosed = true;
+          updateTranscriptItem(session.sessionId, {
+            id: turn.currentThoughtId,
+            turnId,
+            kind: 'thought',
+            text: turn.thoughtText,
+            durationMs: Date.now() - (turn.thoughtStartedAt || turn.startedAt),
+            streaming: false,
+          });
+        }
+        if (turn.currentAssistantId) {
+          updateTranscriptItem(session.sessionId, {
+            id: turn.currentAssistantId,
+            turnId,
+            kind: 'assistant',
+            agentId: session.agentId,
+            text: turn.responseText,
+            streaming: false,
+          });
+        }
+        if (turn.headlessBlockedReason) {
+          turn.status = 'needs_permission';
+          turn.error = `Action requires approval in ACP pane (${turn.headlessBlockedReason}). Open the ACP pane or switch mode to Auto.`;
+        } else if (promptRes?.stopReason === 'cancelled') {
+          turn.status = 'cancelled';
+        } else {
+          turn.status = 'completed';
+        }
+      } catch (err) {
+        turn.status = turn.headlessBlockedReason ? 'needs_permission' : 'error';
+        turn.error = err?.message || String(err);
+        updateTranscriptItem(session.sessionId, {
+          id: `err_${turnId}`,
+          turnId,
+          kind: 'error',
+          text: turn.error,
+          ts: Date.now(),
+        });
+      } finally {
+        activeTurns.delete(session.sessionId);
+        const result = buildTurnResult(turn);
+        lastTurnResults.set(session.sessionId, result);
+        eventBus.push('turn/completed', {
+          sessionId: session.sessionId,
+          turnId,
+          status: result.status,
+          error: result.error || null,
+        });
+        turn.resolveDone(result);
+      }
+    })();
+
+    return turn;
+  }
+
+  function buildTurnResult(turn) {
+    return {
+      status: turn.status,
+      sessionId: turn.sessionId,
+      turnId: turn.turnId,
+      agent: turn.agentId,
+      model: turn.modelId,
+      mode: turn.mode,
+      responseText: turn.responseText,
+      ...(turn.status === 'running' ? { partialOutput: turn.responseText } : {}),
+      touchedFiles: Array.from(turn.touchedFiles.values()).map((f) => ({
+        path: f.path,
+        additions: f.additions || 0,
+        deletions: f.deletions || 0,
+      })),
+      ...(turn.error ? { error: turn.error } : {}),
+    };
+  }
+
+  async function sendUserPrompt({ sessionId, text, files = [], agentId, cwd, modelId, mode } = {}) {
+    const cleaned = String(text || '').trim();
+    if (!cleaned) throw new Error('Prompt text is required');
+
+    let session = sessionId ? sessionStore.get(sessionId) : null;
+    if (!session) {
+      const created = await createSession({ agentId, cwd, modelId, mode, focus: true, persistPrefs: true });
+      session = created.session;
+    } else {
+      focusedSessionId = session.sessionId;
+    }
+
+    const turn = startTurn({
+      session,
+      text: cleaned,
+      files,
+      source: 'user',
+      mode: mode || prefsStore.load().mode,
+      modelId: modelId || session.modelId,
+    });
+    return { sessionId: session.sessionId, turnId: turn.turnId };
+  }
+
+  async function cancelTurn(sessionId) {
+    const rt = sessionRuntime.get(sessionId);
+    if (!rt) return { ok: false };
+    const conn = connections.get(rt.agentId);
+    if (!conn) return { ok: false };
+    await conn.cancel(rt.acpSessionId);
+    return { ok: true };
+  }
+
+  async function waitOnTurn(turn, waitSec = 45, onProgress) {
+    const clampedMs = Math.max(100, Math.min(120_000, (Number(waitSec) || 45) * 1000));
+    if (typeof onProgress === 'function') turn.progressListeners.add(onProgress);
+    let timer = null;
+    try {
+      const result = await Promise.race([
+        turn.donePromise,
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(buildTurnResult(turn)), clampedMs);
+        }),
+      ]);
+      return result;
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (typeof onProgress === 'function') turn.progressListeners.delete(onProgress);
+    }
+  }
+
+  async function delegatePrompt({
+    prompt,
+    agent,
+    model,
+    mode,
+    cwd,
+    sessionId,
+    newSession = false,
+    waitSec = 45,
+    onProgress,
+  } = {}) {
+    const cleaned = String(prompt || '').trim();
+    if (!cleaned) {
+      return { status: 'error', error: 'Prompt is required', responseText: '', touchedFiles: [] };
+    }
+
+    const prefs = prefsStore.load();
+    const ws = workspaceStore.getActiveState();
+    const targetAgent = agent || prefs.agent;
+    const targetCwd = cwd ? path.resolve(cwd) : ws.cwd;
+    const targetMode = mode || prefs.mode;
+    const targetModel = model || prefs.modelsByAgent[targetAgent] || null;
+
+    let session = null;
+
+    if (sessionId) {
+      session = sessionStore.get(sessionId);
+      if (!session) {
+        return { status: 'error', error: `Session not found: ${sessionId}`, responseText: '', touchedFiles: [] };
+      }
+      if (activeTurns.has(session.sessionId)) {
+        return {
+          status: 'error',
+          sessionId: session.sessionId,
+          error: `Session "${session.sessionId}" is currently busy`,
+          responseText: '',
+          touchedFiles: [],
+        };
+      }
+    } else if (!newSession && focusedSessionId) {
+      const focused = sessionStore.get(focusedSessionId);
+      if (
+        focused &&
+        !activeTurns.has(focused.sessionId) &&
+        focused.agentId === targetAgent &&
+        path.resolve(focused.cwd) === targetCwd
+      ) {
+        session = focused;
+      }
+    }
+
+    if (!session) {
+      const created = await createSession({
+        agentId: targetAgent,
+        cwd: targetCwd,
+        modelId: targetModel,
+        mode: targetMode,
+        focus: !focusedSessionId,
+        persistPrefs: false,
+      });
+      session = created.session;
+    }
+
+    const turn = startTurn({
+      session,
+      text: cleaned,
+      source: 'gemini',
+      mode: targetMode,
+      modelId: targetModel,
+    });
+
+    return waitOnTurn(turn, waitSec, onProgress);
+  }
+
+  async function waitForTurn({ sessionId, turnId, waitSec = 45, onProgress } = {}) {
+    const turn = activeTurns.get(sessionId);
+    if (turn && (!turnId || turn.turnId === turnId)) {
+      return waitOnTurn(turn, waitSec, onProgress);
+    }
+    const done = lastTurnResults.get(sessionId);
+    if (done && (!turnId || done.turnId === turnId)) {
+      return done;
+    }
+    return {
+      status: 'error',
+      sessionId,
+      turnId: turnId || null,
+      responseText: '',
+      touchedFiles: [],
+      error: `No active or recent turn found for session "${sessionId}"`,
+    };
+  }
+
+  function readSession({ sessionId, maxTurns = 10 } = {}) {
+    const targetId = sessionId || focusedSessionId || sessionStore.list(workspaceStore.getActiveState().cwd)[0]?.sessionId || null;
+    if (!targetId) {
+      return { session: null, status: 'idle', turns: [], touchedFiles: [] };
+    }
+    const session = sessionStore.get(targetId);
+    if (!session) {
+      return { session: null, status: 'not_found', turns: [], touchedFiles: [] };
+    }
+    const items = sessionStore.readTranscript(targetId);
+    const limit = Math.max(1, Math.min(50, Number(maxTurns) || 10));
+    const trimmed = items.slice(-limit * 4);
+    const touchedFiles = [];
+    const seen = new Set();
+    for (const item of items) {
+      if (item.kind === 'tool' && Array.isArray(item.files)) {
+        for (const f of item.files) {
+          if (!seen.has(f)) {
+            seen.add(f);
+            touchedFiles.push(f);
+          }
+        }
+      }
+    }
+    return {
+      session,
+      status: activeTurns.has(targetId) ? 'running' : 'idle',
+      turns: trimmed,
+      touchedFiles,
+    };
+  }
+
+  function bootstrap() {
+    const workspace = checkWorkspaceChanged();
+    const prefs = prefsStore.load();
+    const agents = agentRegistry.listAgents().map((a) => ({
+      ...a,
+      capabilities: agentMetaCache.get(a.id) || null,
+    }));
+    const sessions = sessionStore.list(workspace.cwd);
+    const activeSession =
+      (focusedSessionId && sessions.find((s) => s.sessionId === focusedSessionId)) ||
+      sessions[0] ||
+      null;
+    if (activeSession && !focusedSessionId) {
+      focusedSessionId = activeSession.sessionId;
+    }
+    const transcript = activeSession ? sessionStore.readTranscript(activeSession.sessionId) : [];
+    return {
+      workspace,
+      agents,
+      prefs,
+      sessions,
+      activeSession,
+      transcript,
+      pendingPermissions: eventBus.listPendingPermissions(),
+      backgroundRuns: listBackgroundRuns(),
+      seq: eventBus.getSeq(),
+    };
+  }
+
+  async function poll({ afterSeq = 0, timeoutMs = 12_000, viewId = 'default' } = {}) {
+    checkWorkspaceChanged();
+    const polled = await eventBus.poll(afterSeq, timeoutMs, viewId);
+    const workspace = checkWorkspaceChanged();
+    return {
+      ...polled,
+      backgroundRuns: listBackgroundRuns(),
+      workspace,
+    };
+  }
+
+  function setWorkspaceOverride({ cwd, followActive } = {}) {
+    const workspace = followActive ? workspaceStore.clearManualPin() : workspaceStore.setManualPin(cwd);
+    const sessions = sessionStore.list(workspace.cwd);
+    eventBus.push('workspace/changed', {
+      cwd: workspace.cwd,
+      workspacePaths: workspace.workspacePaths,
+      conversationId: workspace.conversationId,
+      workspace,
+    });
+    return { workspace, sessions };
+  }
+
+  function close() {
+    for (const conn of connections.values()) {
+      conn.close();
+    }
+    connections.clear();
+    sessionRuntime.clear();
+  }
+
+  return {
+    bootstrap,
+    probeAgent,
+    createSession,
+    openSession,
+    deleteSession,
+    configureSession,
+    sendUserPrompt,
+    cancelTurn,
+    delegatePrompt,
+    waitForTurn,
+    readSession,
+    poll,
+    setWorkspaceOverride,
+    close,
+  };
+}
