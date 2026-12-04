@@ -7,6 +7,9 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 ### Added
 - GitHub Issues workflow CLI (`scripts/gh-issues.mjs`) and mandatory post-fix documentation commit rules in `AGENTS.md`.
 
+### Performance
+- Coalesced streaming transcript writes with an in-memory cache (250 ms debounce, flushed on turn boundaries and shutdown), moved session `updatedAt` bumps to turn boundaries, and switched thought/assistant chunk events to lightweight `session/delta` payloads (`#1`, `669e37d`).
+
 ## [0.1.0] - 2026-12-05
 
 ### Added
