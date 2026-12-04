@@ -16,6 +16,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 - Stripped ~40 unused zod v4 locales from `dist/app.html` via an esbuild stub plugin in `build.mjs` (English only) and replaced the direct `zod` import in `src/ui/App.tsx` with the SDK `ResultSchema`; bundle shrank from 834,457 to 571,648 bytes and the build test budget tightened to 620 KB (`#14`).
 
 ### Fixed
+- Wrapped `onSwitchWorkspaceNow` in `src/ui/App.tsx` (`() => refreshBootstrap(null)`) so clicking "Switch" no longer passes a React `MouseEvent` as `overrideCwd` (`#6`, `19c4bf7`).
 - Added `oldestSeq` and `truncated` indicators to `EventBus.poll()` / `acp_poll` and forced UI re-bootstrap in `src/ui/App.tsx` whenever the event ring drops events behind the client cursor (`#2`, `5363ba5`).
 - Invalidated `agentMetaCache` on ACP child process exit and hub shutdown so models, modes, and commands re-probe cleanly after restarts (`#3`, `3a2b95c`).
 - Closed temporary ACP probe sessions (`AcpConnection.closeSession`) immediately after reading capabilities in `probeAgent` (`#4`, `e20e683`).
