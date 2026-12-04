@@ -355,11 +355,17 @@ export function App() {
     };
   }, [isConnected, app, bootstrapped, callTool, refreshBootstrap]);
 
+  // Bumped only by user-initiated session switches so the composer takes focus then,
+  // and never on bootstrap or poll-driven session changes (#23).
+  const [composerFocusSeq, setComposerFocusSeq] = useState(0);
+  const requestComposerFocus = () => setComposerFocusSeq((n) => n + 1);
+
   const handleSelectSession = async (sessionId: string) => {
     try {
       const opened = await callTool<any>('acp_session_open', { sessionId });
       setActiveSession(opened.session);
       setTranscript(opened.transcript || []);
+      requestComposerFocus();
       if (opened.agentError) setErrorBanner(opened.agentError);
       if (opened.capabilities) {
         setAgentCaps((prev) => ({ ...prev, [opened.session.agentId]: opened.capabilities }));
@@ -379,6 +385,7 @@ export function App() {
       setActiveSession(created.session);
       setTranscript([]);
       setSessions((prev) => [created.session, ...prev.filter((s) => s.sessionId !== created.session.sessionId)]);
+      requestComposerFocus();
       if (created.agentError) setErrorBanner(created.agentError);
       if (created.capabilities) {
         setAgentCaps((prev) => ({ ...prev, [created.session.agentId]: created.capabilities }));
@@ -434,6 +441,7 @@ export function App() {
         if (created.agentError) setErrorBanner(created.agentError);
       }
       probeAgentCaps(agentId, workspace.cwd);
+      requestComposerFocus();
     } catch (err: any) {
       setErrorBanner(err?.message || 'Failed to switch agent');
     }
@@ -706,7 +714,7 @@ export function App() {
         onSelectModel={handleSelectModel}
         onSelectMode={handleSelectMode}
         onSearchFiles={handleSearchFiles}
-        focusKey={activeSession?.sessionId || null}
+        focusSeq={composerFocusSeq}
       />
 
       {toast && <div className="toast">{toast}</div>}

@@ -150,8 +150,16 @@ test('session switch resets transcript scroll and focuses composer (#23)', () =>
   const a = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
   assert.match(t, /sessionKey/);
   assert.match(t, /stickyRef\.current = true[\s\S]{0,400}\[sessionKey\]/, 'sessionKey effect must reset sticky flag');
-  assert.match(c, /focusKey/);
-  assert.match(c, /textareaRef\.current\?\.focus\(\)[\s\S]{0,60}\[focusKey\]/);
   assert.match(a, /sessionKey=\{activeSession\?\.sessionId/);
-  assert.match(a, /focusKey=\{activeSession\?\.sessionId/);
+
+  // Composer focus must follow only user-initiated switches, never poll-driven
+  // session changes (Gemini delegation, workspace sync) or first mount, which
+  // would steal keyboard focus from Antigravity's own chat (#23 follow-up).
+  assert.doesNotMatch(a, /focusKey=\{activeSession/, 'composer focus must not track activeSession directly');
+  assert.match(a, /focusSeq=\{composerFocusSeq\}/);
+  for (const handler of ['handleSelectSession', 'handleNewSession', 'handleSelectAgent']) {
+    const body = a.slice(a.indexOf(`const ${handler} = async`), a.indexOf(`const ${handler} = async`) + 2000);
+    assert.match(body, /requestComposerFocus\(\)/, `${handler} must request composer focus`);
+  }
+  assert.match(c, /if \(!focusSeq\) return;\s*textareaRef\.current\?\.focus\(\);\s*\}, \[focusSeq\]\)/, 'no focus on mount (focusSeq 0)');
 });

@@ -17,7 +17,8 @@ interface ComposerProps {
   onSelectModel: (modelId: string) => void;
   onSelectMode: (modeId: string) => void;
   onSearchFiles: (query: string) => Promise<string[]>;
-  focusKey?: string | null;
+  /** Increment to focus the textarea; 0 (initial) never focuses. */
+  focusSeq?: number;
 }
 
 const CANONICAL_MODES: AgentMode[] = [
@@ -41,7 +42,7 @@ export function Composer({
   onSelectModel,
   onSelectMode,
   onSearchFiles,
-  focusKey,
+  focusSeq = 0,
 }: ComposerProps) {
   const [text, setText] = useState('');
   const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
@@ -59,9 +60,12 @@ export function Composer({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
+  // Focus only on explicit user-initiated session switches (focusSeq > 0), never on
+  // mount or poll-driven changes, so the pane does not steal focus from Antigravity's chat.
   useEffect(() => {
+    if (!focusSeq) return;
     textareaRef.current?.focus();
-  }, [focusKey]);
+  }, [focusSeq]);
 
   useEffect(() => {
     const el = textareaRef.current;
