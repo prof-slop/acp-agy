@@ -2,7 +2,9 @@ import { useEffect, useRef } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { nextIndex } from './menuNav';
 
-const ITEM_SELECTOR = '[role="menuitem"], [role="menuitemradio"]';
+const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemradio"]';
+// Dialog popovers (forms) mark arrow-navigable buttons with data-nav-item instead of menu roles.
+const DIALOG_ITEM_SELECTOR = '[data-nav-item]';
 const ACTIVE_SELECTOR = '[aria-checked="true"], [data-active="true"]';
 
 function isTextEntry(el: EventTarget | null): boolean {
@@ -22,8 +24,8 @@ function isDisabled(el: HTMLElement): boolean {
  *   <button {...m.triggerProps} />
  *   {open && <div {...m.menuProps}> <button role="menuitem" /> ... </div>}
  *
- * - triggerProps: ref, aria-haspopup="menu", aria-expanded
- * - menuProps: ref, role="menu", onKeyDown (ArrowUp/Down/Home/End, Tab)
+ * - triggerProps: ref, aria-haspopup=kind ("menu" | "dialog"), aria-expanded
+ * - menuProps: ref, role=kind, onKeyDown (ArrowUp/Down/Home/End, Tab)
  * - On open, focuses the active ([aria-checked=true] / [data-active=true]) or first enabled item.
  * - Escape (document-level while open) closes and returns focus to the trigger.
  * - Tab closes, returning focus to the trigger so the natural tab order continues.
@@ -34,19 +36,26 @@ export function useMenuKeyboard({
   open,
   onClose,
   closeOnTab = true,
+  kind = 'menu',
 }: {
   open: boolean;
   onClose: () => void;
   /** Set false for menus holding a form (workspace popover) so Tab moves between its controls. */
   closeOnTab?: boolean;
+  /**
+   * 'menu' (default) for plain option lists. 'dialog' for popovers holding form controls
+   * (workspace path input): role="dialog", aria-haspopup="dialog", items found via data-nav-item.
+   */
+  kind?: 'menu' | 'dialog';
 }) {
+  const itemSelector = kind === 'dialog' ? DIALOG_ITEM_SELECTOR : MENU_ITEM_SELECTOR;
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   const getItems = (): HTMLElement[] =>
-    menuRef.current ? Array.from(menuRef.current.querySelectorAll<HTMLElement>(ITEM_SELECTOR)) : [];
+    menuRef.current ? Array.from(menuRef.current.querySelectorAll<HTMLElement>(itemSelector)) : [];
 
   useEffect(() => {
     if (!open) return;
@@ -88,12 +97,12 @@ export function useMenuKeyboard({
     menuRef,
     triggerProps: {
       ref: triggerRef,
-      'aria-haspopup': 'menu' as const,
+      'aria-haspopup': kind,
       'aria-expanded': open,
     },
     menuProps: {
       ref: menuRef,
-      role: 'menu' as const,
+      role: kind,
       tabIndex: -1,
       onKeyDown,
     },

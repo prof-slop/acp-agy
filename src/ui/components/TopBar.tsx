@@ -49,6 +49,8 @@ export function TopBar({
     open: openMenu === 'workspace',
     onClose: () => setOpenMenu(null),
     closeOnTab: false,
+    // Contains a path input and Pin button, so it is a dialog rather than a menu (#22).
+    kind: 'dialog',
   });
 
   useEffect(() => {
@@ -247,8 +249,7 @@ export function TopBar({
                     <button
                       key={p}
                       type="button"
-                      role="menuitem"
-                      tabIndex={-1}
+                      data-nav-item
                       data-active={p === workspace.cwd ? 'true' : undefined}
                       className={`popover-item ${p === workspace.cwd ? 'active' : ''}`}
                       onClick={() => {

@@ -33,7 +33,8 @@ test('popovers expose menu ARIA roles and keyboard handling; session rows ignore
   const hook = readFileSync(path.resolve('src/ui/hooks/useMenuKeyboard.ts'), 'utf8');
   assert.match(hook, /aria-haspopup/);
   assert.match(hook, /aria-expanded/);
-  assert.match(hook, /role: 'menu'/);
+  assert.match(hook, /kind = 'menu'/, 'menu is the default popover kind');
+  assert.match(hook, /role: kind/);
   assert.match(hook, /Escape/);
   assert.match(hook, /Tab/);
   assert.match(hook, /isTextEntry/, 'must not hijack typing in text inputs');
@@ -49,4 +50,20 @@ test('popovers expose menu ARIA roles and keyboard handling; session rows ignore
   const row = top.match(/<button[^>]*popover-item-hit[\s\S]*?<\/button>/);
   assert.ok(row, 'session row activation button exists');
   assert.doesNotMatch(row[0], /popover-delete/, 'delete controls must not be nested in the row button');
+});
+
+test('workspace popover is a dialog, not a menu, because it contains a form (#22 follow-up)', () => {
+  const hook = readFileSync(path.resolve('src/ui/hooks/useMenuKeyboard.ts'), 'utf8');
+  const top = readFileSync(path.resolve('src/ui/components/TopBar.tsx'), 'utf8');
+  assert.match(hook, /kind\?: 'menu' \| 'dialog'/, 'hook supports a dialog kind');
+  assert.match(hook, /'aria-haspopup': kind/);
+  const wsCall = top.match(/const workspaceMenu = useMenuKeyboard\(\{[\s\S]*?\}\);/);
+  assert.ok(wsCall, 'workspace menu hook call exists');
+  assert.match(wsCall[0], /kind: 'dialog'/);
+  // Recent-workspace buttons sit inside a dialog: no menuitem role, and they stay in the Tab order.
+  const recent = top.slice(top.indexOf('Recent workspaces'));
+  const recentBtn = recent.match(/<button[\s\S]*?>/)[0];
+  assert.doesNotMatch(recentBtn, /role="menuitem"/);
+  assert.doesNotMatch(recentBtn, /tabIndex=\{-1\}/);
+  assert.match(recentBtn, /data-nav-item/);
 });
