@@ -5,7 +5,21 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+// zod v4 ships ~40 locale bundles (~265KB). The UI only needs English, which zod
+// registers itself via `../locales/en.js`, so replace the locales index with an en-only stub.
+const zodLocalesStubPlugin = {
+  name: 'zod-locales-en-only',
+  setup(b) {
+    b.onLoad({ filter: /zod[\\/]v4[\\/]locales[\\/]index\.js$/ }, (args) => ({
+      contents: 'export { default as en } from "./en.js";',
+      resolveDir: path.dirname(args.path),
+      loader: 'js',
+    }));
+  },
+};
+
 const result = await build({
+  plugins: [zodLocalesStubPlugin],
   entryPoints: [path.join(__dirname, 'src', 'ui', 'main.tsx')],
   bundle: true,
   minify: true,

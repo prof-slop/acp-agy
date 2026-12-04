@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp, useHostStyles } from '@modelcontextprotocol/ext-apps/react';
-import { z } from 'zod';
+import { ResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { TopBar } from './components/TopBar';
 import { StatusStrip } from './components/StatusStrip';
 import { Transcript } from './components/Transcript';
@@ -576,7 +576,7 @@ export function App() {
           method: 'com.google.antigravity/toggle-aux-pane',
           params: { tabType: 'fileView', uri: toFileUri(filePath, workspace.cwd) },
         },
-        z.object({ isError: z.boolean().optional() }).passthrough(),
+        ResultSchema,
       );
       if (res?.isError) showToast('Could not open file in side pane');
     } catch {
