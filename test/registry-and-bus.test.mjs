@@ -113,3 +113,18 @@ test('EventBus poll timeout still resolves with no events when wake delay is set
   const polled = await bus.poll(0, 60, 'v-timeout');
   assert.equal(polled.events.length, 0);
 });
+
+test('EventBus prunes stale entries from pollerLastSeen after pollerTtlMs (#10)', async () => {
+  const bus = createEventBus({ pollerTtlMs: 120 });
+  bus.markPollerSeen('stale-view-1');
+  bus.markPollerSeen('stale-view-2');
+  assert.equal(bus.getPollerCount(), 2);
+
+  await new Promise((r) => setTimeout(r, 160));
+  bus.markPollerSeen('fresh-view');
+  assert.equal(bus.getPollerCount(), 1);
+
+  await new Promise((r) => setTimeout(r, 160));
+  assert.equal(bus.hasActiveUiPoller(50), false);
+  assert.equal(bus.getPollerCount(), 0);
+});

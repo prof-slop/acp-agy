@@ -573,6 +573,7 @@ export function createAcpHub({
       cancelTurn(sessionId).catch(() => {});
     }
     sessionRuntime.delete(sessionId);
+    lastTurnResults.delete(sessionId);
     if (focusedSessionId === sessionId) focusedSessionId = null;
     const res = sessionStore.delete(sessionId);
     eventBus.push('session/deleted', { sessionId });

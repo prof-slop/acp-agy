@@ -305,3 +305,20 @@ test('probeAgent closes temporary ACP probe sessions instead of leaking them (#4
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('deleteSession prunes lastTurnResults so waitForTurn no longer returns deleted session results (#10)', async () => {
+  const ctx = makeTestEnv();
+  try {
+    const res = await ctx.hub.delegatePrompt({ prompt: 'ephemeral turn', waitSec: 5 });
+    assert.equal(res.status, 'completed');
+    const cached = await ctx.hub.waitForTurn({ sessionId: res.sessionId, turnId: res.turnId, waitSec: 1 });
+    assert.equal(cached.status, 'completed');
+
+    ctx.hub.deleteSession(res.sessionId);
+    const afterDelete = await ctx.hub.waitForTurn({ sessionId: res.sessionId, turnId: res.turnId, waitSec: 1 });
+    assert.equal(afterDelete.status, 'error');
+    assert.match(afterDelete.error, /No active or recent turn found/);
+  } finally {
+    ctx.cleanup();
+  }
+});

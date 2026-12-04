@@ -2,7 +2,7 @@
 // Everything else (permissions, agent status, turn lifecycle, session changes) wakes pollers immediately.
 const COALESCED_EVENT_TYPES = new Set(['session/delta', 'session/item']);
 
-export function createEventBus({ maxEvents = 1000, wakeDelayMs = 40 } = {}) {
+export function createEventBus({ maxEvents = 1000, wakeDelayMs = 40, pollerTtlMs = 5 * 60_000 } = {}) {
   let seq = 0;
   let nextPermId = 1;
   const events = [];
@@ -40,17 +40,33 @@ export function createEventBus({ maxEvents = 1000, wakeDelayMs = 40 } = {}) {
     return seq;
   }
 
+  function pruneStalePollers(now = Date.now()) {
+    const ttl = Math.max(50, Number(pollerTtlMs) || 5 * 60_000);
+    const cutoff = now - ttl;
+    for (const [key, ts] of pollerLastSeen.entries()) {
+      if (ts < cutoff) pollerLastSeen.delete(key);
+    }
+  }
+
   function markPollerSeen(viewId = 'default') {
+    const now = Date.now();
+    pruneStalePollers(now);
     const key = String(viewId || 'default');
-    pollerLastSeen.set(key, Date.now());
+    pollerLastSeen.set(key, now);
   }
 
   function hasActiveUiPoller(windowMs = 15_000) {
-    const cutoff = Date.now() - Math.max(100, Number(windowMs) || 15_000);
+    const now = Date.now();
+    pruneStalePollers(now);
+    const cutoff = now - Math.max(100, Number(windowMs) || 15_000);
     for (const ts of pollerLastSeen.values()) {
       if (ts >= cutoff) return true;
     }
     return false;
+  }
+
+  function getPollerCount() {
+    return pollerLastSeen.size;
   }
 
   function push(type, payload = {}) {
@@ -203,6 +219,7 @@ export function createEventBus({ maxEvents = 1000, wakeDelayMs = 40 } = {}) {
     getSeq,
     markPollerSeen,
     hasActiveUiPoller,
+    getPollerCount,
     enqueuePermission,
     respondPermission,
     cancelSessionPermissions,
