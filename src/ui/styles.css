@@ -449,11 +449,16 @@ button:disabled {
 
 .transcript {
   flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   padding: 14px 14px 18px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.transcript > * {
+  flex-shrink: 0;
 }
 
 .jump-latest-pill {
@@ -705,6 +710,7 @@ button:disabled {
 }
 
 .code-block {
+  flex-shrink: 0;
   margin: 8px 0;
   border-radius: 8px;
   border: 1px solid var(--border);

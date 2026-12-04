@@ -289,10 +289,32 @@ export function Transcript({
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     const atBottom = distance <= 36;
     stickyRef.current = atBottom;
-    if (atBottom) {
-      setShowJumpPill(false);
+    setShowJumpPill(!atBottom);
+  }, []);
+
+  const unpinAutoScroll = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    programmaticScrollRef.current = false;
+    stickyRef.current = false;
+    const el = scrollRef.current;
+    if (el && el.scrollHeight - el.scrollTop - el.clientHeight > 36) {
+      setShowJumpPill(true);
     }
   }, []);
+
+  const handleWheel = useCallback(
+    (e: React.WheelEvent<HTMLElement>) => {
+      if (e.deltaY < 0) unpinAutoScroll();
+    },
+    [unpinAutoScroll],
+  );
+
+  const handleTouchStart = useCallback(() => {
+    unpinAutoScroll();
+  }, [unpinAutoScroll]);
 
   const jumpToLatest = useCallback(() => {
     stickyRef.current = true;
@@ -355,7 +377,13 @@ export function Transcript({
   if (items.length === 0) {
     return (
       <div className="transcript-wrap">
-        <main className="transcript" ref={scrollRef} onScroll={handleScroll}>
+        <main
+        className="transcript"
+        ref={scrollRef}
+        onScroll={handleScroll}
+        onWheel={handleWheel}
+        onTouchStart={handleTouchStart}
+      >
           <div className="empty-state">
             <h2 className="empty-title">{activeAgentName} in {workspaceName}</h2>
             <p className="empty-sub">Type a prompt below — @ to attach files, / for agent commands.</p>
@@ -369,7 +397,13 @@ export function Transcript({
 
   return (
     <div className="transcript-wrap">
-      <main className="transcript" ref={scrollRef} onScroll={handleScroll}>
+      <main
+        className="transcript"
+        ref={scrollRef}
+        onScroll={handleScroll}
+        onWheel={handleWheel}
+        onTouchStart={handleTouchStart}
+      >
         {blocks.map((block) => {
           if (block.type === 'tool-group') {
             return (
