@@ -51,7 +51,7 @@ function splitLabels(raw) {
     .filter(Boolean);
 }
 
-export function buildGhArgs({ command, positionals = [], flags = {} }) {
+export function buildGhArgs({ command, positionals = [], flags = {} }, { isTTY = true } = {}) {
   const repoArgs = flags.repo ? ['--repo', String(flags.repo)] : [];
 
   if (command === 'list') {
@@ -68,6 +68,11 @@ export function buildGhArgs({ command, positionals = [], flags = {} }) {
   if (command === 'view') {
     const num = positionals[0];
     if (!num) throw new Error('Missing issue number for "view".');
+    // Without a TTY, `gh issue view --comments` prints only comments (nothing for
+    // issues without comments), so fetch JSON and format it ourselves.
+    if (!isTTY) {
+      return ['issue', 'view', String(num), ...repoArgs, '--json', 'number,title,state,labels,body,comments,url'];
+    }
     return ['issue', 'view', String(num), ...repoArgs, '--comments'];
   }
 
@@ -104,6 +109,17 @@ export function buildGhArgs({ command, positionals = [], flags = {} }) {
   }
 
   throw new Error(`Unsupported command: ${command}`);
+}
+
+export function formatIssueView(issue) {
+  const labels = (issue.labels || []).map((l) => l.name).join(', ');
+  const lines = [`#${issue.number} ${issue.title}`, `State: ${issue.state}`, `Labels: ${labels || '(none)'}`];
+  if (issue.url) lines.push(`URL: ${issue.url}`);
+  lines.push('', issue.body ? issue.body : '(no description)');
+  for (const c of issue.comments || []) {
+    lines.push('', `--- ${c.author?.login || 'unknown'} commented${c.createdAt ? ` on ${c.createdAt}` : ''} ---`, c.body || '');
+  }
+  return lines.join('\n');
 }
 
 function runGh(args) {
@@ -161,8 +177,19 @@ if (isEntrypoint(import.meta.url)) {
     process.exit(0);
   }
   try {
-    const ghArgs = buildGhArgs(parsed);
-    runGh(ghArgs);
+    const isTTY = Boolean(process.stdout.isTTY);
+    const ghArgs = buildGhArgs(parsed, { isTTY });
+    if (parsed.command === 'view' && !isTTY) {
+      const res = spawnSync('gh', ghArgs, { encoding: 'utf8' });
+      if (res.error) throw res.error;
+      if (res.status !== 0) {
+        process.stderr.write(res.stderr || '');
+        process.exit(res.status ?? 1);
+      }
+      console.log(formatIssueView(JSON.parse(res.stdout)));
+    } else {
+      runGh(ghArgs);
+    }
   } catch (err) {
     console.error(err.message || String(err));
     process.exit(1);
