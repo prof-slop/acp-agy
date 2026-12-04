@@ -1,0 +1,79 @@
+#!/usr/bin/env node
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const MAX_RECENT = 10;
+
+function normalizeString(value) {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function normalizePathList(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    const cleaned = normalizeString(item);
+    if (cleaned && !seen.has(cleaned)) {
+      seen.add(cleaned);
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+
+export function syncWorkspacePayload(payload, dataDir) {
+  const dir = normalizeString(dataDir);
+  if (!dir || !payload || typeof payload !== 'object') return false;
+
+  const workspacePaths = normalizePathList(payload.workspacePaths);
+  const cwd = normalizeString(payload.cwd) || workspacePaths[0] || null;
+  if (!cwd) return false;
+
+  const conversationId = normalizeString(payload.conversationId);
+  const filePath = path.join(dir, 'active-workspace.json');
+
+  let existingRecent = [];
+  try {
+    if (existsSync(filePath)) {
+      const prev = JSON.parse(readFileSync(filePath, 'utf8'));
+      if (Array.isArray(prev?.recentWorkspaces)) {
+        existingRecent = normalizePathList(prev.recentWorkspaces);
+      }
+    }
+  } catch {
+    existingRecent = [];
+  }
+
+  const recentWorkspaces = [cwd, ...existingRecent.filter((p) => p !== cwd)].slice(0, MAX_RECENT);
+  const record = {
+    cwd,
+    workspacePaths: workspacePaths.length > 0 ? workspacePaths : [cwd],
+    conversationId,
+    updatedAt: Date.now(),
+    recentWorkspaces,
+  };
+
+  mkdirSync(dir, { recursive: true });
+  const tmp = `${filePath}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(record, null, 2), 'utf8');
+  renameSync(tmp, filePath);
+  return true;
+}
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+if (isMain) {
+  try {
+    const raw = readFileSync(0, 'utf8').trim();
+    if (raw) {
+      const payload = JSON.parse(raw);
+      const dataDir = process.env.PLUGIN_DATA || process.env.ACP_AGY_DATA_DIR || '';
+      syncWorkspacePayload(payload, dataDir);
+    }
+  } catch {
+    // Never fail or block the Antigravity agent loop.
+  }
+  process.stdout.write('{}\n');
+  process.exit(0);
+}

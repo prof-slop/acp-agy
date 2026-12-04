@@ -1,18 +1,28 @@
 {
-  "name": "antigravity-codex-panel",
+  "name": "acp-agy",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Antigravity MCP App plugin providing an interactive side-pane and sidebar Codex panel backed by codex app-server.",
+  "description": "Antigravity-native multi-agent ACP side-pane and sidebar plugin supporting Claude Code, Codex, OpenCode, and custom ACP agents.",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "install:plugin": "node scripts/install-plugin.mjs"
   },
   "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "^0.114.0",
+    "@agentclientprotocol/codex-acp": "^2.13.0",
+    "@agentclientprotocol/sdk": "^2.12.1",
     "@modelcontextprotocol/ext-apps": "^1.7.5",
-    "@modelcontextprotocol/sdk": "^1.27.1"
+    "@modelcontextprotocol/sdk": "^1.27.1",
+    "marked": "^15.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
   },
   "devDependencies": {
-    "esbuild": "^0.28.0"
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "esbuild": "^0.28.0",
+    "typescript": "^5.8.0"
   }
 }

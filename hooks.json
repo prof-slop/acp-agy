@@ -1,0 +1,18 @@
+{
+  "acp-workspace-sync": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./scripts/sync-workspace-hook.mjs",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./scripts/sync-workspace-hook.mjs",
+        "timeout": 5
+      }
+    ]
+  }
+}

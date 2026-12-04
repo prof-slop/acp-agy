@@ -1,11 +1,10 @@
 {
   "mcpServers": {
-    "codex_panel": {
+    "acp_panel": {
       "command": "node",
-      "args": ["${PLUGIN_ROOT}/server.mjs"],
+      "args": ["${PLUGIN_ROOT}/src/server/index.mjs"],
       "env": {
-        "CODEX_PANEL_DATA_DIR": "${PLUGIN_DATA}",
-        "CODEX_BIN": "/opt/homebrew/bin/codex"
+        "ACP_AGY_DATA_DIR": "${PLUGIN_DATA}"
       }
     }
   }
