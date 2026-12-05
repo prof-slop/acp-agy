@@ -12,7 +12,8 @@
     "test": "node --test test/*.test.mjs",
     "install:plugin": "node scripts/install-plugin.mjs",
     "issues": "node scripts/gh-issues.mjs",
-    "acp": "node scripts/acp-run.mjs"
+    "acp": "node scripts/acp-run.mjs",
+    "dogfood:ui": "node scripts/dogfood-ui.mjs"
   },
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "^0.114.0",
