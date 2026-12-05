@@ -69,6 +69,8 @@ npm test             # Run unit, mock-ACP, hook, MCP server, and bundle tests
 npm run dogfood:ui   # Launch local Antigravity-emulating MCP-App host on http://127.0.0.1:4317
 ```
 
+The mock agent used by dogfood mode reacts to prompt triggers: `[tools:N]` (N tool-call bursts across read/edit/execute/search), `[think:long]` (~3.6 s multi-paragraph thought stream), `[fail]` (one tool ends `failed`; combines with `[tools:N]`), plus `[ask]`, `[write:path]`, `[slow:ms]`, `[crash]`. It also advertises an `effort` (`thought_level`) select option.
+
 ## Architecture
 
 - `plugin.json`, `mcp_config.json`, `hooks.json`, `rules/AGENTS.md` — Antigravity plugin bundle metadata, stdio MCP server config, workspace sync hooks, and Gemini delegation rules.
