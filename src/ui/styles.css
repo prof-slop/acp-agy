@@ -1524,3 +1524,19 @@ button:disabled {
 .tool-elapsed { font-family: var(--font-mono); font-size: 10.5px; color: var(--fg-3); }
 .tool-item.failed > .tool-summary { background: var(--danger-bg); }
 .tool-item.failed .tool-path-base { color: var(--danger); }
+
+/* #49 single-row composer: pills never wrap at 360px; Model, then Agent, truncate first */
+.composer-pills {
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+  gap: 3px;
+  min-width: 0;
+}
+.composer-pills > .ctrl-pill { flex: 0 0 auto; gap: 3px; }
+.composer-pills > .ctrl-pill--shrink { flex: 0 0 auto; max-width: 42%; min-width: 0; }
+.composer-pills > .ctrl-pill--shrink-first { flex: 0 3 auto; min-width: 0; }
+.ctrl-pill--shrink-first { flex: 0 3 auto; }
+.ctrl-pill--shrink .ctrl-pill-label { min-width: 2.5em; }
+.ctrl-pill--shrink-first .ctrl-pill-label { min-width: 1.5em; }
+.ctrl-pill.ctrl-pill--quiet { padding-inline: 5px; }
+.composer-bar > .send-btn { flex: 0 0 auto; }

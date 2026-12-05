@@ -370,8 +370,8 @@ test('composer popovers clamp inside .composer-card and truncate pills/descripti
   try {
     const modelBtn = h.findOne((n) => n.type === 'button' && n.props?.title === longName);
     assert.ok(modelBtn, 'model pill must carry full model name in title');
-    const labelSpan = h.findOne((n) => n.type === 'span' && n.props?.className === 'ctrl-pill-label');
-    assert.equal(labelSpan?.props?.children, longName);
+    const labels = h.findAll((n) => n.type === 'span' && n.props?.className === 'ctrl-pill-label').map((n) => n.props.children);
+    assert.ok(labels.includes(longName), 'model name renders in a truncating ctrl-pill-label');
 
     // Open Mode popover and verify full mode description without slice(0, 26).
     const modeBtn = h.findOne((n) => n.type === 'button' && String(n.props?.className || '').includes('ctrl-pill') && !n.props?.title);
@@ -701,4 +701,28 @@ test('send button exposes empty/ready classes; model and mode pills share the qu
   assert.match(css, /\.send-btn\.ready\s*\{[^}]*var\(--accent\)/);
   assert.match(css, /\.ctrl-pill\.ctrl-pill--quiet\s*\{[^}]*var\(--fg-3\)/);
   assert.match(css, /\.starter-chip:focus-visible[\s\S]*?outline: 2px solid var\(--accent\)/);
+});
+
+test('composer pills stay on one row at 360px: agent/model labels shrink, effort/mode keep size (#49)', async () => {
+  const h = await mountComposerHarness({
+    ...baseProps46,
+    effort: { configId: 'effort', name: 'Effort', currentValue: 'medium', options: [{ id: 'medium', name: 'Medium' }] },
+  });
+  try {
+    const pills = h.findAll((n) => n.type === 'button' && /ctrl-pill/.test(n.props.className || ''));
+    assert.equal(pills.length, 4);
+    assert.match(pills[0].props.className, /ctrl-pill--shrink/, 'agent pill can shrink');
+    assert.match(pills[1].props.className, /ctrl-pill--shrink-first/, 'model pill shrinks first');
+    assert.doesNotMatch(pills[2].props.className, /shrink/, 'effort pill keeps its size');
+    assert.doesNotMatch(pills[3].props.className, /shrink/, 'mode pill keeps its size');
+    const agentLabel = h.findOne((n) => n.type === 'span' && n.props.className === 'ctrl-pill-label' && n.props.children === 'Claude Code');
+    assert.ok(agentLabel, 'agent name truncates via ctrl-pill-label');
+  } finally {
+    h.cleanup();
+  }
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+  const block = css.slice(css.indexOf('/* #49 single-row composer'));
+  assert.ok(block.length > 30, '#49 CSS block exists');
+  assert.match(block, /\.composer-pills\s*\{[^}]*flex-wrap:\s*nowrap/);
+  assert.match(block, /\.ctrl-pill--shrink-first\s*\{[^}]*flex:\s*0 3 auto/);
 });

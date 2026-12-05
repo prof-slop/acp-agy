@@ -465,12 +465,13 @@ export function Composer({
             {/* Agent Picker */}
             <button
               type="button"
-              className="ctrl-pill"
+              className="ctrl-pill ctrl-pill--shrink"
+              title={activeAgent?.name || 'Agent'}
               {...agentMenu.triggerProps}
               onClick={() => setOpenMenu(openMenu === 'agent' ? null : 'agent')}
             >
               <span className={`dot ${activeAgent?.id || ''}`} />
-              <span>{activeAgent?.name || 'Agent'}</span>
+              <span className="ctrl-pill-label">{activeAgent?.name || 'Agent'}</span>
               <span className="chevron">▾</span>
             </button>
 
@@ -478,7 +479,7 @@ export function Composer({
             {models.length > 0 && (
               <button
                 type="button"
-                className="ctrl-pill ctrl-pill--quiet"
+                className="ctrl-pill ctrl-pill--quiet ctrl-pill--shrink-first"
                 title={activeModel?.name || 'Default model'}
                 {...modelMenu.triggerProps}
                 onClick={() => setOpenMenu(openMenu === 'model' ? null : 'model')}
