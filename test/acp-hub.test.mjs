@@ -281,6 +281,63 @@ test('poll detects active-workspace.json changes and emits workspace/changed unl
   }
 });
 
+test('workspace/changed reports cwdChanged and conversationChanged for same-project switches and overrides (#55)', async () => {
+  const ctx = makeTestEnv();
+  const writeActive = (cwd, conversationId) =>
+    writeFileSync(
+      path.join(ctx.dataDir, 'active-workspace.json'),
+      JSON.stringify({
+        cwd,
+        workspacePaths: [cwd],
+        conversationId,
+        updatedAt: Date.now(),
+        recentWorkspaces: [cwd],
+      }),
+    );
+  try {
+    const initial = await ctx.hub.poll({ afterSeq: 0, timeoutMs: 40, viewId: 'v55' });
+
+    // Establish a baseline observation for repoA.
+    writeActive(ctx.repoA, 'conv-55a');
+    const baseline = await ctx.hub.poll({ afterSeq: initial.seq, timeoutMs: 200, viewId: 'v55' });
+    assert.ok(baseline.events.some((e) => e.type === 'workspace/changed'));
+
+    // Same project, different Antigravity conversation: cwd did not change.
+    writeActive(ctx.repoA, 'conv-55b');
+    const sameProject = await ctx.hub.poll({ afterSeq: baseline.seq, timeoutMs: 200, viewId: 'v55' });
+    const sameEvt = sameProject.events.find((e) => e.type === 'workspace/changed');
+    assert.ok(sameEvt, 'same-project conversation switch must still emit workspace/changed');
+    assert.equal(sameEvt.payload.cwdChanged, false);
+    assert.equal(sameEvt.payload.conversationChanged, true);
+
+    // Cross-project switch: cwd changed as well.
+    writeActive(ctx.repoB, 'conv-55c');
+    const crossProject = await ctx.hub.poll({ afterSeq: sameProject.seq, timeoutMs: 200, viewId: 'v55' });
+    const crossEvt = crossProject.events.find((e) => e.type === 'workspace/changed');
+    assert.ok(crossEvt);
+    assert.equal(crossEvt.payload.cwdChanged, true);
+    assert.equal(crossEvt.payload.conversationChanged, true);
+
+    // setWorkspaceOverride must include the same booleans.
+    const sameSeq = ctx.eventBus.getSeq();
+    ctx.hub.setWorkspaceOverride({ cwd: ctx.repoB });
+    const overrideSame = await ctx.hub.poll({ afterSeq: sameSeq, timeoutMs: 100, viewId: 'v55-override' });
+    const overrideSameEvt = overrideSame.events.find((e) => e.type === 'workspace/changed');
+    assert.ok(overrideSameEvt);
+    assert.equal(overrideSameEvt.payload.cwdChanged, false, 'same cwd override reports cwdChanged: false');
+
+    const crossSeq = ctx.eventBus.getSeq();
+    ctx.hub.setWorkspaceOverride({ cwd: ctx.repoA });
+    const overrideCross = await ctx.hub.poll({ afterSeq: crossSeq, timeoutMs: 100, viewId: 'v55-override' });
+    const overrideCrossEvt = overrideCross.events.find((e) => e.type === 'workspace/changed');
+    assert.ok(overrideCrossEvt);
+    assert.equal(overrideCrossEvt.payload.cwdChanged, true, 'cross-cwd override reports cwdChanged: true');
+    assert.equal(typeof overrideCrossEvt.payload.conversationChanged, 'boolean');
+  } finally {
+    ctx.cleanup();
+  }
+});
+
 test('configureSession persists mode globally across restarts and openSession restores transcript', async () => {
   const ctx = makeTestEnv();
   try {

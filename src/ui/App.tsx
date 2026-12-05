@@ -54,6 +54,7 @@ export function App() {
   const activeSessionRef = useRef<SessionRecord | null>(null);
   const isStreamingRef = useRef(false);
   const agentsRef = useRef<AgentDescriptor[]>([]);
+  const workspaceCwdRef = useRef<string>('');
 
   const [workspace, setWorkspace] = useState<WorkspaceState>({
     cwd: '',
@@ -185,6 +186,7 @@ export function App() {
       );
       if (seq !== bootstrapSeqRef.current) return;
       seqRef.current = data.seq || 0;
+      workspaceCwdRef.current = data.workspace.cwd || '';
       setWorkspace(data.workspace);
       agentsRef.current = data.agents || [];
       setAgents(data.agents || []);
@@ -330,10 +332,20 @@ export function App() {
           setErrorBanner(formatAgentErrorBanner(evt.payload, agentsRef.current));
         } else if (evt.type === 'workspace/changed' && evt.payload?.workspace) {
           const nextWs = evt.payload.workspace as WorkspaceState;
+          const isDifferentCwd =
+            typeof evt.payload.cwdChanged === 'boolean'
+              ? evt.payload.cwdChanged
+              : Boolean(workspaceCwdRef.current && nextWs.cwd && nextWs.cwd !== workspaceCwdRef.current);
           if (isStreamingRef.current) {
-            setDeferredWorkspaceCwd(nextWs.cwd);
+            if (isDifferentCwd) {
+              setDeferredWorkspaceCwd(nextWs.cwd);
+            } else {
+              // Same project, different conversation: no redundant Switch banner.
+              setDeferredWorkspaceCwd(null);
+            }
           } else {
             setEphemeralCwd(null);
+            workspaceCwdRef.current = nextWs.cwd || '';
             setWorkspace(nextWs);
             setDeferredWorkspaceCwd(null);
             refreshBootstrap(null);

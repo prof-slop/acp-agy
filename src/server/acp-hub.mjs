@@ -121,6 +121,8 @@ export function createAcpHub({
         cwd: state.cwd,
         workspacePaths: state.workspacePaths,
         conversationId: state.conversationId,
+        cwdChanged,
+        conversationChanged: convoChanged,
         workspace: state,
       });
     } else if (!state.pinned) {
@@ -1666,6 +1668,9 @@ export function createAcpHub({
   }
 
   function setWorkspaceOverride({ cwd, followActive } = {}) {
+    const prevWorkspace = workspaceStore.getActiveState();
+    const prevCwd = prevWorkspace.cwd;
+    const prevConvo = prevWorkspace.conversationId;
     const workspace = followActive ? workspaceStore.clearManualPin() : workspaceStore.setManualPin(cwd);
     if (followActive) {
       if (workspace.hookCwd) lastObservedHookCwd = workspace.hookCwd;
@@ -1680,6 +1685,8 @@ export function createAcpHub({
       cwd: workspace.cwd,
       workspacePaths: workspace.workspacePaths,
       conversationId: workspace.conversationId,
+      cwdChanged: path.resolve(prevCwd) !== path.resolve(workspace.cwd),
+      conversationChanged: prevConvo !== workspace.conversationId,
       workspace,
     });
     return { workspace, sessions };

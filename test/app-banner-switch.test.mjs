@@ -953,3 +953,122 @@ test('App auto-selects the next remaining tab when the active session is deleted
     app.unmount();
   }
 });
+
+test('App suppresses deferred workspace banners for same-cwd conversation switches while streaming (#55)', async () => {
+  const pollQueue = [];
+  let pollWaiter = null;
+  const pushPoll = (res) => {
+    if (pollWaiter) {
+      const resolve = pollWaiter;
+      pollWaiter = null;
+      resolve(res);
+    } else {
+      pollQueue.push(res);
+    }
+  };
+  let seq = 1;
+  const session = { sessionId: 's1', acpSessionId: 'acp-1', conversationId: 'conv-1', agentId: 'claude', cwd: '/tmp/ws', title: 'Streaming tab', modelId: 'opus', modeId: 'ask', createdAt: 1, updatedAt: 1, lastSource: 'user' };
+  const workspace = { cwd: '/tmp/ws', workspacePaths: ['/tmp/ws'], conversationId: 'conv-1', pinned: false, autoSynced: true, hookCwd: '/tmp/ws', recentWorkspaces: ['/tmp/ws'], updatedAt: 1 };
+
+  const app = await mountAppHarness(async ({ name }) => {
+    if (name === 'acp_bootstrap') {
+      return { structuredContent: {
+        workspace,
+        agents: [{ id: 'claude', name: 'Claude Code', builtIn: true, status: 'available' }],
+        prefs: { agent: 'claude', mode: 'ask', modelsByAgent: {}, effortByKey: {}, cwd: null, pinnedCwd: null },
+        sessions: [session],
+        activeSession: session,
+        transcript: [{ id: 'u1', kind: 'user', text: 'hi' }],
+        pendingPermissions: [],
+        backgroundRuns: [{ sessionId: 's1', turnId: 't1', agentId: 'claude', source: 'user', title: 'Streaming tab', startedAt: 1 }],
+        seq: 1,
+      } };
+    }
+    if (name === 'acp_agent_probe') return { structuredContent: { agentId: 'claude', status: 'available', models: [], modes: [], commands: [] } };
+    if (name === 'acp_poll') {
+      if (pollQueue.length > 0) return pollQueue.shift();
+      return new Promise((resolve) => {
+        pollWaiter = resolve;
+      });
+    }
+    return { structuredContent: {} };
+  });
+
+  try {
+    app.render();
+    await flushMicrotasks(12);
+    app.render();
+    await flushMicrotasks(4);
+    app.render();
+    assert.equal(app.getComponentProps('StatusStrip').deferredWorkspaceCwd, null);
+
+    // Same project, different conversation: never show the redundant Switch banner.
+    pushPoll({
+      structuredContent: {
+        seq: ++seq,
+        events: [{
+          type: 'workspace/changed',
+          payload: {
+            cwd: '/tmp/ws',
+            conversationId: 'conv-2',
+            workspace: { ...workspace, conversationId: 'conv-2', updatedAt: 2 },
+            cwdChanged: false,
+            conversationChanged: true,
+          },
+        }],
+      },
+    });
+    await flushMicrotasks(12);
+    app.render();
+    assert.equal(app.getComponentProps('StatusStrip').deferredWorkspaceCwd, null, 'same-cwd switch must not defer a banner');
+    assert.equal(app.getComponentProps('TopBar').workspace.cwd, '/tmp/ws', 'active stream workspace must stay put');
+
+    // Real cross-project switch while streaming still defers the prompt to switch.
+    pushPoll({
+      structuredContent: {
+        seq: ++seq,
+        events: [{
+          type: 'workspace/changed',
+          payload: {
+            cwd: '/tmp/other',
+            conversationId: 'conv-3',
+            workspace: { ...workspace, cwd: '/tmp/other', conversationId: 'conv-3', updatedAt: 3 },
+            cwdChanged: true,
+            conversationChanged: true,
+          },
+        }],
+      },
+    });
+    await flushMicrotasks(12);
+    app.render();
+    assert.equal(app.getComponentProps('StatusStrip').deferredWorkspaceCwd, '/tmp/other');
+    assert.equal(app.getComponentProps('TopBar').workspace.cwd, '/tmp/ws');
+
+    // Returning to the active cwd clears any stale deferred banner.
+    pushPoll({
+      structuredContent: {
+        seq: ++seq,
+        events: [{
+          type: 'workspace/changed',
+          payload: {
+            cwd: '/tmp/ws',
+            conversationId: 'conv-4',
+            workspace: { ...workspace, conversationId: 'conv-4', updatedAt: 4 },
+            cwdChanged: false,
+            conversationChanged: true,
+          },
+        }],
+      },
+    });
+    await flushMicrotasks(12);
+    app.render();
+    assert.equal(app.getComponentProps('StatusStrip').deferredWorkspaceCwd, null, 'same cwd must clear stale deferred state');
+  } finally {
+    app.unmount();
+  }
+
+  const appSrc = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
+  assert.match(appSrc, /workspaceCwdRef/);
+  assert.match(appSrc, /const isDifferentCwd =\s*typeof evt\.payload\.cwdChanged === 'boolean'/);
+  assert.match(appSrc, /if \(isDifferentCwd\) \{\s*setDeferredWorkspaceCwd\(nextWs\.cwd\)/);
+});
