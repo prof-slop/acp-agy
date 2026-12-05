@@ -304,8 +304,9 @@ test('TopBar renders role="tablist" with tabs, busy dots, + button, and preserve
   }
 });
 
-test('tabs expose a sibling close button with two-step confirmation, Escape cancel, and no nested buttons (#56)', async () => {
+test('tab close button sits inside the pill and confirms through a vertical dropdown (#56, #59)', async () => {
   const deleted = [];
+  const selected = [];
   const s1 = { sessionId: 's1', conversationId: 'conv_1', createdAt: 100, updatedAt: 500, agentId: 'claude', modelId: 'opus', title: 'First task', cwd: '/repo', modeId: 'auto', acpSessionId: null, lastSource: 'user' };
   const s2 = { sessionId: 's2', conversationId: 'conv_1', createdAt: 200, updatedAt: 400, agentId: 'opencode', modelId: 'opencode-go/deepseek-v4.1-flash', title: 'Second task', cwd: '/repo', modeId: 'auto', acpSessionId: null, lastSource: 'user' };
   const h = await mountTopBarHarness({
@@ -313,87 +314,140 @@ test('tabs expose a sibling close button with two-step confirmation, Escape canc
     activeSession: s1,
     workspace: { cwd: '/repo', workspacePaths: ['/repo'], conversationId: 'conv_1', pinned: false, autoSynced: true, hookCwd: '/repo', recentWorkspaces: ['/repo'], updatedAt: 900 },
     backgroundRuns: [],
-    onSelectSession: () => {},
+    onSelectSession: (id) => selected.push(id),
     onNewSession: () => {},
     onDeleteSession: (id) => deleted.push(id),
     onPinWorkspace: () => {},
     onFollowActiveWorkspace: () => {},
   });
 
+  const byClass = (node, name) => h.findAll(node, (n) => String(n.props?.className || '').split(' ').includes(name));
+
   try {
     let tree = h.render();
-    let wraps = h.findAll(tree, (n) => String(n.props?.className || '').includes('tab-pill-wrap'));
+    const wraps = byClass(tree, 'tab-pill-wrap');
     assert.equal(wraps.length, 2, 'each tab is wrapped in .tab-pill-wrap');
 
-    // Sibling buttons only: no button may contain another button.
+    // Tab and close button are siblings inside the pill; no button contains another.
     for (const wrap of wraps) {
       const buttons = h.findAll(wrap, (n) => n.type === 'button');
-      assert.ok(buttons.length >= 2, 'tab wrap has the tab button plus close/confirm controls');
+      assert.deepEqual(buttons.map((b) => b.props.role || b.props.className), ['tab', 'tab-close-btn']);
       for (const button of buttons) {
-        assert.equal(
-          h.findAll(button.props?.children, (n) => n.type === 'button').length,
-          0,
-          'buttons must never be nested inside other buttons',
-        );
+        assert.equal(h.findAll(button.props.children, (n) => n.type === 'button').length, 0, 'no nested buttons');
       }
     }
 
-    let closeBtns = h.findAll(tree, (n) => n.type === 'button' && n.props?.className === 'tab-close-btn');
-    assert.equal(closeBtns.length, 2, 'every tab gets a close button');
-    assert.equal(closeBtns[0].props.title, 'Delete session');
-    assert.equal(closeBtns[0].props['aria-label'], 'Delete session First task');
-    assert.equal(h.textOf(closeBtns[0]), '×');
+    const closeBtn = (i = 0) => byClass(tree, 'tab-close-btn')[i];
+    const popovers = () => byClass(tree, 'tab-delete-popover');
+    const open = (i = 0, event) => {
+      closeBtn(i).props.onClick(event);
+      tree = h.render();
+    };
+    assert.equal(closeBtn().props.title, 'Delete session');
+    assert.equal(closeBtn().props['aria-label'], 'Delete session First task');
+    assert.equal(h.textOf(closeBtn()), '×');
+    assert.equal(popovers().length, 0);
 
-    closeBtns[0].props.onClick();
-    tree = h.render();
-    const confirm = h.findAll(tree, (n) => n.type === 'button' && n.props?.className === 'tab-delete-confirm');
-    const cancel = h.findAll(tree, (n) => n.type === 'button' && n.props?.className === 'tab-delete-cancel');
-    assert.equal(confirm.length, 1);
-    assert.equal(cancel.length, 1);
-    assert.equal(h.textOf(confirm[0]), 'Delete?');
-    assert.equal(h.textOf(cancel[0]), '×');
-    assert.equal(h.findAll(tree, (n) => n.props?.className === 'tab-confirm-group').length, 1);
-    assert.equal(
-      h.findAll(tree, (n) => n.props?.className === 'tab-close-btn').length,
-      1,
-      'the tab being confirmed shows inline controls instead of its × button',
-    );
+    // Headless (no DOM rects): the dropdown opens at the fallback offset.
+    open();
+    assert.equal(popovers().length, 1);
+    const popover = popovers()[0];
+    assert.ok(popover.props.className.split(' ').includes('popover'));
+    assert.equal(popover.props.style.left, 10);
+    assert.match(h.textOf(popover), /Delete "Opus"\?/);
+    assert.equal(h.textOf(byClass(popover, 'tab-delete-confirm')[0]), 'Delete session');
+    assert.equal(h.textOf(byClass(popover, 'tab-delete-cancel')[0]), 'Cancel');
 
-    // Cancel returns to the plain close affordance without deleting.
-    cancel[0].props.onClick();
-    tree = h.render();
-    assert.equal(h.findAll(tree, (n) => n.props?.className === 'tab-delete-confirm').length, 0);
-    assert.equal(h.findAll(tree, (n) => n.props?.className === 'tab-close-btn').length, 2);
-    assert.deepEqual(deleted, []);
+    // The dropdown is a direct child of .topbar, never inside the clipping tab strip or a tab pill.
+    assert.equal(byClass(byClass(tree, 'tab-strip')[0], 'tab-delete-popover').length, 0);
+    assert.ok([tree.props.children].flat().includes(popover), 'popover is a direct child of the header');
+    assert.equal(byClass(tree, 'tab-close-btn').length, 2, 'tabs do not change shape while confirming');
+    for (const wrap of byClass(tree, 'tab-pill-wrap')) {
+      assert.equal(h.findAll(wrap, (n) => n.type === 'button').length, 2);
+    }
 
-    // Escape cancels an open tab confirmation.
-    h.findAll(tree, (n) => n.props?.className === 'tab-close-btn')[0].props.onClick();
+    // Cancel closes without deleting.
+    byClass(tree, 'tab-delete-cancel')[0].props.onClick();
     tree = h.render();
-    assert.equal(h.findAll(tree, (n) => n.props?.className === 'tab-delete-confirm').length, 1);
+    assert.equal(popovers().length, 0);
+
+    // Escape closes.
+    open();
     h.dispatchDocument('keydown', { key: 'Escape' });
     tree = h.render();
-    assert.equal(h.findAll(tree, (n) => n.props?.className === 'tab-delete-confirm').length, 0);
+    assert.equal(popovers().length, 0);
+
+    // A mousedown inside the dropdown keeps it open; anywhere else (even elsewhere in the top bar) closes it.
+    open();
+    const inside = {};
+    popovers()[0].props.ref.current = { contains: (target) => target === inside };
+    h.dispatchDocument('mousedown', { target: inside });
+    tree = h.render();
+    assert.equal(popovers().length, 1);
+    popovers()[0].props.ref.current = { contains: (target) => target === inside };
+    h.dispatchDocument('mousedown', { target: {} });
+    tree = h.render();
+    assert.equal(popovers().length, 0);
+
+    // Switching tabs closes it.
+    open();
+    h.findAll(tree, (n) => n.props?.role === 'tab')[1].props.onClick();
+    tree = h.render();
+    assert.equal(popovers().length, 0);
+    assert.deepEqual(selected, ['s2']);
+
+    // Anchored under the clicked pill, relative to the top bar, and clamped so it stays on-screen.
+    const barRect = { left: 100, width: 360 };
+    tree.props.ref.current = { getBoundingClientRect: () => barRect };
+    const clickAt = (left) => ({
+      currentTarget: { closest: (sel) => (sel === '.tab-pill-wrap' ? { getBoundingClientRect: () => ({ left }) } : null) },
+    });
+    for (const [wrapLeft, expected] of [[180, 80], [420, 134], [40, 6]]) {
+      open(1, clickAt(wrapLeft));
+      assert.equal(popovers()[0].props.style.left, expected, `wrap at ${wrapLeft}`);
+      assert.match(h.textOf(popovers()[0]), /Delete "DeepSeek"\?/);
+    }
     assert.deepEqual(deleted, []);
 
-    // Delete? confirms the actual deletion.
-    h.findAll(tree, (n) => n.props?.className === 'tab-close-btn')[0].props.onClick();
+    // Confirm deletes the tab the dropdown was opened for, then closes.
+    byClass(tree, 'tab-delete-confirm')[0].props.onClick();
     tree = h.render();
-    h.findAll(tree, (n) => n.props?.className === 'tab-delete-confirm')[0].props.onClick();
-    assert.deepEqual(deleted, ['s1']);
+    assert.deepEqual(deleted, ['s2']);
+    assert.equal(popovers().length, 0);
+
+    // A pending confirmation disappears with its tab.
+    open(1);
+    tree = h.render({ sessions: [s1] });
+    assert.equal(popovers().length, 0);
   } finally {
     h.cleanup();
   }
+});
 
-  const src = readFileSync(path.resolve('src/ui/components/TopBar.tsx'), 'utf8');
-  assert.match(src, /confirmTabDeleteId/);
-  assert.match(src, /className="tab-close-btn"/);
-  assert.match(src, /className="tab-delete-confirm"/);
-  assert.match(src, /className="tab-delete-cancel"/);
-  assert.match(src, /tab-pill-wrap/);
+test('tab pill is one rounded surface and the delete dropdown stacks vertically (#59)', () => {
   const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
-  assert.match(css, /\.tab-close-btn\s*\{[^}]*opacity:\s*0;/);
-  assert.match(css, /\.tab-pill-wrap:hover \.tab-close-btn[^{]*\{[^}]*opacity:\s*1;/);
-  assert.match(css, /\.tab-pill\.active \{[^}]*background: var\(--surface-subtle\);[^}]*border-color: var\(--border-card\);[^}]*\}/);
+  const rule = (selector) => {
+    const escaped = selector.replace(/[.>:]/g, '\\$&');
+    const body = css.match(new RegExp(`\\n${escaped} \\{([^}]*)\\}`))?.[1];
+    assert.ok(body, `${selector} rule must exist`);
+    return body.split(';').map((d) => d.trim()).filter(Boolean);
+  };
+  const has = (selector, ...decls) => {
+    const actual = rule(selector);
+    for (const decl of decls) assert.ok(actual.includes(decl), `${selector} must declare "${decl}"`);
+  };
+
+  has('.tab-pill-wrap', 'border-radius: 6px', 'border: 1px solid transparent', 'background: transparent', 'gap: 2px', 'padding-right: 3px');
+  has('.tab-pill-wrap:hover', 'background: var(--bg-3)');
+  has('.tab-pill-wrap.active', 'background: var(--surface-subtle)', 'border-color: var(--border-card)');
+  // The inner tab button must not paint a second pill; this override has to follow .tab-pill.active.
+  has('.tab-pill-wrap > .tab-pill', 'border: 0', 'background: transparent');
+  assert.ok(css.indexOf('\n.tab-pill-wrap > .tab-pill {') > css.indexOf('\n.tab-pill.active {'));
+  has('.tab-close-btn', 'margin-left: 0', 'opacity: 0');
+  has('.tab-delete-popover', 'position: absolute', 'top: calc(100% + 4px)', 'display: flex', 'flex-direction: column', 'gap: 6px', 'min-width: 170px', 'max-width: 220px');
+  has('.tab-delete-confirm', 'width: 100%', 'color: var(--danger)');
+  has('.tab-delete-cancel', 'width: 100%');
+  assert.doesNotMatch(css, /\.tab-confirm-group/);
 });
 
 test('history popover uses a dedicated delete action slot and full-row confirmation bar (#56)', async () => {

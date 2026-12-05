@@ -55,6 +55,25 @@ function baseTabLabel(session: Pick<SessionRecord, 'agentId' | 'modelId'>): stri
   return stripped;
 }
 
+/** Matches `.tab-delete-popover` max-width; used to keep the dropdown inside the top bar. */
+const TAB_POPOVER_WIDTH = 220;
+const TAB_POPOVER_MARGIN = 6;
+
+interface PendingTabDelete {
+  sessionId: string;
+  title: string;
+  label: string;
+  left: number;
+}
+
+function tabPopoverLeft(trigger: Element | undefined, bar: HTMLElement | null): number {
+  const wrap = trigger?.closest?.('.tab-pill-wrap')?.getBoundingClientRect?.();
+  const bounds = bar?.getBoundingClientRect?.();
+  if (!wrap || !bounds) return 10;
+  const maxLeft = bounds.width - TAB_POPOVER_WIDTH - TAB_POPOVER_MARGIN;
+  return Math.max(TAB_POPOVER_MARGIN, Math.min(wrap.left - bounds.left, maxLeft));
+}
+
 export function selectVisibleTabs(
   sessions: SessionRecord[],
   activeSession: SessionRecord | null,
@@ -99,9 +118,11 @@ export function TopBar({
 }: TopBarProps) {
   const [openMenu, setOpenMenu] = useState<'sessions' | 'workspace' | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [confirmTabDeleteId, setConfirmTabDeleteId] = useState<string | null>(null);
+  const [tabDelete, setTabDelete] = useState<PendingTabDelete | null>(null);
   const [manualPath, setManualPath] = useState(workspace.cwd);
   const barRef = useRef<HTMLElement | null>(null);
+  const tabPopoverRef = useRef<HTMLDivElement | null>(null);
+  const tabCloseTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const sessionsMenu = useMenuKeyboard({ open: openMenu === 'sessions', onClose: () => setOpenMenu(null) });
   const workspaceMenu = useMenuKeyboard({
@@ -137,16 +158,21 @@ export function TopBar({
     return () => document.removeEventListener('mousedown', onDocClick);
   }, [openMenu]);
 
-  // Inline tab delete confirmation cancels on Escape or an outside click (#56).
+  const cancelTabDelete = () => {
+    tabCloseTriggerRef.current?.focus?.();
+    setTabDelete(null);
+  };
+
+  // The tab delete dropdown cancels on Escape or any click outside it (#56, #59).
   useEffect(() => {
-    if (!confirmTabDeleteId) return;
+    if (!tabDelete) return;
     const onDocClick = (e: MouseEvent) => {
-      if (barRef.current && !barRef.current.contains(e.target as Node)) {
-        setConfirmTabDeleteId(null);
+      if (tabPopoverRef.current && !tabPopoverRef.current.contains(e.target as Node)) {
+        setTabDelete(null);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setConfirmTabDeleteId(null);
+      if (e.key === 'Escape') cancelTabDelete();
     };
     document.addEventListener('mousedown', onDocClick);
     document.addEventListener('keydown', onKeyDown);
@@ -154,11 +180,13 @@ export function TopBar({
       document.removeEventListener('mousedown', onDocClick);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [confirmTabDeleteId]);
+  }, [tabDelete]);
 
   const runningIds = new Set(backgroundRuns.map((r) => r.sessionId));
   const wsName = basename(workspace.cwd);
   const visibleTabs = selectVisibleTabs(sessions, activeSession, workspace.conversationId);
+  // Drop the confirmation if its tab disappears (deleted elsewhere, workspace switch).
+  const pendingTabDelete = visibleTabs.some((s) => s.sessionId === tabDelete?.sessionId) ? tabDelete : null;
   const wsState = workspace.pinned ? 'pinned' : workspace.autoSynced ? 'synced' : 'manual';
   const wsStateLabel =
     wsState === 'pinned' ? 'Pinned manually' : wsState === 'synced' ? 'Following Antigravity workspace' : 'Manual workspace';
@@ -180,45 +208,33 @@ export function TopBar({
                   aria-selected={isActive}
                   className={`tab-pill${isActive ? ' active' : ''}`}
                   title={tooltip}
-                  onClick={() => onSelectSession(s.sessionId)}
+                  onClick={() => {
+                    setTabDelete(null);
+                    onSelectSession(s.sessionId);
+                  }}
                 >
                   <span className={`dot ${isBusy ? 'busy' : s.agentId}`} />
                   <span className="tab-pill-label">{label}</span>
                 </button>
-                {confirmTabDeleteId === s.sessionId ? (
-                  <span className="tab-confirm-group">
-                    <button
-                      type="button"
-                      className="tab-delete-confirm"
-                      title="Confirm delete"
-                      onClick={() => {
-                        setConfirmTabDeleteId(null);
-                        onDeleteSession(s.sessionId);
-                      }}
-                    >
-                      Delete?
-                    </button>
-                    <button
-                      type="button"
-                      className="tab-delete-cancel"
-                      title="Cancel delete"
-                      aria-label="Cancel delete"
-                      onClick={() => setConfirmTabDeleteId(null)}
-                    >
-                      ×
-                    </button>
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    className="tab-close-btn"
-                    title="Delete session"
-                    aria-label={`Delete session ${s.title}`}
-                    onClick={() => setConfirmTabDeleteId(s.sessionId)}
-                  >
-                    ×
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className="tab-close-btn"
+                  title="Delete session"
+                  aria-label={`Delete session ${s.title}`}
+                  aria-haspopup="dialog"
+                  aria-expanded={pendingTabDelete?.sessionId === s.sessionId}
+                  onClick={(e) => {
+                    tabCloseTriggerRef.current = e?.currentTarget ?? null;
+                    setTabDelete({
+                      sessionId: s.sessionId,
+                      title: s.title,
+                      label,
+                      left: tabPopoverLeft(e?.currentTarget, barRef.current),
+                    });
+                  }}
+                >
+                  ×
+                </button>
               </div>
             );
           })}
@@ -424,6 +440,33 @@ export function TopBar({
           )}
         </div>
       </div>
+
+      {/* Outside .tab-strip so its horizontal overflow can never clip the dropdown (#59). */}
+      {pendingTabDelete && (
+        <div
+          key={pendingTabDelete.sessionId}
+          ref={tabPopoverRef}
+          className="popover tab-delete-popover"
+          style={{ left: pendingTabDelete.left }}
+          role="dialog"
+          aria-label={`Delete session ${pendingTabDelete.title}`}
+        >
+          <div className="tab-delete-prompt">{`Delete "${pendingTabDelete.label}"?`}</div>
+          <button
+            type="button"
+            className="tab-delete-confirm"
+            onClick={() => {
+              setTabDelete(null);
+              onDeleteSession(pendingTabDelete.sessionId);
+            }}
+          >
+            Delete session
+          </button>
+          <button type="button" className="tab-delete-cancel" autoFocus onClick={cancelTabDelete}>
+            Cancel
+          </button>
+        </div>
+      )}
     </header>
   );
 }
