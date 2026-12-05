@@ -47,6 +47,7 @@ function basename(p: string): string {
 export function App() {
   const viewIdRef = useRef(`view_${Math.random().toString(36).slice(2, 10)}`);
   const seqRef = useRef(0);
+  const agentSwitchSeqRef = useRef(0);
   const activeSessionRef = useRef<SessionRecord | null>(null);
   const isStreamingRef = useRef(false);
   const agentsRef = useRef<AgentDescriptor[]>([]);
@@ -82,6 +83,7 @@ export function App() {
   const [sseConfig, setSseConfig] = useState<{ url: string; token: string } | null>(null);
   const [sseFailedKey, setSseFailedKey] = useState<string | null>(null);
   const [toolInitSeq, setToolInitSeq] = useState(0);
+  const [switchingAgentId, setSwitchingAgentId] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -430,35 +432,52 @@ export function App() {
   };
 
   const handleSelectAgent = async (agentId: string) => {
+    const seq = ++agentSwitchSeqRef.current;
+    setSwitchingAgentId(agentId);
+    setErrorBanner(null);
+    void probeAgentCaps(agentId, workspace.cwd);
+
     try {
       const hasTurns = transcript.length > 0;
-      if (hasTurns || !activeSession) {
-        const created = await callTool<any>('acp_session_create', {
-          agentId,
-          cwd: workspace.cwd,
-          mode: prefs.mode,
-        });
-        setActiveSession(created.session);
-        setTranscript([]);
-        setSessions((prev) => [created.session, ...prev.filter((s) => s.sessionId !== created.session.sessionId)]);
-        setPrefs((p) => ({ ...p, agent: agentId }));
-        if (created.agentError) setErrorBanner(created.agentError);
-      } else {
+      let deletedSessionId: string | null = null;
+      if (!hasTurns && activeSession) {
+        deletedSessionId = activeSession.sessionId;
         await callTool('acp_session_configure', { agentId });
-        const created = await callTool<any>('acp_session_create', {
-          agentId,
-          cwd: workspace.cwd,
-          mode: prefs.mode,
-        });
-        await callTool('acp_session_delete', { sessionId: activeSession.sessionId });
-        setActiveSession(created.session);
-        setTranscript([]);
-        if (created.agentError) setErrorBanner(created.agentError);
+        if (agentSwitchSeqRef.current !== seq) return;
       }
-      probeAgentCaps(agentId, workspace.cwd);
+      const created = await callTool<any>('acp_session_create', {
+        agentId,
+        cwd: workspace.cwd,
+        mode: prefs.mode,
+      });
+      if (agentSwitchSeqRef.current !== seq) return;
+      if (deletedSessionId) {
+        await callTool('acp_session_delete', { sessionId: deletedSessionId });
+        if (agentSwitchSeqRef.current !== seq) return;
+      }
+
+      activeSessionRef.current = created.session;
+      setActiveSession(created.session);
+      setTranscript([]);
+      setEphemeralAgent(null);
+      setSessions((prev) => [
+        created.session,
+        ...prev.filter((s) => s.sessionId !== created.session.sessionId && s.sessionId !== deletedSessionId),
+      ]);
+      setPrefs((p) => ({ ...p, agent: agentId }));
+      if (created.capabilities) {
+        setAgentCaps((prev) => ({ ...prev, [agentId]: created.capabilities }));
+      }
+      if (created.agentError) setErrorBanner(created.agentError);
       requestComposerFocus();
     } catch (err: any) {
-      setErrorBanner(err?.message || 'Failed to switch agent');
+      if (agentSwitchSeqRef.current === seq) {
+        setErrorBanner(err?.message || 'Failed to switch agent');
+      }
+    } finally {
+      if (agentSwitchSeqRef.current === seq) {
+        setSwitchingAgentId(null);
+      }
     }
   };
 
@@ -645,10 +664,21 @@ export function App() {
   const stableOpenLink = useStableCallback(handleOpenLink);
 
   const effectiveCwd = ephemeralCwd || workspace.cwd;
-  const selectedAgentId = activeSession?.agentId || ephemeralAgent || prefs.agent;
+  const selectedAgentId = switchingAgentId || activeSession?.agentId || ephemeralAgent || prefs.agent;
   const activeAgent = agents.find((a) => a.id === selectedAgentId) || agents[0];
   const currentCaps = agentCaps[selectedAgentId] || {};
-  const selectedModelId = activeSession?.modelId || prefs.modelsByAgent[selectedAgentId] || null;
+  const switchingCaps = switchingAgentId ? agentCaps[switchingAgentId] : null;
+  const composerModels = switchingAgentId
+    ? switchingCaps?.models?.length
+      ? switchingCaps.models
+      : []
+    : currentCaps.models || [];
+  const composerModes = switchingAgentId ? switchingCaps?.modes || [] : currentCaps.modes || [];
+  const composerCommands = switchingAgentId ? switchingCaps?.commands || [] : currentCaps.commands || [];
+  const selectedModelId =
+    switchingAgentId && switchingAgentId !== activeSession?.agentId
+      ? prefs.modelsByAgent[switchingAgentId] || null
+      : activeSession?.modelId || prefs.modelsByAgent[selectedAgentId] || null;
 
   if (connectError) {
     return (
@@ -717,11 +747,11 @@ export function App() {
       <Composer
         agents={agents}
         selectedAgentId={selectedAgentId}
-        models={currentCaps.models || []}
+        models={composerModels}
         selectedModelId={selectedModelId}
-        modes={currentCaps.modes || []}
+        modes={composerModes}
         selectedMode={prefs.mode}
-        commands={currentCaps.commands || []}
+        commands={composerCommands}
         isStreaming={isStreaming}
         onSend={handleSend}
         onStop={handleStop}

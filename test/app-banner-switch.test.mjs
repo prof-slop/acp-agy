@@ -21,13 +21,238 @@ async function loadAgentErrors() {
   return import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
 }
 
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(rounds = 8) {
+  for (let i = 0; i < rounds; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+async function mountAppHarness(callServerToolImpl) {
+  const { build } = await import('esbuild');
+  const harnessPlugin = {
+    name: 'app-test-harness',
+    setup(b) {
+      b.onResolve({ filter: /^react(\/jsx-runtime)?$/ }, (args) => ({
+        path: args.path,
+        namespace: 'react-harness',
+      }));
+      b.onResolve({ filter: /^@modelcontextprotocol\// }, (args) => ({
+        path: args.path,
+        namespace: 'mcp-stub',
+      }));
+      b.onResolve({ filter: /^\.\/components\// }, (args) => ({
+        path: args.path.replace('./components/', ''),
+        namespace: 'comp-stub',
+      }));
+
+      b.onLoad({ filter: /.*/, namespace: 'react-harness' }, (args) => {
+        if (args.path === 'react/jsx-runtime') {
+          return {
+            loader: 'js',
+            contents: `
+              export const Fragment = Symbol.for('react.fragment');
+              export function jsx(type, props, key) { return { type, props: props || {}, key }; }
+              export const jsxs = jsx;
+            `,
+          };
+        }
+        return {
+          loader: 'js',
+          contents: `
+            let H = null;
+            export function __setHarness(h) { H = h; }
+            export function useRef(init) { return H.useRef(init); }
+            export function useState(init) { return H.useState(init); }
+            export function useCallback(fn, deps) { return H.useCallback(fn, deps); }
+            export function useMemo(fn, deps) { return H.useMemo(fn, deps); }
+            export function useEffect(fn, deps) { return H.useEffect(fn, deps); }
+            export default { useRef, useState, useCallback, useMemo, useEffect };
+          `,
+        };
+      });
+
+      b.onLoad({ filter: /.*/, namespace: 'mcp-stub' }, (args) => {
+        if (args.path === '@modelcontextprotocol/sdk/types.js') {
+          return { loader: 'js', contents: `export const ResultSchema = {};` };
+        }
+        return {
+          loader: 'js',
+          contents: `
+            let appRef = null;
+            export function __setMockApp(app) { appRef = app; }
+            export function useApp() { return { app: appRef, isConnected: true, error: null }; }
+            export function useHostStyles() {}
+          `,
+        };
+      });
+
+      b.onLoad({ filter: /.*/, namespace: 'comp-stub' }, (args) => {
+        const name = args.path;
+        return {
+          loader: 'js',
+          contents: `
+            export function ${name}(props) {
+              return { type: '${name}', props };
+            }
+          `,
+        };
+      });
+    },
+  };
+
+  const out = await build({
+    stdin: {
+      contents: `
+        export { App } from './App';
+        export { __setHarness } from 'react';
+        export { __setMockApp } from '@modelcontextprotocol/ext-apps/react';
+      `,
+      resolveDir: path.resolve('src/ui'),
+      loader: 'tsx',
+    },
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    jsx: 'automatic',
+    write: false,
+    plugins: [harnessPlugin],
+  });
+
+  const mod = await import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
+
+  const refs = [];
+  const states = [];
+  const callbacks = [];
+  const memos = [];
+  const effects = [];
+  const prevEffectDeps = [];
+  const cleanups = [];
+  let cursor = { ref: 0, state: 0, callback: 0, memo: 0, effect: 0 };
+  let lastTree = null;
+
+  const depsChanged = (prev, next) => {
+    if (!prev || !next || prev.length !== next.length) return true;
+    return next.some((d, idx) => !Object.is(d, prev[idx]));
+  };
+
+  const harness = {
+    useRef(init) {
+      const i = cursor.ref++;
+      if (!(i in refs)) refs[i] = { current: init };
+      return refs[i];
+    },
+    useState(init) {
+      const i = cursor.state++;
+      if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+      const setState = (val) => {
+        states[i] = typeof val === 'function' ? val(states[i]) : val;
+      };
+      return [states[i], setState];
+    },
+    useCallback(fn, deps) {
+      const i = cursor.callback++;
+      const entry = callbacks[i];
+      if (!entry || depsChanged(entry.deps, deps)) {
+        callbacks[i] = { fn, deps };
+      }
+      return callbacks[i].fn;
+    },
+    useMemo(fn, deps) {
+      const i = cursor.memo++;
+      const entry = memos[i];
+      if (!entry || depsChanged(entry.deps, deps)) {
+        memos[i] = { value: fn(), deps };
+      }
+      return memos[i].value;
+    },
+    useEffect(fn, deps) {
+      const i = cursor.effect++;
+      effects[i] = { fn, deps };
+    },
+  };
+
+  mod.__setHarness(harness);
+  mod.__setMockApp({
+    getHostContext: () => ({}),
+    getHostCapabilities: () => ({}),
+    callServerTool: callServerToolImpl,
+  });
+
+  function render() {
+    cursor = { ref: 0, state: 0, callback: 0, memo: 0, effect: 0 };
+    lastTree = mod.App();
+    for (let i = 0; i < effects.length; i += 1) {
+      const eff = effects[i];
+      if (!eff) continue;
+      if (!prevEffectDeps[i] || depsChanged(prevEffectDeps[i], eff.deps)) {
+        if (typeof cleanups[i] === 'function') cleanups[i]();
+        prevEffectDeps[i] = eff.deps;
+        cleanups[i] = eff.fn();
+      }
+    }
+    return lastTree;
+  }
+
+  function findNode(node, predicate) {
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        const hit = findNode(child, predicate);
+        if (hit) return hit;
+      }
+      return null;
+    }
+    if (predicate(node)) return node;
+    const children = node.props?.children;
+    if (children !== undefined) {
+      return findNode(children, predicate);
+    }
+    return null;
+  }
+
+  function getComposerProps() {
+    const comp = findNode(lastTree, (n) => n.type === 'Composer' || (typeof n.type === 'function' && n.type.name === 'Composer'));
+    return comp?.props || null;
+  }
+
+  function getErrorBannerText() {
+    const banner = findNode(lastTree, (n) => typeof n.props?.className === 'string' && n.props.className.split(/\s+/).includes('error-banner'));
+    if (!banner) return null;
+    const children = Array.isArray(banner.props?.children) ? banner.props.children : [banner.props?.children];
+    const span = children.find((c) => c && typeof c === 'object' && c.type === 'span');
+    return span ? span.props?.children ?? null : null;
+  }
+
+  function unmount() {
+    for (const c of cleanups) {
+      if (typeof c === 'function') c();
+    }
+  }
+
+  return { render, getComposerProps, getErrorBannerText, unmount };
+}
+
 test('error-banner CSS provides opaque surface, bottom separation, and button alignment (#40)', () => {
   const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
   const bannerRule = extractCssRuleBody(css, '.error-banner');
   assert.ok(bannerRule, '.error-banner rule must exist');
   assert.match(bannerRule, /margin:\s*8px\s+12px\s+6px\s*;/, '.error-banner must have bottom margin');
   assert.match(bannerRule, /background:\s*var\(--danger-bg\)\s*;/, 'must keep --danger-bg fallback');
-  assert.match(bannerRule, /background:\s*color-mix\(in srgb,\s*var\(--danger\)\s+\d+%,\s*var\(--bg\)\)\s*;/, 'must layer opaque color-mix over --bg');
+  assert.match(
+    bannerRule,
+    /background:\s*color-mix\(in srgb,\s*var\(--danger\)\s+\d+%,\s*var\(--bg\)\)\s*;/,
+    'must layer opaque color-mix over --bg',
+  );
   assert.match(bannerRule, /border:\s*1px solid var\(--danger-border\)\s*;/);
 
   const btnRule = extractCssRuleBody(css, '.error-banner button');
@@ -74,4 +299,315 @@ test('formatAgentErrorBanner tailors recovery hints per agent and avoids hardcod
   const appSrc = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
   assert.match(appSrc, /formatAgentErrorBanner\(evt\.payload,\s*agentsRef\.current\)/);
   assert.doesNotMatch(appSrc, /run `claude login` or `codex login` in terminal/);
+});
+
+test('App renders tailored error banner from agent/status events without Claude/Codex bleed (#40)', async () => {
+  const pollQueue = [];
+  let pollWaiter = null;
+  const pushPoll = (res) => {
+    if (pollWaiter) {
+      const resolve = pollWaiter;
+      pollWaiter = null;
+      resolve(res);
+    } else {
+      pollQueue.push(res);
+    }
+  };
+  let seq = 1;
+  const agents = [
+    { id: 'mock', name: 'Mock ACP', builtIn: false, status: 'available' },
+    { id: 'opencode', name: 'OpenCode', builtIn: true, status: 'available' },
+    { id: 'claude', name: 'Claude Code', builtIn: true, status: 'available' },
+  ];
+
+  const app = await mountAppHarness(async ({ name }) => {
+    if (name === 'acp_bootstrap') {
+      return {
+        structuredContent: {
+          workspace: { cwd: '/tmp/ws', workspacePaths: ['/tmp/ws'], conversationId: null, pinned: false, autoSynced: false, hookCwd: null, recentWorkspaces: [], updatedAt: null },
+          agents,
+          prefs: { agent: 'mock', mode: 'ask', modelsByAgent: {}, cwd: null, pinnedCwd: null },
+          sessions: [],
+          activeSession: null,
+          transcript: [],
+          pendingPermissions: [],
+          backgroundRuns: [],
+          seq: 1,
+        },
+      };
+    }
+    if (name === 'acp_agent_probe') {
+      return { structuredContent: { agentId: 'mock', status: 'available', models: [], modes: [], commands: [] } };
+    }
+    if (name === 'acp_poll') {
+      if (pollQueue.length > 0) return pollQueue.shift();
+      return new Promise((resolve) => {
+        pollWaiter = resolve;
+      });
+    }
+    return { structuredContent: {} };
+  });
+
+  try {
+    app.render();
+    await flushMicrotasks();
+    app.render();
+    await flushMicrotasks();
+
+    pushPoll({
+      structuredContent: {
+        seq: ++seq,
+        events: [{ type: 'agent/status', payload: { agentId: 'mock', state: 'error', error: 'ACP agent "mock" exited (crash)' } }],
+      },
+    });
+    await flushMicrotasks();
+    app.render();
+    assert.equal(app.getErrorBannerText(), 'ACP agent "mock" exited (crash)');
+
+    pushPoll({
+      structuredContent: {
+        seq: ++seq,
+        events: [{ type: 'agent/status', payload: { agentId: 'opencode', state: 'error', error: 'ACP agent "opencode" exited (code 1)' } }],
+      },
+    });
+    await flushMicrotasks();
+    app.render();
+    assert.match(app.getErrorBannerText(), /OpenCode provider\/auth config/);
+    assert.doesNotMatch(app.getErrorBannerText(), /claude login|codex login/);
+  } finally {
+    app.unmount();
+  }
+});
+
+test('App optimistically updates selectedAgentId, clears stale models while probing, and preserves order on rapid switches (#41)', async () => {
+  const agents = [
+    {
+      id: 'mock',
+      name: 'Mock ACP',
+      builtIn: false,
+      status: 'available',
+      capabilities: {
+        models: [
+          { id: 'mock-sonnet', name: 'Mock Sonnet' },
+          { id: 'mock-opus', name: 'Mock Opus' },
+        ],
+        modes: [{ id: 'ask', name: 'Ask' }],
+        commands: [{ name: 'mock-cmd', description: 'Mock command' }],
+      },
+    },
+    { id: 'claude', name: 'Claude Code', builtIn: true, status: 'available' },
+    {
+      id: 'codex',
+      name: 'Codex',
+      builtIn: true,
+      status: 'available',
+      capabilities: {
+        models: [{ id: 'gpt-5-codex', name: 'GPT-5 Codex' }],
+        modes: [{ id: 'ask', name: 'Ask' }],
+        commands: [{ name: 'codex-cmd', description: 'Codex command' }],
+      },
+    },
+  ];
+
+  const probeDeferred = {};
+  const createDeferred = [];
+  const toolCalls = [];
+
+  const app = await mountAppHarness(async ({ name, arguments: args }) => {
+    toolCalls.push({ name, args });
+    if (name === 'acp_bootstrap') {
+      return {
+        structuredContent: {
+          workspace: { cwd: '/tmp/ws', workspacePaths: ['/tmp/ws'], conversationId: null, pinned: false, autoSynced: false, hookCwd: null, recentWorkspaces: [], updatedAt: null },
+          agents,
+          prefs: { agent: 'mock', mode: 'ask', modelsByAgent: { mock: 'mock-opus', claude: 'claude-sonnet' }, cwd: null, pinnedCwd: null },
+          sessions: [{ sessionId: 's-mock', acpSessionId: 'acp-1', agentId: 'mock', cwd: '/tmp/ws', title: 'Mock session', modelId: 'mock-opus', modeId: 'ask', createdAt: 1, updatedAt: 1, lastSource: 'user' }],
+          activeSession: { sessionId: 's-mock', acpSessionId: 'acp-1', agentId: 'mock', cwd: '/tmp/ws', title: 'Mock session', modelId: 'mock-opus', modeId: 'ask', createdAt: 1, updatedAt: 1, lastSource: 'user' },
+          transcript: [{ id: 'u1', kind: 'user', text: 'hi' }],
+          pendingPermissions: [],
+          backgroundRuns: [],
+          seq: 1,
+        },
+      };
+    }
+    if (name === 'acp_agent_probe') {
+      if (args.agentId === 'mock') {
+        return {
+          structuredContent: {
+            agentId: 'mock',
+            status: 'available',
+            models: agents[0].capabilities.models,
+            modes: agents[0].capabilities.modes,
+            commands: agents[0].capabilities.commands,
+          },
+        };
+      }
+      const d = deferred();
+      probeDeferred[args.agentId] = d;
+      return d.promise;
+    }
+    if (name === 'acp_session_create') {
+      const d = deferred();
+      createDeferred.push({ agentId: args.agentId, d });
+      return d.promise;
+    }
+    if (name === 'acp_poll') {
+      return new Promise(() => {});
+    }
+    return { structuredContent: {} };
+  });
+
+  try {
+    app.render();
+    await flushMicrotasks();
+    app.render();
+    await flushMicrotasks();
+
+    let composer = app.getComposerProps();
+    assert.equal(composer.selectedAgentId, 'mock');
+    assert.deepEqual(composer.models.map((m) => m.id), ['mock-sonnet', 'mock-opus']);
+    assert.deepEqual(composer.commands.map((c) => c.name), ['mock-cmd']);
+    assert.equal(composer.selectedModelId, 'mock-opus');
+
+    // Start slow switch from mock -> claude (not yet probed)
+    const switchToClaude = composer.onSelectAgent('claude');
+    app.render();
+
+    composer = app.getComposerProps();
+    assert.equal(composer.selectedAgentId, 'claude', 'selectedAgentId must optimistically switch to claude');
+    assert.deepEqual(composer.models, [], 'stale mock models must be cleared while claude probes');
+    assert.deepEqual(composer.commands, [], 'stale mock commands must be cleared while claude probes');
+    assert.equal(composer.selectedModelId, 'claude-sonnet', 'selectedModelId must not retain mock-opus');
+    assert.ok(probeDeferred.claude, 'probeAgentCaps must be kicked off promptly on switch');
+
+    // Probe completes before acp_session_create finishes -> claude models populate immediately
+    probeDeferred.claude.resolve({
+      structuredContent: {
+        agentId: 'claude',
+        status: 'available',
+        models: [{ id: 'claude-sonnet', name: 'Claude Sonnet' }],
+        modes: [{ id: 'ask', name: 'Ask' }],
+        commands: [{ name: 'compact', description: 'Compact' }],
+      },
+    });
+    await flushMicrotasks();
+    app.render();
+
+    composer = app.getComposerProps();
+    assert.equal(composer.selectedAgentId, 'claude');
+    assert.deepEqual(composer.models.map((m) => m.id), ['claude-sonnet']);
+    assert.deepEqual(composer.commands.map((c) => c.name), ['compact']);
+
+    // Rapid out-of-order switch to codex (which already has cached models) while claude session creation is still pending
+    const switchToCodex = composer.onSelectAgent('codex');
+    app.render();
+
+    composer = app.getComposerProps();
+    assert.equal(composer.selectedAgentId, 'codex');
+    assert.deepEqual(composer.models.map((m) => m.id), ['gpt-5-codex'], 'cached models for newly selected agent are preserved');
+    assert.deepEqual(composer.commands.map((c) => c.name), ['codex-cmd']);
+
+    // Resolve codex first, then resolve stale claude late
+    const codexCreate = createDeferred.find((x) => x.agentId === 'codex');
+    const claudeCreate = createDeferred.find((x) => x.agentId === 'claude');
+    assert.ok(codexCreate && claudeCreate);
+
+    codexCreate.d.resolve({
+      structuredContent: {
+        session: { sessionId: 's-codex', acpSessionId: 'acp-codex', agentId: 'codex', cwd: '/tmp/ws', title: 'New session', modelId: 'gpt-5-codex', modeId: 'ask', createdAt: 2, updatedAt: 2, lastSource: 'user' },
+        capabilities: agents[2].capabilities,
+      },
+    });
+    await switchToCodex;
+    app.render();
+
+    composer = app.getComposerProps();
+    assert.equal(composer.selectedAgentId, 'codex');
+
+    // Now stale claude finishes late — must NOT clobber codex
+    claudeCreate.d.resolve({
+      structuredContent: {
+        session: { sessionId: 's-claude', acpSessionId: 'acp-claude', agentId: 'claude', cwd: '/tmp/ws', title: 'New session', modelId: 'claude-sonnet', modeId: 'ask', createdAt: 3, updatedAt: 3, lastSource: 'user' },
+        capabilities: { models: [{ id: 'claude-sonnet', name: 'Claude Sonnet' }], modes: [], commands: [] },
+      },
+    });
+    await switchToClaude;
+    app.render();
+
+    composer = app.getComposerProps();
+    assert.equal(composer.selectedAgentId, 'codex', 'stale out-of-order switch must not overwrite newer agent');
+    assert.deepEqual(composer.models.map((m) => m.id), ['gpt-5-codex']);
+  } finally {
+    app.unmount();
+  }
+});
+
+test('App reverts optimistic switch cleanly and shows error banner if session creation fails (#41)', async () => {
+  const agents = [
+    {
+      id: 'mock',
+      name: 'Mock ACP',
+      builtIn: false,
+      status: 'available',
+      capabilities: { models: [{ id: 'mock-sonnet', name: 'Mock Sonnet' }], modes: [], commands: [] },
+    },
+    { id: 'claude', name: 'Claude Code', builtIn: true, status: 'available' },
+  ];
+
+  const app = await mountAppHarness(async ({ name, arguments: args }) => {
+    if (name === 'acp_bootstrap') {
+      return {
+        structuredContent: {
+          workspace: { cwd: '/tmp/ws', workspacePaths: ['/tmp/ws'], conversationId: null, pinned: false, autoSynced: false, hookCwd: null, recentWorkspaces: [], updatedAt: null },
+          agents,
+          prefs: { agent: 'mock', mode: 'ask', modelsByAgent: {}, cwd: null, pinnedCwd: null },
+          sessions: [{ sessionId: 's-mock', acpSessionId: 'acp-1', agentId: 'mock', cwd: '/tmp/ws', title: 'Mock session', modelId: 'mock-sonnet', modeId: 'ask', createdAt: 1, updatedAt: 1, lastSource: 'user' }],
+          activeSession: { sessionId: 's-mock', acpSessionId: 'acp-1', agentId: 'mock', cwd: '/tmp/ws', title: 'Mock session', modelId: 'mock-sonnet', modeId: 'ask', createdAt: 1, updatedAt: 1, lastSource: 'user' },
+          transcript: [{ id: 'u1', kind: 'user', text: 'hi' }],
+          pendingPermissions: [],
+          backgroundRuns: [],
+          seq: 1,
+        },
+      };
+    }
+    if (name === 'acp_agent_probe') {
+      if (args.agentId === 'mock') {
+        return {
+          structuredContent: {
+            agentId: 'mock',
+            status: 'available',
+            models: agents[0].capabilities.models,
+            modes: [],
+            commands: [],
+          },
+        };
+      }
+      return { structuredContent: { agentId: args.agentId, status: 'available', models: [], modes: [], commands: [] } };
+    }
+    if (name === 'acp_session_create') {
+      return { isError: true, structuredContent: { error: 'Claude binary exited' } };
+    }
+    if (name === 'acp_poll') {
+      return new Promise(() => {});
+    }
+    return { structuredContent: {} };
+  });
+
+  try {
+    app.render();
+    await flushMicrotasks();
+    app.render();
+    await flushMicrotasks();
+
+    let composer = app.getComposerProps();
+    await composer.onSelectAgent('claude');
+    app.render();
+
+    composer = app.getComposerProps();
+    assert.equal(composer.selectedAgentId, 'mock', 'failed switch clears switchingAgentId and reverts to active session agent');
+    assert.deepEqual(composer.models.map((m) => m.id), ['mock-sonnet']);
+    assert.equal(app.getErrorBannerText(), 'Claude binary exited');
+  } finally {
+    app.unmount();
+  }
 });
