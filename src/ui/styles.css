@@ -976,6 +976,31 @@ button:disabled {
   border-radius: 4px;
 }
 
+/* #61: markdown tables must not collide in narrow side panes */
+.assistant-prose table {
+  display: block;
+  overflow-x: auto;
+  max-width: 100%;
+  width: max-content;
+  border-collapse: collapse;
+  margin: 8px 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.assistant-prose th, .assistant-prose td {
+  padding: 5px 9px;
+  border: 1px solid var(--border-2);
+  text-align: left;
+  vertical-align: top;
+}
+
+.assistant-prose th {
+  background: var(--surface-subtle);
+  font-weight: 600;
+  color: var(--fg);
+}
+
 .code-block {
   flex-shrink: 0;
   margin: 8px 0;

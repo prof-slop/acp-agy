@@ -200,3 +200,24 @@ test('light-mode shadow polish and white-on-white surface separation (#51)', () 
   assert.match(css, /\.ac-popover \{[^}]*border: 1px solid var\(--border-card\);[^}]*box-shadow: 0 8px 22px light-dark\(rgba\(15, 23, 42, 0\.1\), rgba\(0, 0, 0, 0\.3\)\);[^}]*\}/);
   assert.doesNotMatch(css, /box-shadow: light-dark\(/, 'light-dark() must not wrap shadow offsets');
 });
+
+test('markdown tables get collapsed borders and horizontal scroll in narrow panes (#61)', () => {
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+
+  const tableRule = css.match(/\.assistant-prose table \{[^}]*\}/)?.[0] || '';
+  assert.ok(tableRule, '.assistant-prose table rule must exist');
+  assert.match(tableRule, /border-collapse: collapse/, 'cells must share collapsed borders');
+  assert.match(tableRule, /overflow-x: auto/, 'wide tables must scroll inside the pane');
+  assert.match(tableRule, /max-width: 100%/);
+  assert.match(tableRule, /width: max-content/);
+
+  const cellRule = css.match(/\.assistant-prose th, \.assistant-prose td \{[^}]*\}/)?.[0] || '';
+  assert.ok(cellRule, '.assistant-prose th/td rule must exist');
+  assert.match(cellRule, /padding: 5px 9px/, 'cells need breathing room');
+  assert.match(cellRule, /border: 1px solid var\(--border-2\)/, 'cells need hairline borders');
+
+  const headerRule = css.match(/\.assistant-prose th \{[^}]*\}/)?.[0] || '';
+  assert.ok(headerRule, '.assistant-prose th rule must exist');
+  assert.match(headerRule, /background: var\(--surface-subtle\)/, 'header must use the subtle surface token');
+  assert.match(headerRule, /font-weight: 600/);
+});
