@@ -171,7 +171,8 @@ async function mountComposerHarness(initialProps) {
     render,
     renderWithoutEffects,
     flushEffects,
-    findAll: (pred) => findAll(tree, pred),
+    findAll: (predOrNode, maybePred) =>
+      maybePred ? findAll(predOrNode, maybePred) : findAll(tree, predOrNode),
     findOne,
     getTree: () => tree,
     getRefs: () => refs,
@@ -303,6 +304,127 @@ test('Composer.tsx clears acItems on mode transitions and exposes listbox/option
   assert.match(src, /role="option"/);
   assert.match(src, /aria-selected=\{idx === acIndex\}/);
   assert.match(src, /if \(acKind === 'file'\) \{\s*setAcItems\(\[\]\);\s*setAcIndex\(0\);/);
+});
+
+test('model popover pins the selected model first when unfiltered, never duplicates it, and shows ✓ checks (#53)', async () => {
+  const textOf = (node) =>
+    node == null || typeof node === 'boolean'
+      ? ''
+      : typeof node === 'string' || typeof node === 'number'
+        ? String(node)
+        : Array.isArray(node)
+          ? node.map(textOf).join('')
+          : textOf(node.props?.children);
+  const models = Array.from({ length: 12 }, (_, i) => ({ id: `provider/model-${i}`, name: `Model ${i}` }));
+  const selected = models[9];
+  const agents = [
+    { id: 'claude', name: 'Claude Code', status: 'available' },
+    { id: 'opencode', name: 'OpenCode', status: 'available' },
+  ];
+  const h = await mountComposerHarness({
+    agents,
+    selectedAgentId: 'opencode',
+    models,
+    selectedModelId: selected.id,
+    effort: {
+      configId: 'thought_level',
+      name: 'Effort',
+      currentValue: 'high',
+      options: [
+        { id: 'low', name: 'Low', description: 'Fast' },
+        { id: 'high', name: 'High', description: 'Deep' },
+      ],
+    },
+    modes: [],
+    selectedMode: 'auto',
+    commands: [],
+    isStreaming: false,
+    onSend: () => {},
+    onStop: () => {},
+    onSelectAgent: () => {},
+    onSelectModel: () => {},
+    onSelectMode: () => {},
+    onSearchFiles: async () => [],
+  });
+  try {
+    const pills = () => h.findAll((n) => n.type === 'button' && String(n.props?.className || '').includes('ctrl-pill'));
+
+    // Model popover: selected model pinned first when unfiltered, exactly once.
+    pills()[1].props.onClick();
+    h.render();
+    let items = h.findAll((n) => n.props?.role === 'menuitemradio');
+    assert.equal(items.length, models.length, 'all models still render');
+    assert.equal(items[0].props.title, selected.name, 'selected model must be pinned to index 0');
+    assert.equal(
+      new Set(items.map((n) => n.props.title)).size,
+      models.length,
+      'pinned selected model must not be duplicated later in the list',
+    );
+    assert.match(String(items[0].props.className), /\bactive\b/);
+    let checks = h.findAll((n) => n.props?.className === 'popover-item-check');
+    assert.equal(checks.length, 1, 'only the selected model row shows a check');
+    assert.equal(textOf(checks[0]), '✓');
+    assert.ok(h.findAll(items[0], (n) => n.props?.className === 'popover-item-check').length === 1);
+
+    // Filtering uses standard search order rather than the unfiltered pin.
+    const search = h.findOne((n) => n.props?.className === 'popover-search');
+    search.props.onChange({ target: { value: 'model 3' } });
+    h.render();
+    items = h.findAll((n) => n.props?.role === 'menuitemradio');
+    assert.deepEqual(items.map((n) => n.props.title), ['Model 3']);
+
+    // Clearing the query re-pins the selected model.
+    h.findOne((n) => n.props?.className === 'popover-search').props.onChange({ target: { value: '' } });
+    h.render();
+    items = h.findAll((n) => n.props?.role === 'menuitemradio');
+    assert.equal(items[0].props.title, selected.name);
+
+    // Escape closes the model popover.
+    h.dispatchDocument('keydown', { key: 'Escape' });
+    h.render();
+
+    // Agent popover: checked agent has a checkmark.
+    pills()[0].props.onClick();
+    h.render();
+    let menu = h.findOne((n) => n.props?.['aria-label'] === 'Agent');
+    assert.ok(menu);
+    let agentChecks = h.findAll((n) => n.props?.className === 'popover-item-check');
+    assert.equal(agentChecks.length, 1);
+    assert.equal(textOf(agentChecks[0]), '✓');
+    const agentItems = h.findAll((n) => n.props?.role === 'menuitemradio');
+    const checkedAgent = agentItems.find((n) => n.props['aria-checked'] === true);
+    assert.ok(checkedAgent);
+    assert.ok(h.findAll(checkedAgent, (n) => n.props?.className === 'popover-item-check').length === 1);
+    h.dispatchDocument('keydown', { key: 'Escape' });
+    h.render();
+
+    // Effort popover: checked option has a checkmark.
+    pills()[2].props.onClick();
+    h.render();
+    menu = h.findOne((n) => n.props?.['aria-label'] === 'Effort');
+    assert.ok(menu);
+    const effortChecks = h.findAll((n) => n.props?.className === 'popover-item-check');
+    assert.equal(effortChecks.length, 1);
+    assert.equal(textOf(effortChecks[0]), '✓');
+    h.dispatchDocument('keydown', { key: 'Escape' });
+    h.render();
+
+    // Mode popover: checked mode has a checkmark.
+    pills()[3].props.onClick();
+    h.render();
+    menu = h.findOne((n) => n.props?.['aria-label'] === 'Mode');
+    assert.ok(menu);
+    const modeChecks = h.findAll((n) => n.props?.className === 'popover-item-check');
+    assert.equal(modeChecks.length, 1);
+    assert.equal(textOf(modeChecks[0]), '✓');
+  } finally {
+    h.cleanup();
+  }
+
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+  assert.match(css, /\.popover-item\.active\s*\{[^}]*font-weight:\s*500;/);
+  assert.match(css, /\.popover-item-check\s*\{[^}]*color:\s*var\(--fg\);[^}]*font-size:\s*11px;[^}]*flex:\s*0 0 auto;/s);
+  assert.match(css, /\.popover-item-meta\s*\{[^}]*display:\s*flex;/s);
 });
 
 test('composer popovers clamp inside .composer-card and truncate pills/descriptions cleanly (#39)', async () => {

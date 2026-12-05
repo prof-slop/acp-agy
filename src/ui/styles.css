@@ -1536,3 +1536,23 @@ button:disabled {
 .ctrl-pill--shrink-first .ctrl-pill-label { min-width: 1.5em; }
 .ctrl-pill.ctrl-pill--quiet { padding-inline: 5px; }
 .composer-bar > .send-btn { flex: 0 0 auto; }
+
+/* #53 selected-row checkmarks: keep the ✓ in a non-shrinking right slot */
+.popover-item.active {
+  font-weight: 500;
+}
+.popover-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.popover-item-meta > .popover-item-sub {
+  max-width: none;
+}
+.popover-item-check {
+  color: var(--fg);
+  font-size: 11px;
+  flex: 0 0 auto;
+}

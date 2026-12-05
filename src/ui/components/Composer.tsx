@@ -243,7 +243,8 @@ export function Composer({
   const activeEffortLabel = activeEffortOption?.name || effort?.currentValue || effort?.name || 'Effort';
   const showModelFilter = models.length > 8;
   const normalizedModelQuery = modelQuery.trim().toLowerCase();
-  const filteredModels =
+  const activeModelId = selectedModelId || activeModel?.id || null;
+  const baseFilteredModels =
     showModelFilter && normalizedModelQuery
       ? models.filter(
           (m) =>
@@ -251,6 +252,12 @@ export function Composer({
             m.id.toLowerCase().includes(normalizedModelQuery),
         )
       : models;
+  const filteredModels = (() => {
+    if (normalizedModelQuery || !activeModelId) return baseFilteredModels;
+    const activeEntry = baseFilteredModels.find((m) => m.id === activeModelId);
+    if (!activeEntry) return baseFilteredModels;
+    return [activeEntry, ...baseFilteredModels.filter((m) => m.id !== activeModelId)];
+  })();
   const mergedModes: AgentMode[] = [
     ...CANONICAL_MODES,
     ...modes.filter(
@@ -333,29 +340,39 @@ export function Composer({
         {openMenu === 'agent' && (
           <div className="popover up composer-popover" {...agentMenu.menuProps} aria-label="Agent">
             <div className="popover-heading">Agent</div>
-            {agents.map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                role="menuitemradio"
-                aria-checked={a.id === selectedAgentId}
-                tabIndex={-1}
-                disabled={a.status !== 'available'}
-                className={`popover-item ${a.id === selectedAgentId ? 'active' : ''}`}
-                title={a.status === 'available' ? a.name : a.hint || 'Not installed'}
-                onClick={() => {
-                  onSelectAgent(a.id);
-                  agentMenu.triggerRef.current?.focus();
-                  setOpenMenu(null);
-                }}
-              >
-                <span className="popover-item-main">
-                  <span className={`dot ${a.status === 'available' ? a.id : ''}`} />
-                  <span className="popover-item-title">{a.name}</span>
-                </span>
-                <span className="popover-item-sub">{a.status === 'available' ? '' : 'missing'}</span>
-              </button>
-            ))}
+            {agents.map((a) => {
+              const checked = a.id === selectedAgentId;
+              return (
+                <button
+                  key={a.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={checked}
+                  tabIndex={-1}
+                  disabled={a.status !== 'available'}
+                  className={`popover-item ${checked ? 'active' : ''}`}
+                  title={a.status === 'available' ? a.name : a.hint || 'Not installed'}
+                  onClick={() => {
+                    onSelectAgent(a.id);
+                    agentMenu.triggerRef.current?.focus();
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span className="popover-item-main">
+                    <span className={`dot ${a.status === 'available' ? a.id : ''}`} />
+                    <span className="popover-item-title">{a.name}</span>
+                  </span>
+                  <span className="popover-item-meta">
+                    {a.status !== 'available' && <span className="popover-item-sub">missing</span>}
+                    {checked && (
+                      <span className="popover-item-check" aria-hidden="true">
+                        ✓
+                      </span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         )}
 
@@ -385,24 +402,32 @@ export function Composer({
             {filteredModels.length === 0 ? (
               <div className="popover-empty">No matching models</div>
             ) : (
-              filteredModels.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={m.id === (selectedModelId || activeModel?.id)}
-                  tabIndex={-1}
-                  className={`popover-item ${m.id === (selectedModelId || activeModel?.id) ? 'active' : ''}`}
-                  title={m.name}
-                  onClick={() => {
-                    onSelectModel(m.id);
-                    modelMenu.triggerRef.current?.focus();
-                    setOpenMenu(null);
-                  }}
-                >
-                  <span className="popover-item-title">{m.name}</span>
-                </button>
-              ))
+              filteredModels.map((m) => {
+                const checked = m.id === activeModelId;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={checked}
+                    tabIndex={-1}
+                    className={`popover-item ${checked ? 'active' : ''}`}
+                    title={m.name}
+                    onClick={() => {
+                      onSelectModel(m.id);
+                      modelMenu.triggerRef.current?.focus();
+                      setOpenMenu(null);
+                    }}
+                  >
+                    <span className="popover-item-title">{m.name}</span>
+                    {checked && (
+                      <span className="popover-item-check" aria-hidden="true">
+                        ✓
+                      </span>
+                    )}
+                  </button>
+                );
+              })
             )}
           </div>
         )}
@@ -428,7 +453,14 @@ export function Composer({
                   }}
                 >
                   <span className="popover-item-title">{opt.name}</span>
-                  {opt.description && <span className="popover-item-sub">{opt.description}</span>}
+                  <span className="popover-item-meta">
+                    {opt.description && <span className="popover-item-sub">{opt.description}</span>}
+                    {checked && (
+                      <span className="popover-item-check" aria-hidden="true">
+                        ✓
+                      </span>
+                    )}
+                  </span>
                 </button>
               );
             })}
@@ -438,25 +470,35 @@ export function Composer({
         {openMenu === 'mode' && (
           <div className="popover up composer-popover" {...modeMenu.menuProps} aria-label="Mode">
             <div className="popover-heading">Mode (persists globally)</div>
-            {mergedModes.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                role="menuitemradio"
-                aria-checked={m.id.toLowerCase() === selectedMode.toLowerCase()}
-                tabIndex={-1}
-                className={`popover-item ${m.id.toLowerCase() === selectedMode.toLowerCase() ? 'active' : ''}`}
-                title={m.description}
-                onClick={() => {
-                  onSelectMode(m.id);
-                  modeMenu.triggerRef.current?.focus();
-                  setOpenMenu(null);
-                }}
-              >
-                <span className="popover-item-title">{m.name}</span>
-                {m.description && <span className="popover-item-sub">{m.description}</span>}
-              </button>
-            ))}
+            {mergedModes.map((m) => {
+              const checked = m.id.toLowerCase() === selectedMode.toLowerCase();
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={checked}
+                  tabIndex={-1}
+                  className={`popover-item ${checked ? 'active' : ''}`}
+                  title={m.description}
+                  onClick={() => {
+                    onSelectMode(m.id);
+                    modeMenu.triggerRef.current?.focus();
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span className="popover-item-title">{m.name}</span>
+                  <span className="popover-item-meta">
+                    {m.description && <span className="popover-item-sub">{m.description}</span>}
+                    {checked && (
+                      <span className="popover-item-check" aria-hidden="true">
+                        ✓
+                      </span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         )}
 
