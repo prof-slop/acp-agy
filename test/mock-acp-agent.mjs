@@ -35,6 +35,58 @@ const DEFAULT_MODELS = [
   { modelId: 'mock-opus', name: 'Mock Opus' },
 ];
 
+const EFFORT_LEVELS = [
+  { value: 'low', name: 'Low' },
+  { value: 'medium', name: 'Medium' },
+  { value: 'high', name: 'High' },
+];
+
+function buildConfigOptions(state) {
+  return [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: state?.currentModelId || 'mock-sonnet',
+      options: DEFAULT_MODELS.map((m) => ({ value: m.modelId, name: m.name })),
+    },
+    {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      currentValue: state?.currentModeId || 'default',
+      options: DEFAULT_MODES.map((m) => ({ value: m.id, name: m.name })),
+    },
+    {
+      id: 'effort',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: state?.currentEffort || 'medium',
+      options: EFFORT_LEVELS,
+    },
+  ];
+}
+
+const BURST_STEPS = [
+  { kind: 'read', title: 'Read src/server/acp-hub.mjs', out: 'export class AcpHub {...}' },
+  { kind: 'search', title: 'Search "turn.acceptingUpdates" in src/', out: 'src/server/acp-hub.mjs:412' },
+  { kind: 'edit', title: 'Edit src/ui/App.tsx', out: 'Applied 2 hunks' },
+  { kind: 'execute', title: 'Run shell command: npm test', out: 'tests 112, pass 112' },
+  { kind: 'read', title: 'Read test/acp-hub.test.mjs', out: 'import test from "node:test";' },
+  { kind: 'edit', title: 'Edit src/ui/styles.css', out: 'Applied 1 hunk' },
+  { kind: 'search', title: 'Search "configOptions" in src/ui/', out: 'src/ui/App.tsx:88' },
+  { kind: 'execute', title: 'Run shell command: npx tsc --noEmit', out: '0 errors' },
+];
+
+const THOUGHT_PARAGRAPHS = [
+  'First, I need to understand how the request maps onto the existing code paths. The transcript pipeline coalesces deltas, so I should check that streamed chunks are batched before touching the renderer.',
+  'Next, consider the failure modes. If a tool call fails midway, the UI should surface the error without losing the surrounding assistant text, and subsequent tools must still stream in order.',
+  'Finally, weigh the trade-offs between a minimal patch and a broader refactor. A small, well-tested change keeps risk low, so I will prefer it and verify with the full suite before replying.',
+];
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -77,24 +129,7 @@ const app = agent({ name: 'mock-acp-agent' })
         currentModelId: state.currentModelId,
         availableModels: DEFAULT_MODELS,
       },
-      configOptions: [
-        {
-          id: 'model',
-          name: 'Model',
-          category: 'model',
-          type: 'select',
-          currentValue: state.currentModelId,
-          options: DEFAULT_MODELS.map((m) => ({ value: m.modelId, name: m.name })),
-        },
-        {
-          id: 'mode',
-          name: 'Mode',
-          category: 'mode',
-          type: 'select',
-          currentValue: state.currentModeId,
-          options: DEFAULT_MODES.map((m) => ({ value: m.id, name: m.name })),
-        },
-      ],
+      configOptions: buildConfigOptions(state),
     };
   })
   .onRequest(AGENT_METHODS.session_load, async ({ params, client: clientCtx }) => {
@@ -152,27 +187,9 @@ const app = agent({ name: 'mock-acp-agent' })
     if (state) {
       if (params.configId === 'model') state.currentModelId = String(params.value);
       if (params.configId === 'mode') state.currentModeId = String(params.value);
+      if (params.configId === 'effort') state.currentEffort = String(params.value);
     }
-    return {
-      configOptions: [
-        {
-          id: 'model',
-          name: 'Model',
-          category: 'model',
-          type: 'select',
-          currentValue: state?.currentModelId || 'mock-sonnet',
-          options: DEFAULT_MODELS.map((m) => ({ value: m.modelId, name: m.name })),
-        },
-        {
-          id: 'mode',
-          name: 'Mode',
-          category: 'mode',
-          type: 'select',
-          currentValue: state?.currentModeId || 'default',
-          options: DEFAULT_MODES.map((m) => ({ value: m.id, name: m.name })),
-        },
-      ],
-    };
+    return { configOptions: buildConfigOptions(state) };
   })
   .onNotification(AGENT_METHODS.session_cancel, ({ params }) => {
     cancelledSessions.add(params.sessionId);
@@ -277,6 +294,65 @@ const app = agent({ name: 'mock-acp-agent' })
         });
         await sleep(stepMs);
       }
+      return { stopReason: 'end_turn' };
+    }
+
+    const toolsMatch = text.match(/\[tools:(\d+)\]/);
+    const wantsLongThought = text.includes('[think:long]');
+    const wantsFail = text.includes('[fail]');
+    if (toolsMatch || wantsLongThought || wantsFail) {
+      if (wantsLongThought) {
+        const chunks = 36;
+        for (let i = 0; i < chunks; i++) {
+          if (cancelledSessions.has(sessionId)) return { stopReason: 'cancelled' };
+          const para = THOUGHT_PARAGRAPHS[Math.floor((i * THOUGHT_PARAGRAPHS.length) / chunks)];
+          const words = para.split(' ');
+          const per = Math.ceil(words.length / (chunks / THOUGHT_PARAGRAPHS.length));
+          const idx = i % (chunks / THOUGHT_PARAGRAPHS.length);
+          let piece = words.slice(idx * per, (idx + 1) * per).join(' ');
+          if (piece) piece += idx === chunks / THOUGHT_PARAGRAPHS.length - 1 ? '\n\n' : ' ';
+          await clientCtx.notify(CLIENT_METHODS.session_update, {
+            sessionId,
+            update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: piece || '. ' } },
+          });
+          await sleep(100);
+        }
+      }
+      const count = toolsMatch ? Math.min(Number(toolsMatch[1]) || 0, 200) : wantsFail ? 1 : 0;
+      const failAt = wantsFail ? Math.min(2, count - 1) : -1;
+      for (let i = 0; i < count; i++) {
+        if (cancelledSessions.has(sessionId)) return { stopReason: 'cancelled' };
+        const step = BURST_STEPS[i % BURST_STEPS.length];
+        const toolCallId = `tc_burst_${i + 1}`;
+        await clientCtx.notify(CLIENT_METHODS.session_update, {
+          sessionId,
+          update: { sessionUpdate: 'tool_call', toolCallId, title: step.title, kind: step.kind, status: 'in_progress' },
+        });
+        await sleep(150);
+        const failed = i === failAt;
+        await clientCtx.notify(CLIENT_METHODS.session_update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId,
+            status: failed ? 'failed' : 'completed',
+            content: [
+              {
+                type: 'content',
+                content: { type: 'text', text: failed ? `Error: command exited with code 1 (${step.title})` : step.out },
+              },
+            ],
+          },
+        });
+        await sleep(100);
+      }
+      await clientCtx.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: `Mock reply: ${text}` },
+        },
+      });
       return { stopReason: 'end_turn' };
     }
 
