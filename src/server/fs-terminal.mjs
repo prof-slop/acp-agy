@@ -109,30 +109,10 @@ function splitLines(text) {
   return lines;
 }
 
-export function computeUnifiedDiff(filePath, beforeText = '', afterText = '') {
-  const before = splitLines(beforeText);
-  const after = splitLines(afterText);
-  const header = [`--- a/${filePath}`, `+++ b/${filePath}`];
+const DIFF_CONTEXT_LINES = 3;
 
-  if (before.length === 0 && after.length === 0) {
-    return { diff: '', additions: 0, deletions: 0 };
-  }
-
-  // Guard against quadratic memory on massive files
-  if (before.length * after.length > 1_000_000) {
-    const lines = [
-      ...header,
-      `@@ -1,${before.length} +1,${after.length} @@`,
-      ...before.slice(0, 80).map((l) => `-${l}`),
-      ...after.slice(0, 80).map((l) => `+${l}`),
-    ];
-    return {
-      diff: lines.join('\n'),
-      additions: after.length,
-      deletions: before.length,
-    };
-  }
-
+/** LCS line diff of two slices, returned as `{ tag: ' ' | '-' | '+', text }` ops. */
+function diffLineOps(before, after) {
   const m = before.length;
   const n = after.length;
   const dp = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
@@ -149,39 +129,106 @@ export function computeUnifiedDiff(filePath, beforeText = '', afterText = '') {
   const ops = [];
   let i = 0;
   let j = 0;
-  let additions = 0;
-  let deletions = 0;
   while (i < m && j < n) {
     if (before[i] === after[j]) {
-      ops.push(` ${before[i]}`);
+      ops.push({ tag: ' ', text: before[i] });
       i += 1;
       j += 1;
     } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      ops.push(`-${before[i]}`);
-      deletions += 1;
+      ops.push({ tag: '-', text: before[i] });
       i += 1;
     } else {
-      ops.push(`+${after[j]}`);
-      additions += 1;
+      ops.push({ tag: '+', text: after[j] });
       j += 1;
     }
   }
-  while (i < m) {
-    ops.push(`-${before[i]}`);
-    deletions += 1;
-    i += 1;
+  while (i < m) ops.push({ tag: '-', text: before[i++] });
+  while (j < n) ops.push({ tag: '+', text: after[j++] });
+  return ops;
+}
+
+/** Group ops into unified hunks; `skipped` is the number of unchanged lines preceding ops[0]. */
+function formatHunks(ops, skipped) {
+  const ranges = [];
+  ops.forEach((op, idx) => {
+    if (op.tag === ' ') return;
+    const start = Math.max(0, idx - DIFF_CONTEXT_LINES);
+    const end = Math.min(ops.length, idx + DIFF_CONTEXT_LINES + 1);
+    const last = ranges[ranges.length - 1];
+    if (last && start <= last.end) last.end = end;
+    else ranges.push({ start, end });
+  });
+
+  const lines = [];
+  let oldLine = skipped + 1;
+  let newLine = skipped + 1;
+  let cursor = 0;
+  const advance = (op) => {
+    if (op.tag !== '+') oldLine += 1;
+    if (op.tag !== '-') newLine += 1;
+  };
+  for (const { start, end } of ranges) {
+    while (cursor < start) advance(ops[cursor++]);
+    const oldStart = oldLine;
+    const newStart = newLine;
+    const body = [];
+    while (cursor < end) {
+      const op = ops[cursor++];
+      body.push(`${op.tag}${op.text}`);
+      advance(op);
+    }
+    lines.push(`@@ -${oldStart},${oldLine - oldStart} +${newStart},${newLine - newStart} @@`, ...body);
   }
-  while (j < n) {
-    ops.push(`+${after[j]}`);
-    additions += 1;
-    j += 1;
+  return lines;
+}
+
+export function computeUnifiedDiff(filePath, beforeText = '', afterText = '') {
+  const before = splitLines(beforeText);
+  const after = splitLines(afterText);
+  const header = [`--- a/${filePath}`, `+++ b/${filePath}`];
+
+  // Trim unchanged leading/trailing lines first so small edits in large files stay cheap and exact.
+  const shortest = Math.min(before.length, after.length);
+  let prefix = 0;
+  while (prefix < shortest && before[prefix] === after[prefix]) prefix += 1;
+  let suffix = 0;
+  while (suffix < shortest - prefix && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) {
+    suffix += 1;
+  }
+  const midBefore = before.slice(prefix, before.length - suffix);
+  const midAfter = after.slice(prefix, after.length - suffix);
+
+  if (midBefore.length === 0 && midAfter.length === 0) {
+    return { diff: '', additions: 0, deletions: 0 };
   }
 
-  const diff =
-    additions === 0 && deletions === 0
-      ? ''
-      : [...header, `@@ -1,${m} +1,${n} @@`, ...ops].join('\n');
-  return { diff, additions, deletions };
+  // Guard against quadratic memory on massive rewrites
+  if (midBefore.length * midAfter.length > 1_000_000) {
+    const lines = [
+      ...header,
+      `@@ -${prefix + 1},${midBefore.length} +${prefix + 1},${midAfter.length} @@`,
+      ...midBefore.slice(0, 80).map((l) => `-${l}`),
+      ...midAfter.slice(0, 80).map((l) => `+${l}`),
+    ];
+    return {
+      diff: lines.join('\n'),
+      additions: midAfter.length,
+      deletions: midBefore.length,
+    };
+  }
+
+  const leadStart = Math.max(0, prefix - DIFF_CONTEXT_LINES);
+  const asContext = (text) => ({ tag: ' ', text });
+  const ops = [
+    ...before.slice(leadStart, prefix).map(asContext),
+    ...diffLineOps(midBefore, midAfter),
+    ...before.slice(before.length - suffix, before.length - suffix + DIFF_CONTEXT_LINES).map(asContext),
+  ];
+  return {
+    diff: [...header, ...formatHunks(ops, leadStart)].join('\n'),
+    additions: ops.filter((op) => op.tag === '+').length,
+    deletions: ops.filter((op) => op.tag === '-').length,
+  };
 }
 
 export function createFsHandler({

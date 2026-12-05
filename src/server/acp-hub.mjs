@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { AcpConnection, extractEffortOption, extractSessionMeta } from './acp-connection.mjs';
-import { isPathWithinRoots } from './fs-terminal.mjs';
+import { computeUnifiedDiff, isPathWithinRoots } from './fs-terminal.mjs';
 
 function makeTitleFromText(text) {
   const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
@@ -28,22 +28,12 @@ function extractToolDiff(content) {
   if (!Array.isArray(content)) return null;
   for (const item of content) {
     if (item && item.type === 'diff' && item.path) {
-      const oldText = String(item.oldText ?? '');
-      const newText = String(item.newText ?? '');
-      const oldLines = oldText ? oldText.split('\n') : [];
-      const newLines = newText ? newText.split('\n') : [];
-      const diff = [
-        `--- a/${item.path}`,
-        `+++ b/${item.path}`,
-        ...oldLines.map((l) => `-${l}`),
-        ...newLines.map((l) => `+${l}`),
-      ].join('\n');
-      return {
-        path: item.path,
-        diff,
-        additions: newLines.length,
-        deletions: oldLines.length,
-      };
+      const { diff, additions, deletions } = computeUnifiedDiff(
+        item.path,
+        String(item.oldText ?? ''),
+        String(item.newText ?? ''),
+      );
+      return { path: item.path, diff, additions, deletions };
     }
   }
   return null;

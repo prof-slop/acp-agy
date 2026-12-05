@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createFsHandler, createTerminalManager } from '../src/server/fs-terminal.mjs';
+import { computeUnifiedDiff, createFsHandler, createTerminalManager } from '../src/server/fs-terminal.mjs';
 
 test('FsHandler allows broad reads, writes in-workspace with diff tracking, and escalates symlink escapes', async () => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'acp-fs-'));
@@ -158,4 +158,72 @@ test('FsHandler.readTextFile caps output at maxReadBytes with a truncation notic
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+const numbered = (n) => Array.from({ length: n }, (_, i) => `line ${i + 1}`);
+const asText = (lines) => `${lines.join('\n')}\n`;
+
+test('computeUnifiedDiff reports exact counts and compact context hunks for a small edit in a 1,500-line file (#58)', () => {
+  const before = numbered(1500);
+  const after = before.slice();
+  after.splice(699, 5, 'new 700', 'new 701', 'new 702', 'new 703', 'new 704');
+  const res = computeUnifiedDiff('big.txt', asText(before), asText(after));
+  assert.equal(res.additions, 5);
+  assert.equal(res.deletions, 5);
+  assert.deepEqual(res.diff.split('\n'), [
+    '--- a/big.txt',
+    '+++ b/big.txt',
+    '@@ -697,11 +697,11 @@',
+    ' line 697',
+    ' line 698',
+    ' line 699',
+    ...[700, 701, 702, 703, 704].map((i) => `-line ${i}`),
+    ...[700, 701, 702, 703, 704].map((i) => `+new ${i}`),
+    ' line 705',
+    ' line 706',
+    ' line 707',
+  ]);
+});
+
+test('computeUnifiedDiff splits distant edits into separate hunks and merges nearby ones (#58)', () => {
+  const before = numbered(100);
+  const after = before.slice();
+  after[9] = 'edit 10';
+  after[16] = 'edit 17'; // 6 unchanged lines apart: shared context, one hunk
+  after.splice(60, 0, 'inserted'); // far away: its own hunk
+  const res = computeUnifiedDiff('f.txt', asText(before), asText(after));
+  assert.equal(res.additions, 3);
+  assert.equal(res.deletions, 2);
+  assert.deepEqual(res.diff.split('\n').filter((l) => l.startsWith('@@')), ['@@ -7,14 +7,14 @@', '@@ -58,6 +58,7 @@']);
+  assert.ok(!res.diff.includes(' line 40'), 'unchanged lines outside the context window are omitted');
+});
+
+test('computeUnifiedDiff fallback only counts the changed middle of a massive rewrite (#58)', () => {
+  const before = numbered(3000);
+  const after = before.slice();
+  for (let i = 500; i < 1600; i += 1) after[i] = `rewritten ${i + 1}`;
+  const res = computeUnifiedDiff('huge.txt', asText(before), asText(after));
+  assert.equal(res.additions, 1100);
+  assert.equal(res.deletions, 1100);
+  const lines = res.diff.split('\n');
+  assert.equal(lines[2], '@@ -501,1100 +501,1100 @@');
+  assert.equal(lines[3], '-line 501');
+  assert.ok(lines.includes('+rewritten 501'));
+  assert.ok(lines.length <= 163, 'fallback output stays capped');
+});
+
+test('computeUnifiedDiff preserves identical, created, and deleted file behavior (#58)', () => {
+  const big = asText(numbered(1500));
+  assert.deepEqual(computeUnifiedDiff('a', big, big), { diff: '', additions: 0, deletions: 0 });
+  assert.deepEqual(computeUnifiedDiff('a', '', ''), { diff: '', additions: 0, deletions: 0 });
+  assert.deepEqual(computeUnifiedDiff('a', '', 'x\ny\n'), {
+    diff: '--- a/a\n+++ b/a\n@@ -1,0 +1,2 @@\n+x\n+y',
+    additions: 2,
+    deletions: 0,
+  });
+  assert.deepEqual(computeUnifiedDiff('a', 'x\ny\n', ''), {
+    diff: '--- a/a\n+++ b/a\n@@ -1,2 +1,0 @@\n-x\n-y',
+    additions: 0,
+    deletions: 2,
+  });
 });

@@ -1805,3 +1805,40 @@ test('cold-start bootstrap leaves activeCapabilities null until probed, unbound 
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('ACP diff content blocks with full-file oldText/newText report real line stats (#58)', async () => {
+  const env = makeScriptedEnv();
+  const { hub, sessionStore, emitRef } = env;
+  try {
+    const first = await hub.delegatePrompt({ prompt: 'edit a file', waitSec: 5 });
+    assert.equal(first.status, 'completed');
+    const before = Array.from({ length: 600 }, (_, i) => `line ${i + 1}`);
+    const after = before.slice();
+    after.splice(299, 2, 'changed 300', 'changed 301', 'added');
+    const filePath = path.join(env.repo, 'big.js');
+    emitRef.current({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'tc_diff',
+      title: 'Edit big.js',
+      kind: 'edit',
+      status: 'in_progress',
+    });
+    emitRef.current({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'tc_diff',
+      status: 'completed',
+      content: [{ type: 'diff', path: filePath, oldText: `${before.join('\n')}\n`, newText: `${after.join('\n')}\n` }],
+    });
+    emitRef.current({ sessionUpdate: 'usage_update', used: 10, size: 100, cost: { amount: 0, currency: 'USD' } });
+
+    const tool = sessionStore.readTranscript(first.sessionId).find((i) => i.toolCallId === 'tc_diff');
+    assert.equal(tool.additions, 3);
+    assert.equal(tool.deletions, 2);
+    assert.deepEqual(tool.files, [filePath]);
+    assert.match(tool.diff, /@@ -297,8 \+297,9 @@/);
+    assert.ok(!tool.diff.includes('line 100\n'), 'unchanged lines far from the edit are omitted');
+  } finally {
+    await hub.close();
+    rmSync(env.dataDir, { recursive: true, force: true });
+  }
+});
