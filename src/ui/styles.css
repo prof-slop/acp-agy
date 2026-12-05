@@ -1403,3 +1403,83 @@ button:disabled {
   color: var(--fg-3);
   text-align: center;
 }
+
+/* #46 empty state + composer */
+.empty-state {
+  margin: auto auto 0;
+  padding-bottom: 12vh;
+}
+
+.starter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.starter-chip {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--bg-3);
+  border: 1px solid var(--border-2);
+  color: var(--fg-2);
+  cursor: pointer;
+  transition: border-color 0.12s ease, color 0.12s ease;
+}
+
+.starter-chip:hover {
+  border-color: var(--accent);
+  color: var(--fg);
+}
+
+.starter-chip:focus-visible,
+.ctrl-pill:focus-visible,
+.send-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Quiet pills (Model / Mode / future Effort): no border until hover or focus. */
+.ctrl-pill.ctrl-pill--quiet {
+  background: transparent;
+  border-color: transparent;
+  color: var(--fg-3);
+}
+
+.ctrl-pill.ctrl-pill--quiet:hover,
+.ctrl-pill.ctrl-pill--quiet:focus-visible,
+.ctrl-pill.ctrl-pill--quiet[aria-expanded='true'] {
+  border-color: var(--border-2);
+  color: var(--fg);
+}
+
+.ctrl-pill.ctrl-pill--quiet.mode-auto {
+  background: var(--success-bg);
+  color: var(--success);
+}
+
+.ctrl-pill.ctrl-pill--quiet.mode-plan {
+  background: var(--info-bg);
+  color: var(--info);
+}
+
+.send-btn.empty {
+  background: var(--bg-3);
+  color: var(--fg-3);
+  cursor: default;
+}
+
+.send-btn.ready {
+  background: var(--accent);
+  color: var(--fg-inv);
+}
+
+.send-btn.ready:hover {
+  filter: brightness(1.08);
+}

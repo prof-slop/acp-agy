@@ -1,4 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { StarterChip } from '../starterChips';
 import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
 import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS, moreLines } from '../truncate';
 import type { TranscriptItem } from '../types';
@@ -16,6 +17,9 @@ interface TranscriptProps {
   onOpenFile: (filePath: string) => void;
   onOpenLink: (url: string) => void;
   sessionKey?: string | null;
+  /** #46: chips shown in the empty state; clicking inserts text into the composer. */
+  starterChips?: StarterChip[];
+  onPickStarter?: (text: string) => void;
 }
 
 type RenderBlock =
@@ -487,6 +491,8 @@ export function Transcript({
   onOpenFile,
   onOpenLink,
   sessionKey,
+  starterChips,
+  onPickStarter,
 }: TranscriptProps) {
   const scrollRef = useRef<HTMLElement | null>(null);
   const stickyRef = useRef(true);
@@ -598,6 +604,22 @@ export function Transcript({
           <div className="empty-state">
             <h2 className="empty-title">{activeAgentName} in {workspaceName}</h2>
             <p className="empty-sub">Type a prompt below — @ to attach files, / for agent commands.</p>
+            {starterChips && starterChips.length > 0 && onPickStarter && (
+              <div className="starter-chips" role="group" aria-label="Suggested prompts">
+                {starterChips.map((chip) => (
+                  <button
+                    key={chip.label}
+                    type="button"
+                    className="starter-chip"
+                    title={chip.hint || undefined}
+                    aria-label={`Insert prompt: ${chip.label}`}
+                    onClick={() => onPickStarter(chip.text)}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </main>
       </div>

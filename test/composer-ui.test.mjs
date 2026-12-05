@@ -603,3 +603,102 @@ test('Composer hides Effort pill when effort is null or empty and renders popove
     h.cleanup();
   }
 });
+
+const baseProps46 = {
+  agents: [{ id: 'claude', name: 'Claude Code', status: 'available' }],
+  selectedAgentId: 'claude',
+  models: [{ id: 'm1', name: 'Opus' }],
+  selectedModelId: 'm1',
+  modes: [],
+  selectedMode: 'ask',
+  commands: [],
+  isStreaming: false,
+  onSend: () => {},
+  onStop: () => {},
+  onSelectAgent: () => {},
+  onSelectModel: () => {},
+  onSelectMode: () => {},
+  onSearchFiles: async () => [],
+};
+
+test('starter chips come from commands, fall back to generic prompts (#46)', async () => {
+  const { build } = await import('esbuild');
+  const out = await build({
+    entryPoints: [path.resolve('src/ui/starterChips.ts')],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    write: false,
+  });
+  const mod = await import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
+  const fromCmds = mod.buildStarterChips([
+    { name: 'help', description: 'Show help' },
+    { name: 'compact' },
+    { name: 'review' },
+    { name: 'extra' },
+  ]);
+  assert.deepEqual(fromCmds.map((c) => c.label), ['/help', '/compact', '/review']);
+  assert.equal(fromCmds[0].text, '/help ');
+  const fallback = mod.buildStarterChips([]);
+  assert.deepEqual(fallback.map((c) => c.label), ['Explain this repo', 'Review current diff']);
+  assert.equal(mod.buildStarterChips([{ name: 'only' }]).length, 2);
+});
+
+test('Transcript empty state renders chip buttons wired to onPickStarter, no auto-send (#46)', () => {
+  const src = readFileSync(path.resolve('src/ui/components/Transcript.tsx'), 'utf8');
+  assert.match(src, /className="starter-chip"/);
+  assert.match(src, /aria-label=\{`Insert prompt: \$\{chip\.label\}`\}/);
+  assert.match(src, /onClick=\{\(\) => onPickStarter\(chip\.text\)\}/);
+  const app = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
+  assert.match(app, /onPickStarter=\{\(text\) => setComposerInsert/);
+  assert.doesNotMatch(app, /onPickStarter=\{[^}]*handleSend/);
+});
+
+test('insert seq fills the draft without sending; seq 0 never focuses; placeholder switches (#46)', async () => {
+  const sent = [];
+  const h = await mountComposerHarness({ ...baseProps46, onSend: (t) => sent.push(t) });
+  try {
+    const ta = () => h.findOne((n) => n.type === 'textarea');
+    assert.match(ta().props.placeholder, /^Ask Claude Code… @ for files, \/ for commands$/);
+    let focused = 0;
+    for (const r of h.getRefs()) {
+      if (r.current === null) r.current = { focus: () => { focused += 1; }, style: {}, scrollHeight: 24 };
+    }
+    h.render({ insert: { seq: 0, text: '' } });
+    assert.equal(focused, 0);
+    h.render({ insert: { seq: 1, text: '/help ' } });
+    assert.equal(ta().props.value, '/help ');
+    assert.ok(focused >= 1);
+    assert.deepEqual(sent, []);
+    h.render({ hasMessages: true });
+    assert.equal(ta().props.placeholder, 'Reply to Claude Code…');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('send button exposes empty/ready classes; model and mode pills share the quiet modifier (#46)', async () => {
+  const h = await mountComposerHarness({ ...baseProps46 });
+  try {
+    const send = () => h.findOne((n) => n.type === 'button' && /send-btn/.test(n.props.className || ''));
+    assert.match(send().props.className, /\bempty\b/);
+    assert.doesNotMatch(send().props.className, /\bready\b/);
+    h.findOne((n) => n.type === 'textarea').props.onChange({ target: { value: 'hi' } });
+    h.render();
+    assert.match(send().props.className, /\bready\b/);
+    const pills = h.findAll((n) => n.type === 'button' && /ctrl-pill/.test(n.props.className || ''));
+    assert.equal(pills.length, 3);
+    assert.doesNotMatch(pills[0].props.className, /quiet/);
+    assert.match(pills[1].props.className, /ctrl-pill--quiet/);
+    assert.match(pills[2].props.className, /ctrl-pill--quiet/);
+    h.render({ isStreaming: true });
+    assert.equal(h.findOne((n) => /send-btn/.test(n.props.className || '')).props.className, 'send-btn stop');
+  } finally {
+    h.cleanup();
+  }
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+  assert.match(css, /#46 empty state \+ composer/);
+  assert.match(css, /\.send-btn\.ready\s*\{[^}]*var\(--accent\)/);
+  assert.match(css, /\.ctrl-pill\.ctrl-pill--quiet\s*\{[^}]*var\(--fg-3\)/);
+  assert.match(css, /\.starter-chip:focus-visible[\s\S]*?outline: 2px solid var\(--accent\)/);
+});

@@ -21,6 +21,10 @@ interface ComposerProps {
   onSearchFiles: (query: string) => Promise<string[]>;
   /** Increment to focus the textarea; 0 (initial) never focuses. */
   focusSeq?: number;
+  /** #46: starter-chip insertion; bump seq to replace the draft with text and focus (never sends). */
+  insert?: { seq: number; text: string };
+  /** #46: true once the transcript has any turn; shortens the placeholder. */
+  hasMessages?: boolean;
 }
 
 const CANONICAL_MODES: AgentMode[] = [
@@ -47,6 +51,8 @@ export function Composer({
   onSelectMode,
   onSearchFiles,
   focusSeq = 0,
+  insert,
+  hasMessages = false,
 }: ComposerProps) {
   const [text, setText] = useState('');
   const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
@@ -88,6 +94,14 @@ export function Composer({
     if (!focusSeq) return;
     textareaRef.current?.focus();
   }, [focusSeq]);
+
+  // #46: user-clicked starter chip -> fill the draft and focus; insert.seq 0/undefined is a no-op.
+  const insertSeq = insert?.seq || 0;
+  useEffect(() => {
+    if (!insertSeq) return;
+    setText(insert?.text || '');
+    textareaRef.current?.focus();
+  }, [insertSeq]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -304,7 +318,11 @@ export function Composer({
           aria-label={`Message ${activeAgent?.name || 'ACP'}`}
           rows={1}
           value={text}
-          placeholder={`Ask ${activeAgent?.name || 'ACP'}… @ for files, / for commands`}
+          placeholder={
+            hasMessages
+              ? `Reply to ${activeAgent?.name || 'ACP'}…`
+              : `Ask ${activeAgent?.name || 'ACP'}… @ for files, / for commands`
+          }
           onChange={(e) => {
             setText(e.target.value);
             detectAutocomplete(e.target.value);
@@ -460,7 +478,7 @@ export function Composer({
             {models.length > 0 && (
               <button
                 type="button"
-                className="ctrl-pill"
+                className="ctrl-pill ctrl-pill--quiet"
                 title={activeModel?.name || 'Default model'}
                 {...modelMenu.triggerProps}
                 onClick={() => setOpenMenu(openMenu === 'model' ? null : 'model')}
@@ -487,7 +505,7 @@ export function Composer({
             {/* Mode Picker */}
             <button
               type="button"
-              className={`ctrl-pill ${modeClass}`}
+              className={`ctrl-pill ctrl-pill--quiet ${modeClass}`}
               {...modeMenu.triggerProps}
               onClick={() => setOpenMenu(openMenu === 'mode' ? null : 'mode')}
             >
@@ -509,7 +527,7 @@ export function Composer({
           ) : (
             <button
               type="button"
-              className="send-btn"
+              className={`send-btn ${text.trim() ? 'ready' : 'empty'}`}
               title="Send message"
               aria-label="Send"
               disabled={!text.trim()}

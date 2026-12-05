@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { buildStarterChips } from './starterChips';
 import { useApp, useHostStyles } from '@modelcontextprotocol/ext-apps/react';
 import { ResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { TopBar } from './components/TopBar';
@@ -407,6 +408,7 @@ export function App() {
   // Bumped only by user-initiated session switches so the composer takes focus then,
   // and never on bootstrap or poll-driven session changes (#23).
   const [composerFocusSeq, setComposerFocusSeq] = useState(0);
+  const [composerInsert, setComposerInsert] = useState<{ seq: number; text: string }>({ seq: 0, text: '' });
   const requestComposerFocus = () => setComposerFocusSeq((n) => n + 1);
 
   const handleSelectSession = async (sessionId: string) => {
@@ -769,6 +771,7 @@ export function App() {
     : activeSession && activeSession.sessionId in sessionEffortMap
       ? sessionEffortMap[activeSession.sessionId]
       : resolvedFallbackEffort;
+  const starterChips = buildStarterChips(composerCommands);
   const selectedModelId =
     switchingAgentId && switchingAgentId !== activeSession?.agentId
       ? prefs.modelsByAgent[switchingAgentId] || null
@@ -827,6 +830,8 @@ export function App() {
         onOpenFile={stableOpenFile}
         onOpenLink={stableOpenLink}
         sessionKey={activeSession?.sessionId || null}
+        starterChips={starterChips}
+        onPickStarter={(text) => setComposerInsert((prev) => ({ seq: prev.seq + 1, text }))}
       />
 
       <PermissionBanner
@@ -856,6 +861,8 @@ export function App() {
         onSelectMode={handleSelectMode}
         onSearchFiles={handleSearchFiles}
         focusSeq={composerFocusSeq}
+        insert={composerInsert}
+        hasMessages={transcript.length > 0}
       />
 
       {toast && <div className="toast">{toast}</div>}
