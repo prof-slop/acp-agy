@@ -48,6 +48,24 @@ test('path helpers middle-ellipsize and split basename from directory (#45)', as
   assert.equal(splitToolTitle('Fetch https://example.com/a/b', []).path, null);
 });
 
+test('search titles keep quoted patterns intact and directory tokens are not duplicated (#48)', async () => {
+  const { splitPath, splitToolTitle } = await bundleCjs(`export * from './toolFormat';`);
+  assert.deepEqual(splitPath('src/'), { dir: '', base: 'src/' });
+  assert.deepEqual(splitPath('src/ui/'), { dir: 'src/', base: 'ui/' });
+
+  const s = splitToolTitle('Search "turn.acceptingUpdates" in src/', []);
+  assert.equal(s.pre, 'Search "turn.acceptingUpdates" in ');
+  assert.deepEqual(s.path, { dir: '', base: 'src/' });
+  assert.equal(s.post, '');
+
+  const q = splitToolTitle('Search "src/ui fallback" in test/fixtures/', []);
+  assert.equal(q.pre, 'Search "src/ui fallback" in ');
+  assert.deepEqual(q.path, { dir: 'test/', base: 'fixtures/' });
+
+  assert.equal(splitToolTitle('Search "a/b"', []).path, null);
+  assert.equal(splitToolTitle('Read `src/ui/App.tsx`', []).path.base, 'App.tsx');
+});
+
 test('durations and attribution text (#45)', async () => {
   const { formatToolDuration, turnAttribution } = await bundleCjs(`export * from './toolFormat';`);
   assert.equal(formatToolDuration(300), '0.3s');

@@ -38,11 +38,24 @@ export interface SplitPath {
 }
 
 export function splitPath(filePath: string, maxDir = 28): SplitPath {
-  const idx = filePath.lastIndexOf('/');
+  // A trailing slash marks a directory token (`src/ui/`): keep it on the basename (#48).
+  const trailing = filePath.length > 1 && filePath.endsWith('/') ? '/' : '';
+  const body = trailing ? filePath.slice(0, -1) : filePath;
+  const idx = body.lastIndexOf('/');
   if (idx < 0) return { dir: '', base: filePath };
-  const base = filePath.slice(idx + 1) || filePath;
-  const dir = filePath.slice(0, idx);
+  const base = `${body.slice(idx + 1)}${trailing}`;
+  const dir = body.slice(0, idx);
+  if (!dir) return { dir: '/', base };
   return { dir: `${middleEllipsize(dir, maxDir)}/`, base };
+}
+
+/** Character ranges covered by double-quoted spans (search patterns, commands). */
+function quotedRanges(text: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  const re = /"[^"]*"/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) ranges.push([m.index, m.index + m[0].length]);
+  return ranges;
 }
 
 export interface TitleParts {
@@ -58,9 +71,15 @@ export interface TitleParts {
 export function splitToolTitle(title: string, files: string[] = []): TitleParts {
   const tokens = title.split(/(\s+)/);
   const bases = new Set(files.map((f) => f.slice(f.lastIndexOf('/') + 1)));
+  const quoted = quotedRanges(title);
+  let offset = 0;
   for (let i = 0; i < tokens.length; i += 1) {
     const raw = tokens[i];
+    const start = offset;
+    offset += raw.length;
     if (!raw || /^\s+$/.test(raw)) continue;
+    // Tokens inside a quoted pattern (`Search "src/ui x"`) are never paths (#48).
+    if (quoted.some(([a, b]) => start >= a && start < b)) continue;
     const token = raw.replace(/^[`'"(]+|[`'"),:;]+$/g, '');
     if (!token) continue;
     const base = token.slice(token.lastIndexOf('/') + 1);
