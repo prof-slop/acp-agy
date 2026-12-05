@@ -7,6 +7,8 @@ import { Transcript } from './components/Transcript';
 import { PermissionBanner } from './components/PermissionBanner';
 import { Composer } from './components/Composer';
 import { applyTranscriptEvents } from './transcriptEvents';
+import { formatAgentErrorBanner } from './agentErrors';
+export { formatAgentErrorBanner } from './agentErrors';
 import type {
   AgentCapabilities,
   AgentDescriptor,
@@ -47,6 +49,7 @@ export function App() {
   const seqRef = useRef(0);
   const activeSessionRef = useRef<SessionRecord | null>(null);
   const isStreamingRef = useRef(false);
+  const agentsRef = useRef<AgentDescriptor[]>([]);
 
   const [workspace, setWorkspace] = useState<WorkspaceState>({
     cwd: '',
@@ -120,7 +123,8 @@ export function App() {
   useEffect(() => {
     activeSessionRef.current = activeSession;
     isStreamingRef.current = isStreaming;
-  }, [activeSession, isStreaming]);
+    agentsRef.current = agents;
+  }, [activeSession, isStreaming, agents]);
 
   const callTool = useCallback(
     async <T = any,>(name: string, args: Record<string, unknown> = {}): Promise<T> => {
@@ -171,6 +175,7 @@ export function App() {
       );
       seqRef.current = data.seq || 0;
       setWorkspace(data.workspace);
+      agentsRef.current = data.agents || [];
       setAgents(data.agents || []);
       setPrefs(data.prefs);
       setSessions(data.sessions || []);
@@ -281,9 +286,7 @@ export function App() {
         } else if (evt.type === 'prefs/updated' && evt.payload?.prefs) {
           setPrefs(evt.payload.prefs);
         } else if (evt.type === 'agent/status' && evt.payload?.state === 'error') {
-          setErrorBanner(
-            `${evt.payload.error || 'ACP agent exited unexpectedly'}. If auth expired, run \`claude login\` or \`codex login\` in terminal.`,
-          );
+          setErrorBanner(formatAgentErrorBanner(evt.payload, agentsRef.current));
         } else if (evt.type === 'workspace/changed' && evt.payload?.workspace) {
           const nextWs = evt.payload.workspace as WorkspaceState;
           if (isStreamingRef.current) {
