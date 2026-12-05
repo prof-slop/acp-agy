@@ -271,3 +271,344 @@ test('Transcript unpins auto-scroll immediately on wheel up or touchStart mid-st
     globalThis.cancelAnimationFrame = prevCancelRaf;
   }
 });
+
+async function mountTranscriptExportHarness(exportName) {
+  const { build } = await import('esbuild');
+  const harnessPlugin = {
+    name: `transcript-sub-harness-${exportName}`,
+    setup(b) {
+      b.onResolve({ filter: /^react(\/jsx-runtime)?$/ }, (args) => ({
+        path: args.path,
+        namespace: 'react-harness',
+      }));
+      b.onLoad({ filter: /.*/, namespace: 'react-harness' }, (args) => {
+        if (args.path === 'react/jsx-runtime') {
+          return {
+            loader: 'js',
+            contents: `
+              export const Fragment = Symbol.for('react.fragment');
+              export function jsx(type, props, key) { return { type, props: props || {}, key }; }
+              export const jsxs = jsx;
+            `,
+          };
+        }
+        return {
+          loader: 'js',
+          contents: `
+            let H = null;
+            export function __setHarness(h) { H = h; }
+            export const memo = (fn) => fn;
+            export function useRef(init) { return H.useRef(init); }
+            export function useState(init) { return H.useState(init); }
+            export function useCallback(fn) { return fn; }
+            export function useMemo(fn) { return fn(); }
+            export function useEffect(fn, deps) { return H.useEffect(fn, deps); }
+            export default { memo, useRef, useState, useCallback, useMemo, useEffect };
+          `,
+        };
+      });
+    },
+  };
+
+  const out = await build({
+    stdin: {
+      contents: `
+        export * from './components/Transcript';
+        export { __setHarness } from 'react';
+      `,
+      resolveDir: path.resolve('src/ui'),
+      loader: 'tsx',
+    },
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    jsx: 'automatic',
+    write: false,
+    plugins: [harnessPlugin],
+  });
+
+  const mod = await import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
+  const refs = [];
+  const states = [];
+  const effects = [];
+  const cleanups = [];
+  const prevDeps = [];
+  let cursor = { ref: 0, state: 0, effect: 0 };
+
+  mod.__setHarness({
+    useRef(init) {
+      const i = cursor.ref++;
+      if (!(i in refs)) refs[i] = { current: init };
+      return refs[i];
+    },
+    useState(init) {
+      const i = cursor.state++;
+      if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+      const setState = (val) => {
+        states[i] = typeof val === 'function' ? val(states[i]) : val;
+      };
+      return [states[i], setState];
+    },
+    useEffect(fn, deps) {
+      const i = cursor.effect++;
+      effects[i] = { fn, deps };
+    },
+  });
+
+  function findAll(node, pred, outList = []) {
+    if (!node || typeof node !== 'object') return outList;
+    if (Array.isArray(node)) {
+      for (const c of node) findAll(c, pred, outList);
+      return outList;
+    }
+    if (pred(node)) outList.push(node);
+    if (node.props?.children !== undefined) findAll(node.props.children, pred, outList);
+    return outList;
+  }
+
+  function textOf(node) {
+    if (node == null || typeof node === 'boolean') return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(textOf).join('');
+    if (typeof node === 'object' && node.props?.children !== undefined) return textOf(node.props.children);
+    return '';
+  }
+
+  function renderOnce(props, scrollEl) {
+    cursor = { ref: 0, state: 0, effect: 0 };
+    effects.length = 0;
+    const fn = mod[exportName];
+    assert.equal(typeof fn, 'function', `${exportName} must be exported from Transcript.tsx`);
+    const tree = fn(props);
+    if (scrollEl) {
+      const scrollNode = findAll(tree, (n) => typeof n.props?.className === 'string' && n.props.className.includes('thought-scroll'))[0];
+      if (scrollNode && scrollNode.props?.ref && typeof scrollNode.props.ref === 'object') {
+        scrollNode.props.ref.current = scrollEl;
+      }
+    }
+    for (let i = 0; i < effects.length; i += 1) {
+      const e = effects[i];
+      const prev = prevDeps[i];
+      const changed = !prev || !e.deps || e.deps.length !== prev.length || e.deps.some((d, idx) => !Object.is(d, prev[idx]));
+      if (changed) {
+        if (typeof cleanups[i] === 'function') cleanups[i]();
+        cleanups[i] = e.fn();
+        prevDeps[i] = e.deps;
+      }
+    }
+    return tree;
+  }
+
+  function render(props, scrollEl) {
+    renderOnce(props, scrollEl);
+    return renderOnce(props, scrollEl);
+  }
+
+  function cleanup() {
+    for (const fn of cleanups) {
+      if (typeof fn === 'function') fn();
+    }
+  }
+
+  return { mod, render, findAll, textOf, cleanup };
+}
+
+test('multi-tool groups start collapsed, single tools stay ungrouped, and failed groups auto-expand once (#43)', async () => {
+  // 1. Single tool renders directly without .tool-group-toggle
+  const tHarness = await mountTranscriptExportHarness('Transcript');
+  try {
+    const singleTree = tHarness.render({
+      items: [{ id: 't1', kind: 'tool', title: 'Read', status: 'completed' }],
+      activeAgentName: 'Claude',
+      workspaceName: 'repo',
+      canSendToHost: false,
+      canAttachToHost: false,
+      canOpenFiles: false,
+      onSendToGemini: () => {},
+      onAttachToGemini: () => {},
+      onCopyText: () => {},
+      onOpenFile: () => {},
+      onOpenLink: () => {},
+      sessionKey: 's1',
+    });
+    assert.equal(
+      tHarness.findAll(singleTree, (n) => String(n.props?.className || '').includes('tool-group-toggle')).length,
+      0,
+      'single tool must not render an outer tool-group toggle',
+    );
+  } finally {
+    tHarness.cleanup();
+  }
+
+  // 2-4. Multi-tool ToolGroupBlock starts collapsed, toggles on click, auto-expands once on failure
+  const gHarness = await mountTranscriptExportHarness('ToolGroupBlock');
+  try {
+    const completedTools = [
+      { id: 't1', kind: 'tool', title: 'read a', status: 'completed' },
+      { id: 't2', kind: 'tool', title: 'read b', status: 'completed' },
+      { id: 't3', kind: 'tool', title: 'read c', status: 'completed' },
+    ];
+    let tree = gHarness.render({ items: completedTools, canOpenFiles: false, onOpenFile: () => {} });
+    let toggle = gHarness.findAll(tree, (n) => String(n.props?.className || '').includes('tool-group-toggle'))[0];
+    assert.ok(toggle, 'multi-tool group must render .tool-group-toggle');
+    assert.equal(toggle.props['aria-expanded'], false);
+    assert.equal(gHarness.findAll(tree, (n) => n.props?.className === 'tool-group-list').length, 0, 'collapsed group must not mount children');
+
+    // Click to open
+    toggle.props.onClick();
+    tree = gHarness.render({ items: completedTools, canOpenFiles: false, onOpenFile: () => {} });
+    toggle = gHarness.findAll(tree, (n) => String(n.props?.className || '').includes('tool-group-toggle'))[0];
+    assert.equal(toggle.props['aria-expanded'], true);
+    const list = gHarness.findAll(tree, (n) => n.props?.className === 'tool-group-list')[0];
+    assert.ok(list, 'expanded group mounts .tool-group-list');
+    assert.equal(list.props.children.length, 3);
+
+    // Click to collapse again
+    toggle.props.onClick();
+    tree = gHarness.render({ items: completedTools, canOpenFiles: false, onOpenFile: () => {} });
+    toggle = gHarness.findAll(tree, (n) => String(n.props?.className || '').includes('tool-group-toggle'))[0];
+    assert.equal(toggle.props['aria-expanded'], false);
+  } finally {
+    gHarness.cleanup();
+  }
+
+  // Auto-expand once on failure, and stay collapsed if user manually closes it afterward
+  const fHarness = await mountTranscriptExportHarness('ToolGroupBlock');
+  try {
+    const running = [
+      { id: 't1', kind: 'tool', title: 'step 1', status: 'completed' },
+      { id: 't2', kind: 'tool', title: 'step 2', status: 'in_progress' },
+    ];
+    let tree = fHarness.render({ items: running, canOpenFiles: false, onOpenFile: () => {} });
+    let toggle = fHarness.findAll(tree, (n) => String(n.props?.className || '').includes('tool-group-toggle'))[0];
+    assert.equal(toggle.props['aria-expanded'], false, 'running group starts collapsed');
+
+    const failed = [
+      { id: 't1', kind: 'tool', title: 'step 1', status: 'completed' },
+      { id: 't2', kind: 'tool', title: 'step 2', status: 'failed' },
+    ];
+    tree = fHarness.render({ items: failed, canOpenFiles: false, onOpenFile: () => {} });
+    toggle = fHarness.findAll(tree, (n) => String(n.props?.className || '').includes('tool-group-toggle'))[0];
+    assert.equal(toggle.props['aria-expanded'], true, 'group must auto-expand once when a tool fails');
+
+    // User manually collapses it -> subsequent render must NOT re-open it
+    toggle.props.onClick();
+    tree = fHarness.render({ items: [...failed], canOpenFiles: false, onOpenFile: () => {} });
+    toggle = fHarness.findAll(tree, (n) => String(n.props?.className || '').includes('tool-group-toggle'))[0];
+    assert.equal(toggle.props['aria-expanded'], false, 'manually collapsed failed group must stay collapsed');
+  } finally {
+    fHarness.cleanup();
+  }
+});
+
+test('A1 ThoughtRow auto-scrolls while live, unpins with Follow pill on scroll-up, respects manual expand/collapse, and auto-collapses on finish (#43)', async () => {
+  let nextRafId = 1;
+  const rafQueue = new Map();
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = (cb) => {
+    const id = nextRafId++;
+    rafQueue.set(id, cb);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    rafQueue.delete(id);
+  };
+  const flushRaf = () => {
+    const entries = Array.from(rafQueue.entries());
+    rafQueue.clear();
+    for (const [, cb] of entries) cb();
+  };
+
+  try {
+    // 1-3: Live auto-scroll -> scroll-up unpins w/ Follow pill -> Follow re-pins -> streaming false auto-collapses
+    const h1 = await mountTranscriptExportHarness('ThoughtRow');
+    try {
+      const scrollEl = { scrollTop: 0, scrollHeight: 240, clientHeight: 82 };
+      let tree = h1.render({ item: { id: 'th1', kind: 'thought', text: 'line 1\nline 2', streaming: true, durationMs: 2000 } }, scrollEl);
+      flushRaf();
+      flushRaf();
+      let scrollNode = h1.findAll(tree, (n) => String(n.props?.className || '').includes('thought-scroll'))[0];
+      assert.ok(scrollNode, 'streaming ThoughtRow must render .thought-scroll');
+      assert.ok(scrollNode.props.className.includes('live'), 'streaming ThoughtRow starts in live mode');
+      assert.equal(scrollEl.scrollTop, 240, 'live ThoughtRow auto-scrolls to scrollHeight');
+
+      // User scrolls up inside thought viewport
+      scrollNode.props.onWheel({ deltaY: -20 });
+      scrollEl.scrollTop = 40;
+      scrollNode.props.onScroll();
+      scrollEl.scrollHeight = 320;
+      tree = h1.render({ item: { id: 'th1', kind: 'thought', text: 'line 1\nline 2\nline 3', streaming: true, durationMs: 3000 } }, scrollEl);
+      flushRaf();
+      assert.equal(scrollEl.scrollTop, 40, 'unpinned ThoughtRow must not yank scrollTop back to bottom');
+      const followBtn = h1.findAll(tree, (n) => String(n.props?.className || '').includes('thought-follow-pill'))[0];
+      assert.ok(followBtn, 'Follow pill must appear when unpinned while streaming');
+
+      // Click Follow -> re-pins and jumps to bottom
+      followBtn.props.onClick({ stopPropagation() {} });
+      flushRaf();
+      assert.equal(scrollEl.scrollTop, 320, 'Follow button must jump to bottom');
+
+      // Finish streaming while in live mode -> auto-collapses to Thought for Ns
+      tree = h1.render({ item: { id: 'th1', kind: 'thought', text: 'line 1\nline 2\nline 3', streaming: false, durationMs: 5000 } }, scrollEl);
+      assert.equal(
+        h1.findAll(tree, (n) => String(n.props?.className || '').includes('thought-scroll')).length,
+        0,
+        'live ThoughtRow must auto-collapse when streaming finishes',
+      );
+      assert.match(h1.textOf(tree), /Thought for 5s/);
+    } finally {
+      h1.cleanup();
+    }
+
+    // 4: Manual Expand while streaming stays expanded after streaming finishes
+    const h2 = await mountTranscriptExportHarness('ThoughtRow');
+    try {
+      const scrollEl = { scrollTop: 0, scrollHeight: 200, clientHeight: 82 };
+      let tree = h2.render({ item: { id: 'th2', kind: 'thought', text: 'thinking…', streaming: true, durationMs: 1000 } }, scrollEl);
+      const expBtn = h2.findAll(tree, (n) => String(n.props?.className || '').includes('thought-expand-btn'))[0];
+      assert.ok(expBtn, 'Expand button must be rendered while live');
+      expBtn.props.onClick({ stopPropagation() {} });
+      tree = h2.render({ item: { id: 'th2', kind: 'thought', text: 'thinking… done', streaming: false, durationMs: 4000 } }, scrollEl);
+      const scrollNode = h2.findAll(tree, (n) => String(n.props?.className || '').includes('thought-scroll'))[0];
+      assert.ok(scrollNode && scrollNode.props.className.includes('expanded'), 'manually expanded ThoughtRow must stay expanded after streaming ends');
+    } finally {
+      h2.cleanup();
+    }
+
+    // 5: Manual Collapse while streaming survives further deltas
+    const h3 = await mountTranscriptExportHarness('ThoughtRow');
+    try {
+      const scrollEl = { scrollTop: 0, scrollHeight: 200, clientHeight: 82 };
+      let tree = h3.render({ item: { id: 'th3', kind: 'thought', text: 'chunk 1', streaming: true, durationMs: 1000 } }, scrollEl);
+      const head = h3.findAll(tree, (n) => n.type === 'button' && n.props?.className === 'thought-head')[0];
+      assert.ok(head, 'ThoughtRow header must exist');
+      head.props.onClick();
+      tree = h3.render({ item: { id: 'th3', kind: 'thought', text: 'chunk 1 chunk 2', streaming: true, durationMs: 2000 } }, scrollEl);
+      assert.equal(
+        h3.findAll(tree, (n) => String(n.props?.className || '').includes('thought-scroll')).length,
+        0,
+        'manually collapsed ThoughtRow must stay collapsed across subsequent deltas',
+      );
+    } finally {
+      h3.cleanup();
+    }
+  } finally {
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancelRaf;
+  }
+});
+
+test('styles.css hides live thought scrollbar with top fade, styles expanded 4px rail, and adds hover-reveal transcript scrollbar (#43)', () => {
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+  const liveRule = extractCssRuleBody(css, '.thought-scroll.live');
+  assert.ok(liveRule, '.thought-scroll.live rule must exist');
+  assert.match(liveRule, /scrollbar-width:\s*none\s*;/);
+  assert.match(liveRule, /mask-image:/);
+
+  const expRule = extractCssRuleBody(css, '.thought-scroll.expanded');
+  assert.ok(expRule, '.thought-scroll.expanded rule must exist');
+  assert.match(expRule, /mask-image:\s*none\s*;/);
+
+  assert.match(css, /\.transcript::-webkit-scrollbar\s*\{/, '.transcript must define custom thin scrollbar');
+});

@@ -168,6 +168,60 @@ const ToolRow = memo(function ToolRow({
   );
 });
 
+export const ToolGroupBlock = memo(function ToolGroupBlock({
+  items,
+  canOpenFiles,
+  onOpenFile,
+}: {
+  items: TranscriptItem[];
+  canOpenFiles: boolean;
+  onOpenFile: (filePath: string) => void;
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+  const autoOpenedRef = useRef(false);
+  const hasFailed = items.some((t) => t.status === 'failed');
+  const hasRunning = items.some((t) => isRunning(t.status));
+
+  useEffect(() => {
+    if (hasFailed && !autoOpenedRef.current) {
+      autoOpenedRef.current = true;
+      setIsOpen(true);
+    }
+  }, [hasFailed]);
+
+  return (
+    <div className={`tool-group${hasFailed ? ' has-failed' : ''}`}>
+      <button
+        type="button"
+        className="tool-group-toggle"
+        aria-expanded={isOpen}
+        onClick={() => setIsOpen((open) => !open)}
+      >
+        <span className="tool-group-toggle-left">
+          <span className="tool-group-chev">{isOpen ? '▾' : '▸'}</span>
+          <span className="tool-group-label">{toolGroupSummary(items)}</span>
+        </span>
+        <span className="tool-meta">
+          {hasRunning ? (
+            <span className="tool-spinner" role="status" aria-label="Running" />
+          ) : (
+            <span className={`status-glyph ${hasFailed ? 'failed' : 'completed'}`}>
+              {hasFailed ? '✗' : '✓'}
+            </span>
+          )}
+        </span>
+      </button>
+      {isOpen && (
+        <div className="tool-group-list">
+          {items.map((tool) => (
+            <ToolRow key={tool.id} tool={tool} canOpenFiles={canOpenFiles} onOpenFile={onOpenFile} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+});
+
 const UserRow = memo(function UserRow({ item }: { item: TranscriptItem }) {
   return (
     <div className="user-row">
@@ -186,14 +240,167 @@ const UserRow = memo(function UserRow({ item }: { item: TranscriptItem }) {
   );
 });
 
-const ThoughtRow = memo(function ThoughtRow({ item }: { item: TranscriptItem }) {
+type ThoughtViewMode = 'live' | 'expanded' | 'collapsed';
+
+export const ThoughtRow = memo(function ThoughtRow({ item }: { item: TranscriptItem }) {
+  const [viewMode, setViewMode] = useState<ThoughtViewMode>(() => (item.streaming ? 'live' : 'collapsed'));
+  const [showFollow, setShowFollow] = useState(false);
+  const [liveSec, setLiveSec] = useState(() => Math.max(1, Math.round((item.durationMs || 0) / 1000)));
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const pinnedRef = useRef(true);
+  const programmaticRef = useRef(false);
+  const rafRef = useRef<number | null>(null);
+  const prevStreamingRef = useRef(Boolean(item.streaming));
+
+  useEffect(() => {
+    if (!item.streaming) return;
+    const baseSec = Math.max(1, Math.round((item.durationMs || 0) / 1000));
+    setLiveSec((cur) => Math.max(cur, baseSec));
+    const timer = setInterval(() => {
+      setLiveSec((s) => s + 1);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [item.streaming]);
+
+  useEffect(() => {
+    const wasStreaming = prevStreamingRef.current;
+    const nowStreaming = Boolean(item.streaming);
+    prevStreamingRef.current = nowStreaming;
+    if (wasStreaming && !nowStreaming) {
+      setShowFollow(false);
+      setViewMode((cur) => (cur === 'live' ? 'collapsed' : cur));
+    }
+  }, [item.streaming]);
+
+  useEffect(() => {
+    if (viewMode !== 'live' || !pinnedRef.current) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      const node = scrollRef.current;
+      if (!node || !pinnedRef.current) return;
+      programmaticRef.current = true;
+      node.scrollTop = node.scrollHeight;
+      requestAnimationFrame(() => {
+        programmaticRef.current = false;
+      });
+    });
+    return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [item.text, viewMode]);
+
+  const unpinThought = () => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    programmaticRef.current = false;
+    pinnedRef.current = false;
+    if (item.streaming) setShowFollow(true);
+  };
+
+  const handleThoughtWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (e.deltaY < 0 && viewMode === 'live') {
+      unpinThought();
+    }
+  };
+
+  const handleThoughtScroll = () => {
+    const el = scrollRef.current;
+    if (!el || programmaticRef.current || viewMode !== 'live') return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const atBottom = distance <= 12;
+    pinnedRef.current = atBottom;
+    setShowFollow(Boolean(item.streaming && !atBottom));
+  };
+
+  const handleFollow = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    pinnedRef.current = true;
+    setShowFollow(false);
+    const el = scrollRef.current;
+    if (!el) return;
+    programmaticRef.current = true;
+    el.scrollTop = el.scrollHeight;
+    requestAnimationFrame(() => {
+      programmaticRef.current = false;
+    });
+  };
+
+  const handleToggleHeader = () => {
+    setShowFollow(false);
+    setViewMode((cur) => {
+      if (cur === 'collapsed') {
+        pinnedRef.current = true;
+        return item.streaming ? 'live' : 'expanded';
+      }
+      return 'collapsed';
+    });
+  };
+
+  const handleToggleExpand = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    setShowFollow(false);
+    setViewMode((cur) => {
+      if (cur === 'expanded') {
+        pinnedRef.current = true;
+        return item.streaming ? 'live' : 'collapsed';
+      }
+      return 'expanded';
+    });
+  };
+
+  const label = item.streaming ? `Thinking · ${liveSec}s` : `Thought for ${formatDuration(item.durationMs)}`;
+  const isOpen = viewMode !== 'collapsed';
+
   return (
-    <details className="thought-block" open={Boolean(item.streaming)}>
-      <summary>
-        <span>▸ {item.streaming ? 'Thinking…' : `Thought for ${formatDuration(item.durationMs)}`}</span>
-      </summary>
-      <div className="thought-body">{item.text}</div>
-    </details>
+    <div className={`thought-card${item.streaming ? ' streaming' : ''}`}>
+      <div className="thought-head-row">
+        <button
+          type="button"
+          className="thought-head"
+          aria-expanded={isOpen}
+          onClick={handleToggleHeader}
+        >
+          {item.streaming ? (
+            <span className="dot busy" />
+          ) : (
+            <span className="thought-chev">{isOpen ? '▾' : '▸'}</span>
+          )}
+          <span className="thought-label">{label}</span>
+        </button>
+        <div className="thought-head-actions">
+          {showFollow && item.streaming && viewMode === 'live' && (
+            <button type="button" className="thought-follow-pill" onClick={handleFollow}>
+              ↓ Follow
+            </button>
+          )}
+          {isOpen && (
+            <button type="button" className="thought-expand-btn" onClick={handleToggleExpand}>
+              {viewMode === 'expanded' ? 'Collapse' : 'Expand'}
+            </button>
+          )}
+        </div>
+      </div>
+      {isOpen && (
+        <div className="thought-viewport">
+          <div
+            ref={scrollRef}
+            className={`thought-scroll ${viewMode === 'live' ? 'live' : 'expanded'}`}
+            onScroll={handleThoughtScroll}
+            onWheel={handleThoughtWheel}
+          >
+            {item.text}
+          </div>
+        </div>
+      )}
+    </div>
   );
 });
 
@@ -406,13 +613,21 @@ export function Transcript({
       >
         {blocks.map((block) => {
           if (block.type === 'tool-group') {
+            if (block.items.length === 1) {
+              const only = block.items[0];
+              return (
+                <div key={block.id} className="tool-group">
+                  <ToolRow key={only.id} tool={only} canOpenFiles={canOpenFiles} onOpenFile={onOpenFile} />
+                </div>
+              );
+            }
             return (
-              <div key={block.id} className="tool-group">
-                {block.items.length > 1 && <div className="tool-group-summary">{toolGroupSummary(block.items)}</div>}
-                {block.items.map((tool) => (
-                  <ToolRow key={tool.id} tool={tool} canOpenFiles={canOpenFiles} onOpenFile={onOpenFile} />
-                ))}
-              </div>
+              <ToolGroupBlock
+                key={block.id}
+                items={block.items}
+                canOpenFiles={canOpenFiles}
+                onOpenFile={onOpenFile}
+              />
             );
           }
 
