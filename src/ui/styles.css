@@ -1483,3 +1483,44 @@ button:disabled {
 .send-btn.ready:hover {
   filter: brightness(1.08);
 }
+/* #45 reading hierarchy: reply strongest, thoughts/tools a step down, tight turns, wide gaps between turns */
+.transcript { gap: 7px; }
+.transcript > .user-row:not(:first-child) { margin-top: 12px; }
+.assistant-block { gap: 2px; }
+.assistant-prose { font-size: 13.5px; line-height: 1.55; color: var(--fg); }
+.thought-block summary { color: var(--fg-3); font-size: 12px; }
+.turn-attribution {
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--fg-3);
+  opacity: 0.85;
+  letter-spacing: 0.01em;
+  user-select: none;
+}
+
+/* #45 tool row polish */
+.tool-summary { color: var(--fg-3); font-size: 12px; }
+.tool-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  color: var(--fg-3);
+}
+.tool-kind-glyph {
+  flex: 0 0 auto;
+  width: 1.4em;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--fg-3);
+}
+.tool-kind-glyph.kind-edit { color: var(--info); }
+.tool-title-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-path { display: inline-flex; min-width: 0; flex: 1 1 auto; white-space: nowrap; }
+.tool-path-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg-3); }
+.tool-path-base { flex: 0 0 auto; color: var(--fg); }
+.tool-elapsed { font-family: var(--font-mono); font-size: 10.5px; color: var(--fg-3); }
+.tool-item.failed > .tool-summary { background: var(--danger-bg); }
+.tool-item.failed .tool-path-base { color: var(--danger); }

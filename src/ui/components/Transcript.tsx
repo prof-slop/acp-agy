@@ -2,11 +2,14 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from '
 import type { StarterChip } from '../starterChips';
 import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
 import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS, moreLines } from '../truncate';
-import type { TranscriptItem } from '../types';
+import { formatToolDuration, normalizeToolKind, splitToolTitle, toolKindGlyph, turnAttribution } from '../toolFormat';
+import type { AgentModel, TranscriptItem } from '../types';
 
 interface TranscriptProps {
   items: TranscriptItem[];
   activeAgentName: string;
+  models?: AgentModel[];
+  activeModelId?: string | null;
   workspaceName: string;
   canSendToHost: boolean;
   canAttachToHost: boolean;
@@ -66,6 +69,31 @@ function toolGroupSummary(items: TranscriptItem[]): string {
   return parts.join(' · ');
 }
 
+function ToolTitle({ tool }: { tool: TranscriptItem }) {
+  const title = tool.title || 'Tool call';
+  const parts = splitToolTitle(title, tool.files);
+  const kind = normalizeToolKind(tool.toolKind);
+  return (
+    <span className="tool-title" title={title}>
+      <span className={`tool-kind-glyph kind-${kind}`} aria-hidden="true">
+        {toolKindGlyph(kind)}
+      </span>
+      {parts.path ? (
+        <>
+          {parts.pre && <span className="tool-title-text">{parts.pre}</span>}
+          <span className="tool-path">
+            {parts.path.dir && <span className="tool-path-dir">{parts.path.dir}</span>}
+            <span className="tool-path-base">{parts.path.base}</span>
+          </span>
+          {parts.post.trim() && <span className="tool-title-text">{parts.post}</span>}
+        </>
+      ) : (
+        <span className="tool-title-text">{title}</span>
+      )}
+    </span>
+  );
+}
+
 const ToolRow = memo(function ToolRow({
   tool,
   canOpenFiles,
@@ -111,7 +139,7 @@ const ToolRow = memo(function ToolRow({
       onToggle={(e) => setIsOpen(e.currentTarget.open)}
     >
       <summary className="tool-summary">
-        <span className="tool-title">{tool.title || 'Tool call'}</span>
+        <ToolTitle tool={tool} />
         <span className="tool-meta">
           {(tool.additions || 0) > 0 && <span className="stat-add">+{tool.additions}</span>}
           {(tool.deletions || 0) > 0 && <span className="stat-del">-{tool.deletions}</span>}
@@ -121,6 +149,9 @@ const ToolRow = memo(function ToolRow({
             <span className={`status-glyph ${tool.status === 'completed' ? 'completed' : failed ? 'failed' : ''}`}>
               {tool.status === 'completed' ? '✓' : failed ? '✗' : '…'}
             </span>
+          )}
+          {!running && tool.status === 'completed' && formatToolDuration(tool.durationMs) && (
+            <span className="tool-elapsed">{formatToolDuration(tool.durationMs)}</span>
           )}
         </span>
       </summary>
@@ -418,6 +449,7 @@ const ErrorRow = memo(function ErrorRow({ item }: { item: TranscriptItem }) {
 
 const AssistantRow = memo(function AssistantRow({
   item,
+  attribution,
   canSendToHost,
   canAttachToHost,
   onSendToGemini,
@@ -426,6 +458,7 @@ const AssistantRow = memo(function AssistantRow({
   onOpenLink,
 }: {
   item: TranscriptItem;
+  attribution?: string;
   canSendToHost: boolean;
   canAttachToHost: boolean;
   onSendToGemini: (text: string) => void;
@@ -456,6 +489,7 @@ const AssistantRow = memo(function AssistantRow({
 
   return (
     <div className="assistant-block">
+      {attribution && <div className="turn-attribution">{attribution}</div>}
       <div className="assistant-prose" onClick={handleProseClick} dangerouslySetInnerHTML={{ __html: html }} />
       {!item.streaming && item.text && (
         <div className="hover-actions">
@@ -481,6 +515,8 @@ const AssistantRow = memo(function AssistantRow({
 export function Transcript({
   items,
   activeAgentName,
+  models,
+  activeModelId,
   workspaceName,
   canSendToHost,
   canAttachToHost,
@@ -627,6 +663,16 @@ export function Transcript({
   }
 
   const blocks = groupItems(items);
+  // Attribution sits above the first reply of each turn; duration comes from the turn's last reply.
+  const modelName = (id?: string | null) => (id ? models?.find((m) => m.id === id)?.name : undefined);
+  const firstReplyByTurn = new Map<string, string>();
+  const lastReplyByTurn = new Map<string, TranscriptItem>();
+  for (const it of items) {
+    if (it.kind !== 'assistant') continue;
+    const key = it.turnId || it.id;
+    if (!firstReplyByTurn.has(key)) firstReplyByTurn.set(key, it.id);
+    lastReplyByTurn.set(key, it);
+  }
 
   return (
     <div className="transcript-wrap">
@@ -661,9 +707,17 @@ export function Transcript({
           if (item.kind === 'user') return <UserRow key={item.id} item={item} />;
           if (item.kind === 'thought') return <ThoughtRow key={item.id} item={item} />;
           if (item.kind === 'error') return <ErrorRow key={item.id} item={item} />;
+          const turnKey = item.turnId || item.id;
+          let attribution: string | undefined;
+          if (firstReplyByTurn.get(turnKey) === item.id) {
+            const last = lastReplyByTurn.get(turnKey) || item;
+            const label = modelName(item.modelId) || (item.modelId ? item.modelId : modelName(activeModelId) || activeAgentName);
+            attribution = turnAttribution(label, last.turnDurationMs, last.streaming);
+          }
           return (
             <AssistantRow
               key={item.id}
+              attribution={attribution}
               item={item}
               canSendToHost={canSendToHost}
               canAttachToHost={canAttachToHost}

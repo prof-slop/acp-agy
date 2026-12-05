@@ -162,6 +162,8 @@ export function createAcpHub({
         agentId,
         text: turn.currentAssistantText,
         streaming: false,
+        modelId: turn.modelId ?? null,
+        turnDurationMs: Math.max(0, Date.now() - turn.startedAt),
       },
       opts,
     );
@@ -449,10 +451,14 @@ export function createAcpHub({
         diff: null,
         additions: 0,
         deletions: 0,
+        startedAt: Date.now(),
       };
       if (update.title) existing.title = update.title;
       if (update.kind) existing.toolKind = update.kind;
       if (update.status) existing.status = update.status;
+      if ((existing.status === 'completed' || existing.status === 'failed') && existing.durationMs === undefined && existing.startedAt) {
+        existing.durationMs = Math.max(0, Date.now() - existing.startedAt);
+      }
       const textOut = extractToolText(update.content);
       if (textOut) existing.output = textOut;
       const diffInfo = extractToolDiff(update.content);

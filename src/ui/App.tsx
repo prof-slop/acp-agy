@@ -820,6 +820,8 @@ export function App() {
       <Transcript
         items={transcript}
         activeAgentName={activeAgent?.name || 'ACP'}
+        models={composerModels}
+        activeModelId={selectedModelId}
         workspaceName={basename(workspace.cwd || '.')}
         canSendToHost={canSendToHost}
         canAttachToHost={canAttachToHost}

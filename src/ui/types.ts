@@ -93,6 +93,9 @@ export interface TranscriptItem {
   text?: string;
   files?: string[];
   durationMs?: number;
+  modelId?: string | null;
+  turnDurationMs?: number;
+  startedAt?: number;
   streaming?: boolean;
   toolCallId?: string;
   title?: string;
