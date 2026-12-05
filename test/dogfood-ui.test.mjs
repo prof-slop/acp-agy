@@ -55,3 +55,69 @@ test('dogfood UI host serves host shell, app HTML with CSP, and proxies MCP tool
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('dogfood host emits live Antigravity light tokens, flush frame, and wrapping toolbar (#50)', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-dogfood-theme-'));
+  const htmlPath = path.join(dir, 'app.html');
+  writeFileSync(htmlPath, '<!DOCTYPE html><html><body></body></html>', 'utf8');
+
+  const host = await startDogfoodHost({
+    port: 0,
+    cwd: dir,
+    includeMock: true,
+    enableSse: false,
+    appHtmlPath: htmlPath,
+  });
+
+  try {
+    const shellRes = await fetch(`${host.url}/`);
+    assert.equal(shellRes.status, 200);
+    const shellHtml = await shellRes.text();
+
+    // Antigravity Light sends pure white for both primary and secondary surfaces,
+    // with much softer border tokens than the old hand-rolled palette.
+    assert.match(shellHtml, /"--color-background-secondary":"#ffffff"/);
+    assert.match(shellHtml, /"--color-border-primary":"rgba\(0, 0, 0, 0\.08\)"/);
+    assert.match(shellHtml, /"--color-border-secondary":"rgba\(0, 0, 0, 0\.06\)"/);
+
+    // The preview pane should mimic Antigravity's flush side pane, not a floating card.
+    assert.match(shellHtml, /\.pane-frame-wrap \{[^}]*border-radius: 0;[^}]*box-shadow: none;[^}]*\}/);
+    assert.match(shellHtml, /\.toolbar \{[^}]*flex-wrap: wrap;[^}]*\}/);
+    assert.match(shellHtml, /\.toolbar-group \{[^}]*flex-wrap: wrap;[^}]*\}/);
+  } finally {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('dogfood host seeds active-workspace.json so bootstrap is auto-synced to a conversation (#50)', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-dogfood-workspace-'));
+  const htmlPath = path.join(dir, 'app.html');
+  writeFileSync(htmlPath, '<!DOCTYPE html><html><body></body></html>', 'utf8');
+
+  const host = await startDogfoodHost({
+    port: 0,
+    cwd: dir,
+    includeMock: true,
+    enableSse: false,
+    appHtmlPath: htmlPath,
+  });
+
+  try {
+    const seededPath = path.join(host.dataDir, 'active-workspace.json');
+    assert.equal(existsSync(seededPath), true, 'dogfood host should seed active-workspace.json');
+
+    const bootRes = await fetch(`${host.url}/api/tools/call`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'acp_bootstrap', arguments: {} }),
+    });
+    assert.equal(bootRes.status, 200);
+    const boot = await bootRes.json();
+    assert.equal(boot.structuredContent.workspace.autoSynced, true);
+    assert.equal(boot.structuredContent.workspace.conversationId, 'dogfood-conv-1');
+  } finally {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

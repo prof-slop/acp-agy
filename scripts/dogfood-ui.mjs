@@ -54,13 +54,13 @@ const HOST_THEMES = {
   },
   light: {
     '--color-background-primary': '#ffffff',
-    '--color-background-secondary': '#f6f7f9',
-    '--color-background-tertiary': 'rgba(15, 23, 42, 0.06)',
+    '--color-background-secondary': '#ffffff',
+    '--color-background-tertiary': 'rgba(0, 0, 0, 0.055)',
     '--color-background-inverse': '#111827',
     '--color-background-disabled': 'rgba(15, 23, 42, 0.04)',
     '--color-background-info': 'rgba(37, 99, 235, 0.1)',
     '--color-background-danger': 'rgba(220, 38, 38, 0.1)',
-    '--color-background-success': 'rgba(21, 128, 61, 0.1)',
+    '--color-background-success': 'rgba(21, 128, 61, 0.12)',
     '--color-background-warning': 'rgba(180, 83, 9, 0.1)',
     '--color-text-primary': '#111827',
     '--color-text-secondary': '#4b5563',
@@ -71,8 +71,8 @@ const HOST_THEMES = {
     '--color-text-danger': '#dc2626',
     '--color-text-success': '#15803d',
     '--color-text-warning': '#b45309',
-    '--color-border-primary': 'rgba(15, 23, 42, 0.12)',
-    '--color-border-secondary': 'rgba(15, 23, 42, 0.07)',
+    '--color-border-primary': 'rgba(0, 0, 0, 0.08)',
+    '--color-border-secondary': 'rgba(0, 0, 0, 0.06)',
     '--color-border-inverse': 'rgba(255, 255, 255, 0.2)',
     '--color-border-info': 'rgba(37, 99, 235, 0.3)',
     '--color-border-danger': 'rgba(220, 38, 38, 0.3)',
@@ -165,12 +165,15 @@ function renderHostHtml({ initialTheme, initialSurface, initialWidth, cwd, inclu
       height: 100%;
     }
     .toolbar {
-      flex: 0 0 38px;
+      flex: 0 0 auto;
+      min-height: 38px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      padding: 0 12px;
+      flex-wrap: wrap;
+      padding: 6px 12px;
+      row-gap: 6px;
       background: var(--host-bar);
       border-bottom: 1px solid var(--host-border);
       user-select: none;
@@ -179,6 +182,7 @@ function renderHostHtml({ initialTheme, initialSurface, initialWidth, cwd, inclu
       display: flex;
       align-items: center;
       gap: 6px;
+      flex-wrap: wrap;
       min-width: 0;
     }
     .brand {
@@ -232,10 +236,10 @@ function renderHostHtml({ initialTheme, initialSurface, initialWidth, cwd, inclu
       width: 420px;
       max-width: 100%;
       border: 1px solid var(--host-border);
-      border-radius: 8px;
+      border-radius: 0;
       overflow: hidden;
       background: var(--host-bar);
-      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+      box-shadow: none;
       transition: width 0.14s ease;
     }
     .stage.full-bleed .pane-frame-wrap {
@@ -598,6 +602,7 @@ export async function startDogfoodHost({
   initialWidth = 420,
   enableSse = true,
   appHtmlPath = DEFAULT_APP_HTML,
+  conversationId = 'dogfood-conv-1',
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
   if (!existsSync(appHtmlPath)) {
@@ -643,6 +648,30 @@ export async function startDogfoodHost({
     const existingPrefs = prefsStore.load();
     if (!existingPrefs.agent || ownsDataDir || initialAgent) {
       prefsStore.save({ agent: chosenAgent });
+    }
+  }
+
+  // Seed the workspace hook so dogfood exercises the live Antigravity sync path:
+  // workspace.autoSynced becomes true (green ws-chip dot) and #43 conversation-scoped
+  // tabs are driven by a real conversationId instead of falling back to manual mode.
+  if (conversationId !== null) {
+    const activeWorkspaceFile = path.join(effectiveDataDir, 'active-workspace.json');
+    if (!existsSync(activeWorkspaceFile)) {
+      writeFileSync(
+        activeWorkspaceFile,
+        JSON.stringify(
+          {
+            cwd: resolvedCwd,
+            workspacePaths: [resolvedCwd],
+            conversationId,
+            updatedAt: Date.now(),
+            recentWorkspaces: [resolvedCwd],
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
     }
   }
 
