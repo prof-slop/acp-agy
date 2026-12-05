@@ -5,6 +5,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 ## [Unreleased]
 
 ### Added
+- Exposed current-conversation open tabs (`Open tabs: [active] sessionId (agent/model, idle|running, "Title")`, plus up to 5 other workspace sessions and `activeSessionId`/`runningSessionIds` in `structuredContent`) in `acp_list_agents` (`src/server/mcp-server.mjs`), and updated `rules/AGENTS.md` with open-tab `sessionId` routing, headless background-run routing (`scripts/acp-run.mjs`), and fire-and-forget `waitSec: 0` information drop-off rules (`#65`, `0880178`).
 - Tabs now expose a subtle sibling `×` close control with inline two-step `Delete?` / cancel confirmation (Escape or outside click cancels), and the history popover moved delete into a fixed right-hand action slot with a full-row confirmation bar that keeps long titles readable (`#56`, `5aa9ed4`).
 - Side-pane redesign (`#43`, `4cf7beb`, `f093618`, `41f7504`, `f4093c9`, `d2d0f77`, `153dc94`):
   - **Conversation-scoped tabs:** Tagged `SessionRecord` with optional `conversationId` in `src/server/stores.mjs`, tracked `conversationId` switches in `src/server/acp-hub.mjs` (clearing `conversationId` on pinned or `cwd`-overridden workspaces so tabs fall back cleanly), and replaced the top-bar session dropdown in `src/ui/components/TopBar.tsx` with a horizontally scrollable `role="tablist"` tab strip ordered by `createdAt`, a `+` button, and a compact right-side `▾` history popover preserving full workspace history and two-step delete.
