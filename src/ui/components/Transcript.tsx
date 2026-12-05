@@ -75,6 +75,9 @@ function ToolTitle({ tool }: { tool: TranscriptItem }) {
   const kind = normalizeToolKind(tool.toolKind);
   // Title segments use `white-space: pre`, so line breaks must be flattened to keep one row (#57).
   const oneLine = (text: string) => text.replace(/[\r\n]+/g, ' ');
+  // #62: short leading verbs (`Edit `, `Read `, ...) never ellipsize; the path segments shrink first.
+  const pre = oneLine(parts.pre);
+  const preClassName = pre.length <= 12 ? 'tool-title-text tool-title-prefix' : 'tool-title-text';
   return (
     <span className="tool-title" title={title}>
       <span className={`tool-kind-glyph kind-${kind}`} aria-hidden="true">
@@ -83,7 +86,7 @@ function ToolTitle({ tool }: { tool: TranscriptItem }) {
       <span className="tool-title-body">
         {parts.path ? (
           <>
-            {parts.pre && <span className="tool-title-text">{oneLine(parts.pre)}</span>}
+            {pre && <span className={preClassName}>{pre}</span>}
             <span className="tool-path">
               {parts.path.dir && <span className="tool-path-dir">{parts.path.dir}</span>}
               <span className="tool-path-base">{parts.path.base}</span>

@@ -1555,6 +1555,7 @@ button:disabled {
 .tool-kind-glyph.kind-edit { color: var(--info); }
 .tool-title-body { display: flex; align-items: baseline; min-width: 0; flex: 1 1 auto; overflow: hidden; }
 .tool-title-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.tool-title-prefix { flex-shrink: 0; } /* #62 short leading verbs stay intact while .tool-path-dir/.tool-path-base shrink */
 .tool-path { display: inline-flex; align-items: baseline; flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
 .tool-path-dir { flex: 0 10 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg-3); }
 .tool-path-base { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg); }

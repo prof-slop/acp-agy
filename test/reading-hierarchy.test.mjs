@@ -132,7 +132,7 @@ test('ToolTitle wraps pre/path/post in one .tool-title-body beside the kind glyp
   const split = render(tool('cat src/ui/styles.css | tail', ['/r/src/ui/styles.css']));
   assert.match(
     split,
-    /class="tool-kind-glyph[^"]*"[^>]*>[^<]*<\/span><span class="tool-title-body"><span class="tool-title-text">cat <\/span><span class="tool-path"><span class="tool-path-dir">src\/ui\/<\/span><span class="tool-path-base">styles\.css<\/span><\/span><span class="tool-title-text"> \| tail<\/span><\/span>/,
+    /class="tool-kind-glyph[^"]*"[^>]*>[^<]*<\/span><span class="tool-title-body"><span class="tool-title-text tool-title-prefix">cat <\/span><span class="tool-path"><span class="tool-path-dir">src\/ui\/<\/span><span class="tool-path-base">styles\.css<\/span><\/span><span class="tool-title-text"> \| tail<\/span><\/span>/,
   );
 
   const plain = render(tool('Run npm test', []));
@@ -165,4 +165,30 @@ test('tool title CSS clips every segment so path text never paints over siblings
   has('tool-path', 'display: inline-flex', 'align-items: baseline', 'flex: 0 1 auto', 'min-width: 0', 'overflow: hidden', 'white-space: nowrap');
   has('tool-path-dir', 'flex: 0 10 auto', 'min-width: 0', 'overflow: hidden', 'text-overflow: ellipsis', 'color: var(--fg-3)');
   has('tool-path-base', 'flex: 0 1 auto', 'min-width: 0', 'overflow: hidden', 'text-overflow: ellipsis', 'color: var(--fg)');
+});
+
+test('short tool-title prefixes stay intact while paths shrink (#62)', async () => {
+  const { render } = await bundleCjs(
+    `import { createElement } from 'react';
+     import { renderToStaticMarkup } from 'react-dom/server';
+     import { Transcript } from './components/Transcript';
+     export const render = (items) => renderToStaticMarkup(createElement(Transcript, { items, activeAgentName: 'Mock Agent' }));`,
+  );
+  const tool = (title, files) => [{ id: 'tool', turnId: 't', kind: 'tool', title, toolKind: 'edit', status: 'completed', files }];
+
+  const edit = render(tool('Edit src/ui/components/Transcript.tsx', ['/r/src/ui/components/Transcript.tsx']));
+  assert.match(edit, /class="tool-title-text tool-title-prefix">Edit <\/span>/, 'short `Edit ` prefix gets .tool-title-prefix');
+
+  const read = render(tool('Read README.md', ['/r/README.md']));
+  assert.match(read, /class="tool-title-text tool-title-prefix">Read <\/span>/, 'short `Read ` prefix gets .tool-title-prefix');
+
+  // Long prefixes keep only .tool-title-text (flex: 0 1 auto) so they still shrink and ellipsize (#57).
+  const long = render(tool('node --test --test-name-pattern="foo" test/composer-ui.test.mjs', ['/r/test/composer-ui.test.mjs']));
+  assert.doesNotMatch(long, /tool-title-prefix/, 'long prefix must stay shrinkable (#57)');
+  assert.match(long, /class="tool-title-text">node --test/, 'long prefix renders as plain .tool-title-text');
+
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+  const rule = css.match(/\n\.tool-title-prefix \{([^}]*)\}/)?.[1];
+  assert.ok(rule, '.tool-title-prefix rule must exist');
+  assert.ok(/flex-shrink: 0\b/.test(rule) || /flex: 0 0 auto/.test(rule), '.tool-title-prefix must not shrink');
 });
