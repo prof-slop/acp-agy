@@ -1556,3 +1556,10 @@ button:disabled {
   font-size: 11px;
   flex: 0 0 auto;
 }
+
+/* #54 neutral pre-bootstrap shell: never flash the hardcoded Claude defaults */
+.acp-boot-loading {
+  margin: auto;
+  font-size: 12px;
+  color: var(--fg-3);
+}

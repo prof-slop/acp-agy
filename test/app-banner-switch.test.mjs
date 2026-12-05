@@ -98,12 +98,29 @@ async function mountAppHarness(callServerToolImpl) {
 
       b.onLoad({ filter: /.*/, namespace: 'comp-stub' }, (args) => {
         const name = args.path;
+        const extra =
+          name === 'TopBar'
+            ? `
+              export function selectVisibleTabs(sessions, activeSession, conversationId) {
+                const list = Array.isArray(sessions) ? sessions : [];
+                const filtered = conversationId
+                  ? list.filter((s) => s.conversationId === conversationId)
+                  : list.slice();
+                filtered.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || a.sessionId.localeCompare(b.sessionId));
+                if (activeSession && !filtered.some((s) => s.sessionId === activeSession.sessionId)) {
+                  filtered.push(activeSession);
+                }
+                return filtered;
+              }
+            `
+            : '';
         return {
           loader: 'js',
           contents: `
             export function ${name}(props) {
               return { type: '${name}', props };
             }
+            ${extra}
           `,
         };
       });
@@ -233,13 +250,41 @@ async function mountAppHarness(callServerToolImpl) {
     return span ? span.props?.children ?? null : null;
   }
 
+  function getComponentProps(name) {
+    const node = findNode(
+      lastTree,
+      (n) => n.type === name || (typeof n.type === 'function' && n.type.name === name),
+    );
+    return node?.props || null;
+  }
+
+  function findAllNodes(node, pred, outList = []) {
+    if (!node || typeof node !== 'object') return outList;
+    if (Array.isArray(node)) {
+      for (const child of node) findAllNodes(child, pred, outList);
+      return outList;
+    }
+    if (pred(node)) outList.push(node);
+    const children = node.props?.children;
+    if (children !== undefined) findAllNodes(children, pred, outList);
+    return outList;
+  }
+
   function unmount() {
     for (const c of cleanups) {
       if (typeof c === 'function') c();
     }
   }
 
-  return { render, getComposerProps, getErrorBannerText, unmount };
+  return {
+    render,
+    getComposerProps,
+    getErrorBannerText,
+    getComponentProps,
+    getTree: () => lastTree,
+    findAll: (pred) => findAllNodes(lastTree, pred),
+    unmount,
+  };
 }
 
 test('error-banner CSS provides opaque surface, bottom separation, and button alignment (#40)', () => {
@@ -740,5 +785,171 @@ test('App surfaces probed effort after cold-start bootstrap and syncs opened cap
     assert.equal(sendApp.getComposerProps().effort?.currentValue, 'max', 'handleSend must sync opened.capabilities.effort');
   } finally {
     sendApp.unmount();
+  }
+});
+
+test('App renders a neutral loading shell instead of the hardcoded Claude UI before bootstrap completes (#54)', async () => {
+  const pendingBootstrap = deferred();
+  const bootstrapPayload = {
+    workspace: { cwd: '/tmp/ws', workspacePaths: ['/tmp/ws'], conversationId: 'conv-1', pinned: false, autoSynced: false, hookCwd: null, recentWorkspaces: [], updatedAt: null },
+    agents: [{ id: 'claude', name: 'Claude Code', builtIn: true, status: 'available' }],
+    prefs: { agent: 'claude', mode: 'ask', modelsByAgent: {}, effortByKey: {}, cwd: null, pinnedCwd: null },
+    sessions: [],
+    activeSession: null,
+    transcript: [],
+    pendingPermissions: [],
+    backgroundRuns: [],
+    seq: 1,
+  };
+  const app = await mountAppHarness(async ({ name }) => {
+    if (name === 'acp_bootstrap') return pendingBootstrap.promise;
+    if (name === 'acp_agent_probe') return { structuredContent: { agentId: 'claude', status: 'available', models: [], modes: [], commands: [] } };
+    if (name === 'acp_poll') return new Promise(() => {});
+    return { structuredContent: {} };
+  });
+
+  try {
+    app.render();
+    const loading = app.findAll((n) => n.props?.className === 'acp-boot-loading');
+    assert.equal(loading.length, 1, 'boot loading shell must render while !bootstrapped');
+    assert.equal(loading[0].props.role, 'status');
+    assert.equal(loading[0].props['aria-label'], 'Loading ACP');
+    assert.equal(app.getComponentProps('Composer'), null, 'Composer must not render before bootstrap');
+    assert.equal(app.getComponentProps('TopBar'), null, 'TopBar must not render before bootstrap');
+    assert.doesNotMatch(JSON.stringify(app.getTree()), /Claude Code/, 'no hardcoded Claude flash before bootstrap');
+
+    pendingBootstrap.resolve({ structuredContent: bootstrapPayload });
+    await flushMicrotasks(12);
+    app.render();
+    await flushMicrotasks(4);
+    app.render();
+
+    assert.equal(app.findAll((n) => n.props?.className === 'acp-boot-loading').length, 0, 'loading shell clears after bootstrap');
+    assert.ok(app.getComposerProps(), 'real shell renders after bootstrap');
+  } finally {
+    app.unmount();
+  }
+});
+
+test('App bootstrap sequence guard ignores a stale bootstrap that resolves after a user session switch (#54)', async () => {
+  const agents = [
+    { id: 'claude', name: 'Claude Code', builtIn: true, status: 'available' },
+    { id: 'codex', name: 'Codex', builtIn: true, status: 'available' },
+  ];
+  const s1 = { sessionId: 's1', acpSessionId: 'acp-1', conversationId: 'conv-1', agentId: 'claude', cwd: '/tmp/ws', title: 'Claude tab', modelId: 'opus', modeId: 'ask', createdAt: 1, updatedAt: 1, lastSource: 'user' };
+  const s2 = { sessionId: 's2', acpSessionId: 'acp-2', conversationId: 'conv-1', agentId: 'codex', cwd: '/tmp/ws', title: 'Codex tab', modelId: 'gpt-6', modeId: 'ask', createdAt: 2, updatedAt: 2, lastSource: 'user' };
+  const baseWorkspace = { cwd: '/tmp/ws', workspacePaths: ['/tmp/ws'], conversationId: 'conv-1', pinned: false, autoSynced: false, hookCwd: null, recentWorkspaces: [], updatedAt: null };
+  const payloadFor = (session) => ({ structuredContent: {
+    workspace: baseWorkspace,
+    agents,
+    prefs: { agent: 'claude', mode: 'ask', modelsByAgent: {}, effortByKey: {}, cwd: null, pinnedCwd: null },
+    sessions: [s1, s2],
+    activeSession: session,
+    transcript: [],
+    pendingPermissions: [],
+    backgroundRuns: [],
+    seq: 1,
+  } });
+  let bootstrapCount = 0;
+  const staleBootstrap = deferred();
+
+  const app = await mountAppHarness(async ({ name, arguments: args }) => {
+    if (name === 'acp_bootstrap') {
+      bootstrapCount += 1;
+      if (bootstrapCount === 1) return payloadFor(s1);
+      return staleBootstrap.promise;
+    }
+    if (name === 'acp_session_open') {
+      const session = args.sessionId === 's2' ? s2 : s1;
+      return { structuredContent: { session, transcript: [{ id: `${session.sessionId}-u1`, kind: 'user', text: 'hi' }], capabilities: { models: [], modes: [], commands: [] } } };
+    }
+    if (name === 'acp_agent_probe') return { structuredContent: { agentId: args.agentId, status: 'available', models: [], modes: [], commands: [] } };
+    if (name === 'acp_poll') return new Promise(() => {});
+    return { structuredContent: {} };
+  });
+
+  try {
+    app.render();
+    await flushMicrotasks(12);
+    app.render();
+    assert.equal(app.getComponentProps('TopBar').activeSession.sessionId, 's1');
+
+    // Kick off a second bootstrap (workspace switch) that will resolve late.
+    app.getComponentProps('StatusStrip').onSwitchWorkspaceNow();
+    app.render();
+
+    // User switches to the codex tab while the stale bootstrap is still pending.
+    await app.getComponentProps('TopBar').onSelectSession('s2');
+    app.render();
+    assert.equal(app.getComponentProps('TopBar').activeSession.sessionId, 's2');
+    assert.equal(app.getComposerProps().selectedAgentId, 'codex');
+
+    // A stale bootstrap resolving afterwards must not clobber the newer user selection.
+    staleBootstrap.resolve(payloadFor(s1));
+    await flushMicrotasks(12);
+    app.render();
+
+    assert.equal(app.getComponentProps('TopBar').activeSession.sessionId, 's2', 'stale bootstrap must not restore the old tab');
+    assert.equal(app.getComposerProps().selectedAgentId, 'codex', 'stale bootstrap must not drift back to Claude');
+  } finally {
+    app.unmount();
+  }
+});
+
+test('App auto-selects the next remaining tab when the active session is deleted (#54)', async () => {
+  const agents = [
+    { id: 'claude', name: 'Claude Code', builtIn: true, status: 'available' },
+    { id: 'codex', name: 'Codex', builtIn: true, status: 'available' },
+  ];
+  const s1 = { sessionId: 's1', acpSessionId: 'acp-1', conversationId: 'conv-1', agentId: 'claude', cwd: '/tmp/ws', title: 'Claude tab', modelId: 'opus', modeId: 'ask', createdAt: 1, updatedAt: 1, lastSource: 'user' };
+  const s2 = { sessionId: 's2', acpSessionId: 'acp-2', conversationId: 'conv-1', agentId: 'codex', cwd: '/tmp/ws', title: 'Codex tab', modelId: 'gpt-6', modeId: 'ask', createdAt: 2, updatedAt: 2, lastSource: 'user' };
+  const deleted = [];
+
+  const app = await mountAppHarness(async ({ name, arguments: args }) => {
+    if (name === 'acp_bootstrap') {
+      return { structuredContent: {
+        workspace: { cwd: '/tmp/ws', workspacePaths: ['/tmp/ws'], conversationId: 'conv-1', pinned: false, autoSynced: false, hookCwd: null, recentWorkspaces: [], updatedAt: null },
+        agents,
+        prefs: { agent: 'claude', mode: 'ask', modelsByAgent: {}, effortByKey: {}, cwd: null, pinnedCwd: null },
+        sessions: [s1, s2],
+        activeSession: s1,
+        transcript: [{ id: 's1-u1', kind: 'user', text: 'first tab' }],
+        pendingPermissions: [],
+        backgroundRuns: [],
+        seq: 1,
+      } };
+    }
+    if (name === 'acp_session_delete') {
+      deleted.push(args.sessionId);
+      return { structuredContent: { ok: true } };
+    }
+    if (name === 'acp_session_open') {
+      const session = args.sessionId === 's2' ? s2 : s1;
+      return { structuredContent: { session, transcript: [{ id: `${session.sessionId}-u1`, kind: 'user', text: 'next tab' }], capabilities: { models: [], modes: [], commands: [] } } };
+    }
+    if (name === 'acp_agent_probe') return { structuredContent: { agentId: args.agentId, status: 'available', models: [], modes: [], commands: [] } };
+    if (name === 'acp_poll') return new Promise(() => {});
+    return { structuredContent: {} };
+  });
+
+  try {
+    app.render();
+    await flushMicrotasks(12);
+    app.render();
+
+    await app.getComponentProps('TopBar').onDeleteSession('s1');
+    app.render();
+
+    assert.deepEqual(deleted, ['s1']);
+    assert.deepEqual(app.getComponentProps('TopBar').sessions.map((s) => s.sessionId), ['s2']);
+    assert.equal(app.getComponentProps('TopBar').activeSession.sessionId, 's2', 'next tab must become active');
+    assert.equal(app.getComposerProps().selectedAgentId, 'codex', 'composer follows the auto-selected tab');
+    assert.equal(app.getComponentProps('TopBar').activeSession.agentId, 'codex');
+
+    await app.getComponentProps('TopBar').onDeleteSession('s2');
+    app.render();
+    assert.equal(app.getComponentProps('TopBar').activeSession, null, 'only clear when no tabs remain');
+  } finally {
+    app.unmount();
   }
 });

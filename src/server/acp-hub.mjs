@@ -1402,6 +1402,12 @@ export function createAcpHub({
       focusedSessionId = session.sessionId;
     }
 
+    // #54: user-initiated pane prompts make the active agent sticky; acp_delegate
+    // overrides remain scoped and never touch prefs (#28).
+    if (session.agentId && prefsStore.load().agent !== session.agentId) {
+      prefsStore.save({ agent: session.agentId });
+    }
+
     const turn = startTurn({
       session,
       text: cleaned,

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { buildStarterChips } from './starterChips';
 import { useApp, useHostStyles } from '@modelcontextprotocol/ext-apps/react';
 import { ResultSchema } from '@modelcontextprotocol/sdk/types.js';
-import { TopBar } from './components/TopBar';
+import { TopBar, selectVisibleTabs } from './components/TopBar';
 import { StatusStrip } from './components/StatusStrip';
 import { Transcript } from './components/Transcript';
 import { PermissionBanner } from './components/PermissionBanner';
@@ -49,6 +49,7 @@ function basename(p: string): string {
 export function App() {
   const viewIdRef = useRef(`view_${Math.random().toString(36).slice(2, 10)}`);
   const seqRef = useRef(0);
+  const bootstrapSeqRef = useRef(0);
   const agentSwitchSeqRef = useRef(0);
   const activeSessionRef = useRef<SessionRecord | null>(null);
   const isStreamingRef = useRef(false);
@@ -170,6 +171,7 @@ export function App() {
   );
 
   const refreshBootstrap = useCallback(async (overrideCwd?: string | null) => {
+    const seq = ++bootstrapSeqRef.current;
     try {
       const init = pendingInitRef.current;
       pendingInitRef.current = {};
@@ -181,6 +183,7 @@ export function App() {
         'acp_bootstrap',
         requestedCwd ? { cwd: requestedCwd } : {},
       );
+      if (seq !== bootstrapSeqRef.current) return;
       seqRef.current = data.seq || 0;
       setWorkspace(data.workspace);
       agentsRef.current = data.agents || [];
@@ -204,6 +207,7 @@ export function App() {
       if (init.sessionId) {
         try {
           const opened = await callTool<any>('acp_session_open', { sessionId: init.sessionId });
+          if (seq !== bootstrapSeqRef.current) return;
           activeSessionRef.current = opened.session;
           setActiveSession(opened.session);
           setTranscript(opened.transcript || []);
@@ -221,6 +225,7 @@ export function App() {
         }
       }
 
+      if (seq !== bootstrapSeqRef.current) return;
       const nextActive =
         init.agent && data.activeSession && data.activeSession.agentId !== init.agent
           ? null
@@ -241,6 +246,7 @@ export function App() {
         probeAgentCaps(targetAgent, requestedCwd || data.workspace.cwd);
       }
     } catch (err: any) {
+      if (seq !== bootstrapSeqRef.current) return;
       setErrorBanner(err?.message || 'Failed to connect to ACP server.');
       setBootstrapped(true);
     }
@@ -414,8 +420,12 @@ export function App() {
   const handleSelectSession = async (sessionId: string) => {
     try {
       const opened = await callTool<any>('acp_session_open', { sessionId });
+      activeSessionRef.current = opened.session;
       setActiveSession(opened.session);
       setTranscript(opened.transcript || []);
+      setPrefs((prev) =>
+        prev.agent === opened.session.agentId ? prev : { ...prev, agent: opened.session.agentId },
+      );
       requestComposerFocus();
       if (opened.agentError) setErrorBanner(opened.agentError);
       if (opened.capabilities) {
@@ -426,6 +436,8 @@ export function App() {
       }
     } catch (err: any) {
       setErrorBanner(err?.message || 'Failed to open session');
+    } finally {
+      bootstrapSeqRef.current += 1;
     }
   };
 
@@ -449,6 +461,8 @@ export function App() {
       }
     } catch (err: any) {
       setErrorBanner(err?.message || 'Failed to start session');
+    } finally {
+      bootstrapSeqRef.current += 1;
     }
   };
 
@@ -458,10 +472,16 @@ export function App() {
         'acp_session_delete',
         { sessionId },
       );
-      setSessions((prev) => prev.filter((s) => s.sessionId !== sessionId));
+      const remaining = sessions.filter((s) => s.sessionId !== sessionId);
+      setSessions(remaining);
       if (activeSession?.sessionId === sessionId) {
-        setActiveSession(null);
-        setTranscript([]);
+        const nextTab = selectVisibleTabs(remaining, null, workspace.conversationId)[0] || null;
+        if (nextTab) {
+          await handleSelectSession(nextTab.sessionId);
+        } else {
+          setActiveSession(null);
+          setTranscript([]);
+        }
       }
       if (res?.warning) {
         showToast(res.warning);
@@ -520,6 +540,7 @@ export function App() {
     } finally {
       if (agentSwitchSeqRef.current === seq) {
         setSwitchingAgentId(null);
+        bootstrapSeqRef.current += 1;
       }
     }
   };
@@ -781,6 +802,16 @@ export function App() {
     return (
       <div className="acp-shell">
         <div className="error-banner">{connectError.message}</div>
+      </div>
+    );
+  }
+
+  if (!bootstrapped) {
+    return (
+      <div className="acp-shell">
+        <div className="acp-boot-loading" role="status" aria-label="Loading ACP">
+          Loading…
+        </div>
       </div>
     );
   }

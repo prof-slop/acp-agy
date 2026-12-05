@@ -172,6 +172,30 @@ test('delegatePrompt reuses idle focused session when agent/cwd match and never 
   }
 });
 
+test('sendUserPrompt keeps prefs.agent aligned with the user session while delegatePrompt overrides stay non-mutating (#54)', async () => {
+  const ctx = makeTestEnv();
+  try {
+    const { session } = await ctx.hub.createSession({ agentId: 'mock-b', cwd: ctx.repoA, focus: true });
+    assert.equal(ctx.prefsStore.load().agent, 'mock-a', 'createSession must not mutate prefs without persistPrefs');
+
+    const { sessionId } = await ctx.hub.sendUserPrompt({ sessionId: session.sessionId, text: 'user picks mock-b' });
+    assert.equal(ctx.prefsStore.load().agent, 'mock-b', 'user-initiated prompt must persist the active agent');
+    await ctx.hub.waitForTurn({ sessionId, waitSec: 5 });
+
+    // #28 contract: acp_delegate scoped overrides must still never mutate prefs.
+    const delegated = await ctx.hub.delegatePrompt({
+      prompt: 'delegate as mock-a',
+      agent: 'mock-a',
+      newSession: true,
+      waitSec: 5,
+    });
+    assert.equal(delegated.status, 'completed');
+    assert.equal(ctx.prefsStore.load().agent, 'mock-b', 'delegatePrompt must not persist agent overrides');
+  } finally {
+    ctx.cleanup();
+  }
+});
+
 test('delegatePrompt auto-forks when focused session is busy and rejects explicit pinned busy session', async () => {
   const ctx = makeTestEnv();
   try {
