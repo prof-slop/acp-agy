@@ -601,6 +601,12 @@ export function App() {
         activeSessionRef.current = opened.session;
         setActiveSession(opened.session);
         setTranscript(opened.transcript || []);
+        if (opened.capabilities && opened.session) {
+          setAgentCaps((prev) => ({ ...prev, [opened.session.agentId]: opened.capabilities }));
+          if ('effort' in opened.capabilities) {
+            setSessionEffortMap((prev) => ({ ...prev, [opened.session.sessionId]: opened.capabilities.effort ?? null }));
+          }
+        }
         if (opened.agentError) setErrorBanner(opened.agentError);
       }
     } catch (err: any) {
@@ -751,11 +757,18 @@ export function App() {
     : currentCaps.models || [];
   const composerModes = switchingAgentId ? switchingCaps?.modes || [] : currentCaps.modes || [];
   const composerCommands = switchingAgentId ? switchingCaps?.commands || [] : currentCaps.commands || [];
+  const rawFallbackEffort = currentCaps.effort ?? null;
+  const resolvedFallbackEffort: EffortConfig | null =
+    rawFallbackEffort &&
+    activeSession?.effortValue &&
+    rawFallbackEffort.options.some((o) => o.id === activeSession.effortValue)
+      ? { ...rawFallbackEffort, currentValue: activeSession.effortValue }
+      : rawFallbackEffort;
   const composerEffort: EffortConfig | null = switchingAgentId
     ? switchingCaps?.effort ?? null
     : activeSession && activeSession.sessionId in sessionEffortMap
       ? sessionEffortMap[activeSession.sessionId]
-      : currentCaps.effort ?? null;
+      : resolvedFallbackEffort;
   const selectedModelId =
     switchingAgentId && switchingAgentId !== activeSession?.agentId
       ? prefs.modelsByAgent[switchingAgentId] || null

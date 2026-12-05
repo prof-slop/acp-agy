@@ -612,3 +612,44 @@ test('styles.css hides live thought scrollbar with top fade, styles expanded 4px
 
   assert.match(css, /\.transcript::-webkit-scrollbar\s*\{/, '.transcript must define custom thin scrollbar');
 });
+
+test('ThoughtRow wheel handler ignores non-overflowing thoughts and stops propagation while scrolling inside (#43 review)', async () => {
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  const h = await mountTranscriptExportHarness('ThoughtRow');
+  try {
+    // 1. Short non-overflowing thought (scrollHeight <= clientHeight): wheel-up must NOT unpin or show Follow pill
+    const shortEl = { scrollTop: 0, scrollHeight: 50, clientHeight: 82 };
+    let tree = h.render({ item: { id: 'th_short', kind: 'thought', text: 'short line', streaming: true, durationMs: 1000 } }, shortEl);
+    let scrollNode = h.findAll(tree, (n) => String(n.props?.className || '').includes('thought-scroll'))[0];
+    let stoppedShort = false;
+    scrollNode.props.onWheel({ deltaY: -30, stopPropagation() { stoppedShort = true; } });
+    tree = h.render({ item: { id: 'th_short', kind: 'thought', text: 'short line', streaming: true, durationMs: 1000 } }, shortEl);
+    assert.equal(
+      h.findAll(tree, (n) => String(n.props?.className || '').includes('thought-follow-pill')).length,
+      0,
+      'wheel-up on non-overflowing thought must not show Follow pill',
+    );
+    assert.equal(stoppedShort, false, 'non-overflowing thought must let wheel bubble to outer transcript');
+
+    // 2. Overflowing thought scrolled down (scrollTop > 0): wheel-up unpins thought AND stops propagation so outer transcript stays pinned
+    const tallEl = { scrollTop: 120, scrollHeight: 300, clientHeight: 82 };
+    tree = h.render({ item: { id: 'th_short', kind: 'thought', text: 'line\n'.repeat(20), streaming: true, durationMs: 2000 } }, tallEl);
+    scrollNode = h.findAll(tree, (n) => String(n.props?.className || '').includes('thought-scroll'))[0];
+    let stoppedTall = false;
+    scrollNode.props.onWheel({ deltaY: -30, stopPropagation() { stoppedTall = true; } });
+    tree = h.render({ item: { id: 'th_short', kind: 'thought', text: 'line\n'.repeat(20), streaming: true, durationMs: 2000 } }, tallEl);
+    assert.equal(stoppedTall, true, 'scrolling up inside an overflowing thought must stopPropagation to protect outer transcript auto-scroll');
+    assert.equal(
+      h.findAll(tree, (n) => String(n.props?.className || '').includes('thought-follow-pill')).length,
+      1,
+      'scrolling up inside an overflowing thought shows Follow pill',
+    );
+  } finally {
+    h.cleanup();
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancelRaf;
+  }
+});

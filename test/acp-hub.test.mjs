@@ -1583,3 +1583,144 @@ test('hub extracts, applies, persists effort configOption and syncs saved effort
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('cold-start bootstrap leaves activeCapabilities null until probed, unbound effort configure reflects new value, and followActive syncs conversation state (#43 review)', async () => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'acp-hub-review43-'));
+  const repoA = path.join(dataDir, 'repo-a');
+  const repoB = path.join(dataDir, 'repo-b');
+  mkdirSync(repoA, { recursive: true });
+  mkdirSync(repoB, { recursive: true });
+
+  const prefsStore = createPrefsStore(dataDir);
+  prefsStore.save({ agent: 'mock-e', mode: 'auto' });
+  const workspaceStore = createWorkspaceStore(dataDir, prefsStore, repoA);
+  const sessionStore = createSessionStore(dataDir);
+  const eventBus = createEventBus();
+  const agentRegistry = {
+    listAgents: () => [{ id: 'mock-e', name: 'Mock E', builtIn: true, status: 'available' }],
+    getAgent: (id) => (id === 'mock-e' ? { id: 'mock-e', name: 'Mock E', builtIn: true, status: 'available' } : null),
+    getSpawnEnv: () => process.env,
+    classifyMode: () => 'auto',
+    resolveModeForAgent: () => ({ nativeModeId: 'auto', policy: 'auto' }),
+  };
+
+  const probeEffort = {
+    configId: 'thought_level',
+    name: 'Effort',
+    currentValue: 'low',
+    options: [
+      { id: 'low', name: 'Low', description: '' },
+      { id: 'high', name: 'High', description: '' },
+    ],
+  };
+
+  const connectionFactory = () => ({
+    sessionMeta: new Map(),
+    acpToLocalSession: new Map(),
+    getStatus: () => ({ state: 'ready' }),
+    getCapabilities: () => ({ loadSession: false, sessionCapabilities: {} }),
+    ensureStarted: async () => ({}),
+    createSession: async () => ({
+      acpSessionId: 'acp_probe_1',
+      models: [{ id: 'm1', name: 'M1' }],
+      modes: [{ id: 'auto', name: 'Auto' }],
+      currentModelId: 'm1',
+      currentModeId: 'auto',
+      configOptions: [
+        {
+          id: 'thought_level',
+          name: 'Effort',
+          category: 'thought_level',
+          currentValue: 'low',
+          options: [
+            { value: 'low', name: 'Low' },
+            { value: 'high', name: 'High' },
+          ],
+        },
+      ],
+      effort: probeEffort,
+    }),
+    closeSession: async () => ({ ok: true }),
+    close: () => {},
+  });
+
+  // Pre-seed existing persisted sessions BEFORE hub starts (cold start!)
+  writeFileSync(
+    path.join(dataDir, 'active-workspace.json'),
+    JSON.stringify({ cwd: repoA, workspacePaths: [repoA], conversationId: 'conv_1', updatedAt: 100 }),
+  );
+  const coldSess = sessionStore.create({
+    agentId: 'mock-e',
+    cwd: repoA,
+    conversationId: 'conv_1',
+    title: 'Cold session',
+    modelId: 'm1',
+    modeId: 'auto',
+  });
+  const otherConvoSess = sessionStore.create({
+    agentId: 'mock-e',
+    cwd: repoA,
+    conversationId: 'conv_2',
+    title: 'Other convo session',
+    modelId: 'm1',
+    modeId: 'auto',
+  });
+
+  const hub = createAcpHub({
+    prefsStore,
+    workspaceStore,
+    sessionStore,
+    agentRegistry,
+    eventBus,
+    connectionFactory,
+  });
+
+  try {
+    // 1. Cold-start bootstrap: activeSession exists, but neither sessionRuntime nor agentMetaCache is populated -> activeCapabilities must be null
+    const bootCold = hub.bootstrap();
+    assert.equal(bootCold.activeSession?.sessionId, coldSess.sessionId);
+    assert.equal(bootCold.activeCapabilities, null, 'unprobed cold-start bootstrap must return activeCapabilities: null');
+
+    // 2. After probeAgent, configureSession on unbound session / sessionless agent must return updated capabilities.effort.currentValue
+    const probed = await hub.probeAgent('mock-e', repoA);
+    assert.equal(probed.effort?.currentValue, 'low');
+    const cfgUnbound = await hub.configureSession({
+      sessionId: coldSess.sessionId,
+      agentId: 'mock-e',
+      configId: 'thought_level',
+      value: 'high',
+    });
+    assert.equal(cfgUnbound.capabilities.effort?.currentValue, 'high', 'unbound configureSession must reflect updated effort value');
+
+    const cfgSessionless = await hub.configureSession({
+      agentId: 'mock-e',
+      configId: 'thought_level',
+      value: 'low',
+    });
+    assert.equal(cfgSessionless.capabilities.effort?.currentValue, 'low', 'sessionless configureSession must reflect updated effort value');
+
+    // 3. Pin repoB, switch Antigravity conversation to conv_2 while pinned, then followActive:
+    //    - next poll() must NOT emit a duplicate workspace/changed
+    //    - bootstrap/focusedSessionId must pick conv_2 session (not conv_1)
+    hub.setWorkspaceOverride({ cwd: repoB });
+    writeFileSync(
+      path.join(dataDir, 'active-workspace.json'),
+      JSON.stringify({ cwd: repoA, workspacePaths: [repoA], conversationId: 'conv_2', updatedAt: 200 }),
+    );
+    const followed = hub.setWorkspaceOverride({ followActive: true });
+    assert.equal(followed.workspace.conversationId, 'conv_2');
+
+    const seqAfterFollow = eventBus.getSeq();
+    const polled = await hub.poll({ afterSeq: seqAfterFollow, timeoutMs: 50, viewId: 'follow-check' });
+    assert.equal(
+      polled.events.some((e) => e.type === 'workspace/changed'),
+      false,
+      'followActive must sync lastObservedConversationId so poll does not emit a duplicate workspace/changed',
+    );
+    const bootAfterFollow = hub.bootstrap();
+    assert.equal(bootAfterFollow.activeSession?.sessionId, otherConvoSess.sessionId);
+  } finally {
+    await hub.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

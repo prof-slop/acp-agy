@@ -197,6 +197,12 @@ export class AcpConnection {
 
     return createAcpClient({ name: 'acp-agy' })
       .onNotification(CLIENT_METHODS.session_update, ({ params }) => {
+        if (
+          params?.update?.sessionUpdate === 'config_option_update' &&
+          Array.isArray(params.update.configOptions)
+        ) {
+          this.mergeConfigOptions(params.sessionId, params.update.configOptions);
+        }
         const ctx = this.getContextForAcpSession(params.sessionId);
         if (typeof this.onSessionUpdate === 'function') {
           this.onSessionUpdate({

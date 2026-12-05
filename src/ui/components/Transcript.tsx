@@ -306,7 +306,11 @@ export const ThoughtRow = memo(function ThoughtRow({ item }: { item: TranscriptI
   };
 
   const handleThoughtWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (e.deltaY < 0 && viewMode === 'live') {
+    const el = scrollRef.current;
+    if (!el || viewMode !== 'live') return;
+    if (el.scrollHeight - el.clientHeight <= 4) return;
+    if (e.deltaY < 0) {
+      if (el.scrollTop > 0) e.stopPropagation?.();
       unpinThought();
     }
   };

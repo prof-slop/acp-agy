@@ -1111,28 +1111,43 @@ export function createAcpHub({
           }
         }
       } else if (configId && value !== undefined) {
+        const prevCache = agentMetaCache.get(targetAgent);
         const isEffortConfig =
           targetSession.effortConfigId === configId ||
-          agentMetaCache.get(targetAgent)?.effort?.configId === configId ||
+          prevCache?.effort?.configId === configId ||
           ['thought_level', 'reasoning_effort', 'effort'].includes(String(configId).toLowerCase());
         if (isEffortConfig) {
           const effModel = updatedSession?.modelId || prefs.modelsByAgent?.[targetAgent] || null;
           const effKey = effModel ? `${targetAgent}:${effModel}` : targetAgent;
           prefs = prefsStore.save({ effortByKey: { [effKey]: String(value) } });
+          if (prevCache?.effort) {
+            agentMetaCache.set(targetAgent, {
+              ...prevCache,
+              effort: { ...prevCache.effort, currentValue: String(value) },
+            });
+          }
           updatedSession = sessionStore.update(targetSession.sessionId, {
             effortConfigId: configId,
             effortValue: String(value),
           });
+          metaChanged = true;
         }
       }
     } else if (configId && value !== undefined) {
+      const prevCache = agentMetaCache.get(targetAgent);
       const isEffortConfig =
-        agentMetaCache.get(targetAgent)?.effort?.configId === configId ||
+        prevCache?.effort?.configId === configId ||
         ['thought_level', 'reasoning_effort', 'effort'].includes(String(configId).toLowerCase());
       if (isEffortConfig && targetAgent) {
         const effModel = prefs.modelsByAgent?.[targetAgent] || null;
         const effKey = effModel ? `${targetAgent}:${effModel}` : targetAgent;
         prefs = prefsStore.save({ effortByKey: { [effKey]: String(value) } });
+        if (prevCache?.effort) {
+          agentMetaCache.set(targetAgent, {
+            ...prevCache,
+            effort: { ...prevCache.effort, currentValue: String(value) },
+          });
+        }
       }
     }
 
@@ -1606,9 +1621,10 @@ export function createAcpHub({
       null;
     focusedSessionId = activeSession ? activeSession.sessionId : null;
     const transcript = activeSession ? sessionStore.readTranscript(activeSession.sessionId) : [];
-    const activeCapabilities = activeSession
-      ? buildSessionCapabilities(activeSession.sessionId, activeSession.agentId)
-      : null;
+    const activeCapabilities =
+      activeSession && (sessionRuntime.has(activeSession.sessionId) || agentMetaCache.get(activeSession.agentId)?.probed)
+        ? buildSessionCapabilities(activeSession.sessionId, activeSession.agentId)
+        : null;
     return {
       workspace: effectiveWorkspace,
       agents,
@@ -1639,8 +1655,15 @@ export function createAcpHub({
 
   function setWorkspaceOverride({ cwd, followActive } = {}) {
     const workspace = followActive ? workspaceStore.clearManualPin() : workspaceStore.setManualPin(cwd);
+    if (followActive) {
+      if (workspace.hookCwd) lastObservedHookCwd = workspace.hookCwd;
+      lastObservedConversationId = workspace.conversationId;
+    }
     const sessions = sessionStore.list(workspace.cwd);
-    focusedSessionId = sessions[0]?.sessionId || null;
+    const candidates = workspace.conversationId
+      ? sessions.filter((s) => s.conversationId === workspace.conversationId)
+      : sessions;
+    focusedSessionId = candidates[0]?.sessionId || null;
     eventBus.push('workspace/changed', {
       cwd: workspace.cwd,
       workspacePaths: workspace.workspacePaths,

@@ -611,3 +611,134 @@ test('App reverts optimistic switch cleanly and shows error banner if session cr
     app.unmount();
   }
 });
+
+test('App surfaces probed effort after cold-start bootstrap and syncs opened capabilities in handleSend (#43 review)', async () => {
+  const probedEffort = {
+    configId: 'thought_level',
+    name: 'Effort',
+    currentValue: 'low',
+    options: [
+      { id: 'low', name: 'Low' },
+      { id: 'high', name: 'High' },
+    ],
+  };
+  const openedEffort = {
+    configId: 'thought_level',
+    name: 'Effort',
+    currentValue: 'max',
+    options: [
+      { id: 'medium', name: 'Medium' },
+      { id: 'max', name: 'Max' },
+    ],
+  };
+
+  // Part 1: cold-start bootstrap returns existing activeSession with null activeCapabilities, then probe returns effort
+  const coldApp = await mountAppHarness(async ({ name, arguments: args }) => {
+    if (name === 'acp_bootstrap') {
+      return {
+        structuredContent: {
+          workspace: { cwd: '/repo', workspacePaths: ['/repo'], conversationId: 'c1', pinned: false, autoSynced: true, hookCwd: '/repo', recentWorkspaces: ['/repo'], updatedAt: 1 },
+          agents: [{ id: 'opencode', name: 'OpenCode', builtIn: true, status: 'available', capabilities: null }],
+          prefs: { agent: 'opencode', mode: 'auto', modelsByAgent: {}, effortByKey: {}, cwd: null, pinnedCwd: null },
+          sessions: [{ sessionId: 's_cold', acpSessionId: null, agentId: 'opencode', cwd: '/repo', conversationId: 'c1', title: 'Cold', modelId: 'm1', modeId: 'auto', effortConfigId: 'thought_level', effortValue: 'high', createdAt: 1, updatedAt: 1, lastSource: 'user' }],
+          activeSession: { sessionId: 's_cold', acpSessionId: null, agentId: 'opencode', cwd: '/repo', conversationId: 'c1', title: 'Cold', modelId: 'm1', modeId: 'auto', effortConfigId: 'thought_level', effortValue: 'high', createdAt: 1, updatedAt: 1, lastSource: 'user' },
+          activeCapabilities: null,
+          transcript: [],
+          pendingPermissions: [],
+          backgroundRuns: [],
+          seq: 1,
+        },
+      };
+    }
+    if (name === 'acp_agent_probe') {
+      return {
+        structuredContent: {
+          agentId: args.agentId,
+          status: 'available',
+          models: [{ id: 'm1', name: 'M1' }],
+          modes: [{ id: 'auto', name: 'Auto' }],
+          commands: [],
+          configOptions: [],
+          effort: probedEffort,
+        },
+      };
+    }
+    if (name === 'acp_poll') return new Promise(() => {});
+    return { structuredContent: {} };
+  });
+
+  try {
+    coldApp.render();
+    await flushMicrotasks();
+    coldApp.render();
+    await flushMicrotasks();
+    coldApp.render();
+
+    const composer = coldApp.getComposerProps();
+    assert.ok(composer.effort, 'Effort pill must receive probed effort on cold start with existing activeSession');
+    assert.equal(composer.effort.currentValue, 'high', 'Probed effort should reflect persisted session.effortValue');
+  } finally {
+    coldApp.unmount();
+  }
+
+  // Part 2: handleSend from sessionless state syncs opened.capabilities.effort into Composer
+  const sendApp = await mountAppHarness(async ({ name, arguments: args }) => {
+    if (name === 'acp_bootstrap') {
+      return {
+        structuredContent: {
+          workspace: { cwd: '/repo', workspacePaths: ['/repo'], conversationId: 'c2', pinned: false, autoSynced: true, hookCwd: '/repo', recentWorkspaces: ['/repo'], updatedAt: 1 },
+          agents: [{ id: 'opencode', name: 'OpenCode', builtIn: true, status: 'available', capabilities: null }],
+          prefs: { agent: 'opencode', mode: 'auto', modelsByAgent: {}, effortByKey: {}, cwd: null, pinnedCwd: null },
+          sessions: [],
+          activeSession: null,
+          activeCapabilities: null,
+          transcript: [],
+          pendingPermissions: [],
+          backgroundRuns: [],
+          seq: 1,
+        },
+      };
+    }
+    if (name === 'acp_agent_probe') {
+      return {
+        structuredContent: {
+          agentId: args.agentId,
+          status: 'available',
+          models: [{ id: 'm1', name: 'M1' }],
+          modes: [{ id: 'auto', name: 'Auto' }],
+          commands: [],
+          configOptions: [],
+          effort: probedEffort,
+        },
+      };
+    }
+    if (name === 'acp_prompt_send') {
+      return { structuredContent: { sessionId: 's_new', turnId: 't_1' } };
+    }
+    if (name === 'acp_session_open') {
+      return {
+        structuredContent: {
+          session: { sessionId: 's_new', acpSessionId: 'acp_1', agentId: 'opencode', cwd: '/repo', conversationId: 'c2', title: 'hi', modelId: 'm2', modeId: 'auto', createdAt: 2, updatedAt: 2, lastSource: 'user' },
+          transcript: [],
+          capabilities: { models: [{ id: 'm1', name: 'M1' }, { id: 'm2', name: 'M2' }], modes: [{ id: 'auto', name: 'Auto' }], commands: [], configOptions: [], effort: openedEffort },
+        },
+      };
+    }
+    if (name === 'acp_poll') return new Promise(() => {});
+    return { structuredContent: {} };
+  });
+
+  try {
+    sendApp.render();
+    await flushMicrotasks();
+    sendApp.render();
+    await flushMicrotasks();
+    sendApp.render();
+
+    await sendApp.getComposerProps().onSend('hello', []);
+    sendApp.render();
+    assert.equal(sendApp.getComposerProps().effort?.currentValue, 'max', 'handleSend must sync opened.capabilities.effort');
+  } finally {
+    sendApp.unmount();
+  }
+});

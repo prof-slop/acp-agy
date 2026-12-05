@@ -306,3 +306,61 @@ test('extractEffortOption and extractSessionMeta parse thought_level category an
   ]);
   assert.equal(conn.sessionMeta.get('acp_1').effort, null);
 });
+
+test('AcpConnection updates sessionMeta when config_option_update notification arrives (#43 review)', async () => {
+  const bus = createEventBus();
+  const seen = [];
+  const conn = new AcpConnection({
+    agent: MOCK_AGENT,
+    eventBus: bus,
+    onSessionUpdate: (u) => seen.push(u),
+  });
+  conn.acpToLocalSession.set('acp_notif', 'local_notif');
+  const clientApp = conn.buildClientApp();
+  // Drive the registered CLIENT_METHODS.session_update notification handler directly via a tiny in-memory stream
+  const { PassThrough } = await import('node:stream');
+  const { Readable, Writable } = await import('node:stream');
+  const { ndJsonStream } = await import('@agentclientprotocol/sdk');
+  const toClient = new PassThrough();
+  const fromClient = new PassThrough();
+  const stream = ndJsonStream(Writable.toWeb(fromClient), Readable.toWeb(toClient));
+  const rpcConn = clientApp.connect(stream);
+  try {
+    toClient.write(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 'acp_notif',
+          update: {
+            sessionUpdate: 'config_option_update',
+            configOptions: [
+              {
+                id: 'thought_level',
+                name: 'Effort',
+                category: 'thought_level',
+                type: 'select',
+                currentValue: 'max',
+                options: [
+                  { value: 'low', name: 'Low' },
+                  { value: 'max', name: 'Max' },
+                ],
+              },
+            ],
+          },
+        },
+      })}\n`,
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(seen.length, 1);
+    assert.equal(conn.sessionMeta.get('acp_notif')?.effort?.currentValue, 'max');
+  } finally {
+    try {
+      rpcConn.close();
+    } catch {
+      // Ignore
+    }
+    toClient.end();
+    fromClient.end();
+  }
+});
