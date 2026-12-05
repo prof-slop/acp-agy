@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createPrefsStore, createSessionStore, createWorkspaceStore } from '../src/server/stores.mjs';
@@ -1310,5 +1310,276 @@ test('pending post-turn streams finalize on next turn, delete, and hub close (#4
   } finally {
     await hub.close();
     rmSync(env.dataDir, { recursive: true, force: true });
+  }
+});
+
+test('checkWorkspaceChanged and bootstrap scope sessions by conversationId and clear on cwd override (#43)', async () => {
+  const env = makeScriptedEnv();
+  const { hub, dataDir, repo, eventBus } = env;
+  const otherDir = path.join(dataDir, 'other-repo');
+  mkdirSync(otherDir, { recursive: true });
+  try {
+    writeFileSync(
+      path.join(dataDir, 'active-workspace.json'),
+      JSON.stringify({ cwd: repo, workspacePaths: [repo], conversationId: 'conv_A', updatedAt: 100 }),
+    );
+    const bootA = hub.bootstrap();
+    assert.equal(bootA.workspace.conversationId, 'conv_A');
+
+    const createdA = await hub.createSession({ agentId: 'mock-a', cwd: repo, focus: true });
+    assert.equal(createdA.session.conversationId, 'conv_A');
+
+    const seqBefore = eventBus.getSeq();
+    // Switch Antigravity conversation in the SAME repo (cwd unchanged, conversationId changed)
+    writeFileSync(
+      path.join(dataDir, 'active-workspace.json'),
+      JSON.stringify({ cwd: repo, workspacePaths: [repo], conversationId: 'conv_B', updatedAt: 200 }),
+    );
+    const polled = await hub.poll({ afterSeq: seqBefore, timeoutMs: 80, viewId: 'convo-watch' });
+    assert.ok(
+      polled.events.some((e) => e.type === 'workspace/changed' && e.payload.workspace?.conversationId === 'conv_B'),
+      'poll must emit workspace/changed when conversationId changes in the same cwd',
+    );
+
+    const bootB = hub.bootstrap();
+    assert.equal(bootB.workspace.conversationId, 'conv_B');
+    assert.equal(bootB.activeSession, null, 'bootstrap in conv_B must not pull conv_A session as active');
+    assert.ok(bootB.sessions.some((s) => s.sessionId === createdA.session.sessionId), 'history still lists conv_A session');
+
+    // Explicit cwd override clears conversationId so tabs fall back to workspace sessions
+    const bootOther = hub.bootstrap({ cwd: otherDir });
+    assert.equal(bootOther.workspace.cwd, path.resolve(otherDir));
+    assert.equal(bootOther.workspace.conversationId, null);
+
+    // Re-open conv_A session as focused, then delegate in conv_B: must NOT reuse conv_A's session
+    await hub.openSession(createdA.session.sessionId, { focus: true });
+    const delegated = await hub.delegatePrompt({ prompt: 'work in conv B', waitSec: 5 });
+    assert.equal(delegated.status, 'completed');
+    assert.notEqual(delegated.sessionId, createdA.session.sessionId, 'delegatePrompt must not reuse another conversation session');
+    assert.equal(env.sessionStore.get(delegated.sessionId)?.conversationId, 'conv_B');
+  } finally {
+    await hub.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('hub extracts, applies, persists effort configOption and syncs saved effort across setModel (#43)', async () => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'acp-hub-effort-'));
+  const repo = path.join(dataDir, 'repo');
+  mkdirSync(repo, { recursive: true });
+  const prefsStore = createPrefsStore(dataDir);
+  prefsStore.save({ agent: 'mock-effort', mode: 'auto' });
+  const workspaceStore = createWorkspaceStore(dataDir, prefsStore, repo);
+  const sessionStore = createSessionStore(dataDir);
+  const eventBus = createEventBus();
+  const agentRegistry = {
+    listAgents: () => [{ id: 'mock-effort', name: 'Mock Effort', builtIn: true, status: 'available' }],
+    getAgent: (id) => (id === 'mock-effort' ? { id: 'mock-effort', name: 'Mock Effort', builtIn: true, status: 'available' } : null),
+    getSpawnEnv: () => process.env,
+    classifyMode: () => 'auto',
+    resolveModeForAgent: () => ({ nativeModeId: 'auto', policy: 'auto' }),
+  };
+
+  const setConfigCalls = [];
+  const effortConfigsByModel = {
+    m1: {
+      id: 'thought_level',
+      name: 'Effort',
+      category: 'thought_level',
+      currentValue: 'low',
+      options: [
+        { value: 'low', name: 'Low', description: 'Fast' },
+        { value: 'high', name: 'High', description: 'Deep' },
+      ],
+    },
+    m2: {
+      id: 'thought_level',
+      name: 'Effort',
+      category: 'thought_level',
+      currentValue: 'medium',
+      options: [
+        { value: 'medium', name: 'Medium', description: 'Balanced' },
+        { value: 'max', name: 'Max', description: 'Thorough' },
+      ],
+    },
+    m3: null,
+  };
+
+  function buildConfigOptions(modelId, effortValueOverride) {
+    const opts = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        currentValue: modelId,
+        options: [
+          { value: 'm1', name: 'Model 1' },
+          { value: 'm2', name: 'Model 2' },
+          { value: 'm3', name: 'Model 3' },
+        ],
+      },
+    ];
+    const eff = effortConfigsByModel[modelId];
+    if (eff) {
+      opts.push({ ...eff, currentValue: effortValueOverride ?? eff.currentValue });
+    }
+    return opts;
+  }
+
+  const connectionFactory = () => {
+    const sessionMeta = new Map();
+    let seq = 0;
+    const makeMeta = (modelId, effortVal) => {
+      const configOptions = buildConfigOptions(modelId, effortVal);
+      const eff = effortConfigsByModel[modelId];
+      return {
+        models: [
+          { id: 'm1', name: 'Model 1' },
+          { id: 'm2', name: 'Model 2' },
+          { id: 'm3', name: 'Model 3' },
+        ],
+        modes: [{ id: 'auto', name: 'Auto' }],
+        currentModelId: modelId,
+        currentModeId: 'auto',
+        configOptions,
+        effort: eff
+          ? {
+              configId: eff.id,
+              name: eff.name,
+              currentValue: effortVal ?? eff.currentValue,
+              options: eff.options.map((o) => ({ id: o.value, name: o.name, description: o.description || '' })),
+            }
+          : null,
+      };
+    };
+    return {
+      sessionMeta,
+      acpToLocalSession: new Map(),
+      getStatus: () => ({ state: 'ready' }),
+      getCapabilities: () => ({ loadSession: true, sessionCapabilities: {} }),
+      ensureStarted: async () => ({}),
+      createSession: async ({ modelId }) => {
+        const acpSessionId = `acp_eff_${++seq}`;
+        const meta = makeMeta(modelId || 'm1');
+        sessionMeta.set(acpSessionId, meta);
+        return { acpSessionId, ...meta };
+      },
+      loadSession: async ({ acpSessionId }) => {
+        const meta = sessionMeta.get(acpSessionId) || makeMeta('m1');
+        sessionMeta.set(acpSessionId, meta);
+        return { acpSessionId, ...meta };
+      },
+      setMode: async () => ({ ok: true }),
+      setModel: async (acpSessionId, nextModel) => {
+        const meta = makeMeta(nextModel);
+        sessionMeta.set(acpSessionId, meta);
+        return { ok: true };
+      },
+      setConfigOption: async (acpSessionId, configId, value) => {
+        setConfigCalls.push({ acpSessionId, configId, value });
+        const cur = sessionMeta.get(acpSessionId);
+        const meta = makeMeta(cur?.currentModelId || 'm1', value);
+        sessionMeta.set(acpSessionId, meta);
+        return { configOptions: meta.configOptions };
+      },
+      sendPrompt: async () => ({ stopReason: 'end_turn' }),
+      close: () => {},
+    };
+  };
+
+  const hub = createAcpHub({
+    prefsStore,
+    workspaceStore,
+    sessionStore,
+    agentRegistry,
+    eventBus,
+    connectionFactory,
+  });
+
+  try {
+    // 1. createSession surfaces capabilities.effort
+    const created = await hub.createSession({ agentId: 'mock-effort', cwd: repo, modelId: 'm1', focus: true });
+    assert.equal(created.capabilities.effort?.configId, 'thought_level');
+    assert.equal(created.capabilities.effort?.currentValue, 'low');
+    assert.deepEqual(
+      created.capabilities.effort?.options.map((o) => o.id),
+      ['low', 'high'],
+    );
+
+    // 2. configureSession sets effort, persists prefs.effortByKey, updates session, emits session/meta
+    const seq1 = eventBus.getSeq();
+    const cfgHigh = await hub.configureSession({
+      sessionId: created.session.sessionId,
+      agentId: 'mock-effort',
+      configId: 'thought_level',
+      value: 'high',
+    });
+    assert.equal(cfgHigh.session.effortConfigId, 'thought_level');
+    assert.equal(cfgHigh.session.effortValue, 'high');
+    assert.equal(cfgHigh.prefs.effortByKey['mock-effort:m1'], 'high');
+    assert.equal(cfgHigh.capabilities.effort?.currentValue, 'high');
+    const evts1 = (await hub.poll({ afterSeq: seq1, timeoutMs: 50, viewId: 'eff1' })).events;
+    assert.ok(
+      evts1.some((e) => e.type === 'session/meta' && e.payload.sessionId === created.session.sessionId && e.payload.effort?.currentValue === 'high'),
+    );
+
+    // 3. Switch to m2 (no saved effort for m2) -> adopts m2 default ('medium'), updates session.effortValue
+    const seq2 = eventBus.getSeq();
+    const cfgM2 = await hub.configureSession({
+      sessionId: created.session.sessionId,
+      agentId: 'mock-effort',
+      modelId: 'm2',
+    });
+    assert.equal(cfgM2.session.modelId, 'm2');
+    assert.equal(cfgM2.session.effortValue, 'medium');
+    assert.equal(cfgM2.capabilities.effort?.currentValue, 'medium');
+    assert.deepEqual(
+      cfgM2.capabilities.effort?.options.map((o) => o.id),
+      ['medium', 'max'],
+    );
+    const evts2 = (await hub.poll({ afterSeq: seq2, timeoutMs: 50, viewId: 'eff2' })).events;
+    assert.ok(
+      evts2.some((e) => e.type === 'session/meta' && e.payload.sessionId === created.session.sessionId && e.payload.effort?.currentValue === 'medium'),
+    );
+
+    // 4. Set m2 effort to 'max', then switch back to m1 -> chains setConfigOption to restore saved 'high'
+    await hub.configureSession({
+      sessionId: created.session.sessionId,
+      agentId: 'mock-effort',
+      configId: 'thought_level',
+      value: 'max',
+    });
+    assert.equal(prefsStore.load().effortByKey['mock-effort:m2'], 'max');
+
+    setConfigCalls.length = 0;
+    const cfgBackM1 = await hub.configureSession({
+      sessionId: created.session.sessionId,
+      agentId: 'mock-effort',
+      modelId: 'm1',
+    });
+    assert.equal(cfgBackM1.session.effortValue, 'high');
+    assert.equal(cfgBackM1.capabilities.effort?.currentValue, 'high');
+    assert.ok(
+      setConfigCalls.some((c) => c.configId === 'thought_level' && c.value === 'high'),
+      'switching back to m1 must chain setConfigOption to restore saved effort',
+    );
+
+    // 5. Switch to m3 (no effort option) -> clears session effort fields and emits effort: null
+    const seq3 = eventBus.getSeq();
+    const cfgM3 = await hub.configureSession({
+      sessionId: created.session.sessionId,
+      agentId: 'mock-effort',
+      modelId: 'm3',
+    });
+    assert.equal(cfgM3.session.effortConfigId, null);
+    assert.equal(cfgM3.session.effortValue, null);
+    assert.equal(cfgM3.capabilities.effort, null);
+    const evts3 = (await hub.poll({ afterSeq: seq3, timeoutMs: 50, viewId: 'eff3' })).events;
+    assert.ok(
+      evts3.some((e) => e.type === 'session/meta' && e.payload.sessionId === created.session.sessionId && e.payload.effort === null),
+    );
+  } finally {
+    await hub.close();
+    rmSync(dataDir, { recursive: true, force: true });
   }
 });
