@@ -726,3 +726,43 @@ test('composer pills stay on one row at 360px: agent/model labels shrink, effort
   assert.match(block, /\.composer-pills\s*\{[^}]*flex-wrap:\s*nowrap/);
   assert.match(block, /\.ctrl-pill--shrink-first\s*\{[^}]*flex:\s*0 3 auto/);
 });
+
+test('composer pills, stop button, and dots use Antigravity neutral palette (#52)', async () => {
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+
+  const h = await mountComposerHarness({
+    ...baseProps46,
+    effort: { configId: 'effort', name: 'Effort', currentValue: 'high', options: [{ id: 'high', name: 'High' }] },
+  });
+  try {
+    const effortPill = h.findOne(
+      (n) => n.type === 'button' && String(n.props?.className || '').includes('effort'),
+    );
+    assert.ok(effortPill, 'Effort pill must render');
+    assert.match(effortPill.props.className, /ctrl-pill--quiet/);
+    assert.match(effortPill.props.className, /\beffort\b/);
+    assert.doesNotMatch(effortPill.props.className, /shrink/, 'Effort pill keeps its size (#49)');
+  } finally {
+    h.cleanup();
+  }
+
+  // No striking violet/purple chrome remains for Effort or agent dots.
+  for (const forbidden of ['124, 58, 237', '#6d28d9', '#c4b5fd', '#6366f1']) {
+    assert.ok(!css.includes(forbidden), `styles.css must not contain ${forbidden}`);
+  }
+  assert.doesNotMatch(css, /\.mode-auto[^{]*\{[^}]*--success-bg/);
+  assert.doesNotMatch(css, /\.mode-plan[^{]*\{[^}]*--info-bg/);
+  assert.match(css, /\.ctrl-pill\.ctrl-pill--quiet\.mode-auto[^{]*\{[^}]*color:\s*var\(--fg-2\);[^}]*font-weight:\s*500;/);
+  assert.match(css, /\.ctrl-pill\.ctrl-pill--quiet\.mode-plan[^{]*\{[^}]*color:\s*var\(--fg-2\);[^}]*font-weight:\s*500;/);
+
+  const stopRule = css.match(/\.send-btn\.stop\s*\{[^}]*\}/)?.[0] || '';
+  assert.match(stopRule, /background:\s*var\(--bg-3\)/);
+  assert.match(stopRule, /border:\s*1px solid var\(--border-2\)/);
+  assert.match(stopRule, /color:\s*light-dark\(#de5555,\s*var\(--danger\)\)/);
+  assert.doesNotMatch(stopRule, /background:\s*var\(--danger\)/);
+  assert.match(css, /\.send-btn\.stop:hover\s*\{[^}]*color-mix\(in srgb, var\(--danger\) 10%, var\(--bg-3\)\)/);
+
+  assert.match(css, /\.dot\.claude\s*\{\s*background:\s*light-dark\(#9a6b47,\s*#c2956e\)/);
+  assert.match(css, /\.dot\.codex\s*\{\s*background:\s*light-dark\(#4e7a6d,\s*#79a89a\)/);
+  assert.match(css, /\.dot\.opencode\s*\{\s*background:\s*light-dark\(#5e6b85,\s*#8f9db8\)/);
+});

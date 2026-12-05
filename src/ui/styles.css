@@ -222,9 +222,9 @@ button:disabled {
 .dot.pinned { background: var(--accent); }
 .dot.manual { background: var(--warning); } /* #47 */
 .dot.busy { background: var(--accent); animation: acp-pulse 1.1s ease-in-out infinite; }
-.dot.claude { background: #d97706; }
-.dot.codex { background: #10b981; }
-.dot.opencode { background: #6366f1; }
+.dot.claude { background: light-dark(#9a6b47, #c2956e); }
+.dot.codex { background: light-dark(#4e7a6d, #79a89a); }
+.dot.opencode { background: light-dark(#5e6b85, #8f9db8); }
 
 @keyframes acp-pulse {
   0%, 100% { opacity: 1; }
@@ -1234,22 +1234,6 @@ button:disabled {
   color: var(--fg);
 }
 
-.ctrl-pill.effort {
-  background: light-dark(rgba(124, 58, 237, 0.1), rgba(167, 139, 250, 0.13));
-  border-color: light-dark(rgba(124, 58, 237, 0.25), rgba(167, 139, 250, 0.28));
-  color: light-dark(#6d28d9, #c4b5fd);
-}
-
-.ctrl-pill.mode-auto {
-  background: var(--success-bg);
-  color: var(--success);
-}
-
-.ctrl-pill.mode-plan {
-  background: var(--info-bg);
-  color: var(--info);
-}
-
 .send-btn {
   width: 28px;
   height: 28px;
@@ -1266,8 +1250,13 @@ button:disabled {
 }
 
 .send-btn.stop {
-  background: var(--danger);
-  color: #ffffff;
+  background: var(--bg-3);
+  border: 1px solid var(--border-2);
+  color: light-dark(#de5555, var(--danger));
+}
+
+.send-btn.stop:hover {
+  background: color-mix(in srgb, var(--danger) 10%, var(--bg-3));
 }
 
 /* Autocomplete Popover (@file / /cmd) */
@@ -1450,28 +1439,30 @@ button:disabled {
   outline-offset: 2px;
 }
 
-/* Quiet pills (Model / Mode / future Effort): no border until hover or focus. */
+/* Quiet pills (Model / Mode / Effort): no border until hover or focus. */
 .ctrl-pill.ctrl-pill--quiet {
   background: transparent;
   border-color: transparent;
   color: var(--fg-3);
 }
 
+/* Mode stays calm ink even when non-default: no green/blue chrome. */
+.ctrl-pill.mode-auto,
+.ctrl-pill.mode-plan,
+.ctrl-pill.ctrl-pill--quiet.mode-auto,
+.ctrl-pill.ctrl-pill--quiet.mode-plan {
+  background: transparent;
+  border-color: transparent;
+  color: var(--fg-2);
+  font-weight: 500;
+}
+
 .ctrl-pill.ctrl-pill--quiet:hover,
 .ctrl-pill.ctrl-pill--quiet:focus-visible,
 .ctrl-pill.ctrl-pill--quiet[aria-expanded='true'] {
+  background: var(--bg-3);
   border-color: var(--border-2);
   color: var(--fg);
-}
-
-.ctrl-pill.ctrl-pill--quiet.mode-auto {
-  background: var(--success-bg);
-  color: var(--success);
-}
-
-.ctrl-pill.ctrl-pill--quiet.mode-plan {
-  background: var(--info-bg);
-  color: var(--info);
 }
 
 .send-btn.empty {

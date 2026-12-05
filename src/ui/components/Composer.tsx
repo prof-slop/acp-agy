@@ -493,7 +493,7 @@ export function Composer({
             {hasEffort && effort && (
               <button
                 type="button"
-                className="ctrl-pill effort"
+                className="ctrl-pill ctrl-pill--quiet effort"
                 title={`${effort.name || 'Effort'}: ${activeEffortLabel}`}
                 {...effortMenu.triggerProps}
                 onClick={() => setOpenMenu(openMenu === 'effort' ? null : 'effort')}
