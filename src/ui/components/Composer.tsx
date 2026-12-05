@@ -53,6 +53,11 @@ export function Composer({
   const [acIndex, setAcIndex] = useState(0);
 
   const closeMenu = () => setOpenMenu(null);
+  const closeAutocomplete = () => {
+    setAcKind(null);
+    setAcItems([]);
+    setAcIndex(0);
+  };
   const agentMenu = useMenuKeyboard({ open: openMenu === 'agent', onClose: closeMenu });
   const modelMenu = useMenuKeyboard({ open: openMenu === 'model', onClose: closeMenu });
   const modeMenu = useMenuKeyboard({ open: openMenu === 'mode', onClose: closeMenu });
@@ -79,7 +84,7 @@ export function Composer({
     const onDocClick = (e: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
         setOpenMenu(null);
-        setAcKind(null);
+        closeAutocomplete();
       }
     };
     document.addEventListener('mousedown', onDocClick);
@@ -88,6 +93,8 @@ export function Composer({
 
   useEffect(() => {
     if (acKind === 'file') {
+      setAcItems([]);
+      setAcIndex(0);
       let cancelled = false;
       const timer = setTimeout(async () => {
         try {
@@ -97,7 +104,10 @@ export function Composer({
             setAcIndex(0);
           }
         } catch {
-          if (!cancelled) setAcItems([]);
+          if (!cancelled) {
+            setAcItems([]);
+            setAcIndex(0);
+          }
         }
       }, 120);
       return () => {
@@ -112,23 +122,34 @@ export function Composer({
         .map((c) => ({ value: `/${c.name} `, label: `/${c.name}`, sub: c.description }));
       setAcItems(filtered);
       setAcIndex(0);
+      return;
     }
+    setAcItems([]);
+    setAcIndex(0);
   }, [acKind, acQuery, commands, onSearchFiles]);
 
   const detectAutocomplete = (value: string) => {
     const slashMatch = value.match(/^\/([^\s]*)$/);
     if (slashMatch && commands.length > 0) {
+      if (acKind !== 'command') {
+        setAcItems([]);
+        setAcIndex(0);
+      }
       setAcKind('command');
       setAcQuery(slashMatch[1]);
       return;
     }
     const atMatch = value.match(/(?:^|\s)@([^\s]*)$/);
     if (atMatch) {
+      if (acKind !== 'file') {
+        setAcItems([]);
+        setAcIndex(0);
+      }
       setAcKind('file');
       setAcQuery(atMatch[1]);
       return;
     }
-    setAcKind(null);
+    closeAutocomplete();
   };
 
   const applyAutocomplete = (item: { value: string; label: string }) => {
@@ -138,7 +159,7 @@ export function Composer({
     } else if (acKind === 'command') {
       setText(item.value);
     }
-    setAcKind(null);
+    closeAutocomplete();
     textareaRef.current?.focus();
   };
 
@@ -148,7 +169,7 @@ export function Composer({
     onSend(trimmed, attachedFiles);
     setText('');
     setAttachedFiles([]);
-    setAcKind(null);
+    closeAutocomplete();
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -165,12 +186,13 @@ export function Composer({
       }
       if (e.key === 'Enter' || e.key === 'Tab') {
         e.preventDefault();
-        applyAutocomplete(acItems[acIndex]);
+        const item = acItems[acIndex];
+        if (item) applyAutocomplete(item);
         return;
       }
       if (e.key === 'Escape') {
         e.preventDefault();
-        setAcKind(null);
+        closeAutocomplete();
         return;
       }
     }
@@ -201,11 +223,17 @@ export function Composer({
   return (
     <div className="composer-wrap" ref={wrapRef}>
       {acKind && acItems.length > 0 && (
-        <div className="ac-popover">
+        <div
+          className="ac-popover"
+          role="listbox"
+          aria-label={acKind === 'file' ? 'Workspace files' : 'Slash commands'}
+        >
           {acItems.map((item, idx) => (
             <button
               key={item.value}
               type="button"
+              role="option"
+              aria-selected={idx === acIndex}
               className={`popover-item ${idx === acIndex ? 'active' : ''}`}
               onMouseDown={(e) => {
                 e.preventDefault();
