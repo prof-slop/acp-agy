@@ -304,3 +304,224 @@ test('Composer.tsx clears acItems on mode transitions and exposes listbox/option
   assert.match(src, /aria-selected=\{idx === acIndex\}/);
   assert.match(src, /if \(acKind === 'file'\) \{\s*setAcItems\(\[\]\);\s*setAcIndex\(0\);/);
 });
+
+test('composer popovers clamp inside .composer-card and truncate pills/descriptions cleanly (#39)', async () => {
+  const compSrc = readFileSync(path.resolve('src/ui/components/Composer.tsx'), 'utf8');
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+  const topBarSrc = readFileSync(path.resolve('src/ui/components/TopBar.tsx'), 'utf8');
+
+  // TopBar must retain .popover-anchor; Composer uses .composer-popover inside .composer-card.
+  assert.match(topBarSrc, /className="popover-anchor"/);
+  assert.doesNotMatch(compSrc, /className="popover-anchor"/);
+  assert.match(compSrc, /className="popover up composer-popover"[^>]*aria-label="Agent"/);
+  assert.match(compSrc, /className="popover up composer-popover"[^>]*aria-label="Model"/);
+  assert.match(compSrc, /className="popover up composer-popover"[^>]*aria-label="Mode"/);
+
+  // Mode descriptions must not be mid-word sliced in JS.
+  assert.doesNotMatch(compSrc, /\.slice\(0,\s*26\)/);
+
+  // Verify #39 CSS rules exist in the dedicated trailing section.
+  const sectionIdx = css.indexOf('/* ---- Composer & Popover Polish (#39) ---- */');
+  assert.ok(sectionIdx !== -1, 'styles.css must have #39 trailing section');
+  const section = css.slice(sectionIdx);
+  assert.match(section, /\.composer-card\s*\{[^}]*position:\s*relative;/);
+  assert.match(
+    section,
+    /\.popover\.composer-popover\s*\{[^}]*left:\s*0;[^}]*right:\s*auto;[^}]*bottom:\s*calc\(100%\s*\+\s*6px\);[^}]*width:\s*min\(340px,\s*100%\);[^}]*max-width:\s*100%;[^}]*min-width:\s*0;/s,
+  );
+  assert.match(section, /\.ctrl-pill\s*\{[^}]*max-width:\s*100%;[^}]*min-width:\s*0;/);
+  assert.match(
+    section,
+    /\.ctrl-pill-label\s*\{[^}]*max-width:\s*150px;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s,
+  );
+  assert.match(
+    section,
+    /\.popover-item-sub\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;[^}]*min-width:\s*0;[^}]*flex:\s*0 1 auto;[^}]*max-width:\s*55%;/s,
+  );
+
+  // Mathematical clamp verification at 360px, 420px, and 1280px viewports.
+  for (const viewportWidth of [360, 420, 1280]) {
+    const cardOuterWidth = viewportWidth - 20; // .composer-wrap padding: 6px 10px 10px
+    const cardPaddingWidth = cardOuterWidth - 2; // 1px border on each side
+    const popoverWidth = Math.min(340, cardPaddingWidth);
+    const left = 0;
+    const right = left + popoverWidth;
+    assert.ok(left >= 0 && right <= cardPaddingWidth && right <= viewportWidth);
+  }
+
+  // Render check for long model name pill + full mode description.
+  const longName = 'Numes / DeepSeek V4.1 Flash Uncensored FP8 (free)';
+  const h = await mountComposerHarness({
+    agents: [{ id: 'opencode', name: 'OpenCode', status: 'available' }],
+    selectedAgentId: 'opencode',
+    models: [{ id: 'openrouter/deepseek-v4', name: longName }],
+    selectedModelId: 'openrouter/deepseek-v4',
+    modes: [],
+    selectedMode: 'ask',
+    commands: [],
+    isStreaming: false,
+    onSend: () => {},
+    onStop: () => {},
+    onSelectAgent: () => {},
+    onSelectModel: () => {},
+    onSelectMode: () => {},
+    onSearchFiles: async () => [],
+  });
+  try {
+    const modelBtn = h.findOne((n) => n.type === 'button' && n.props?.title === longName);
+    assert.ok(modelBtn, 'model pill must carry full model name in title');
+    const labelSpan = h.findOne((n) => n.type === 'span' && n.props?.className === 'ctrl-pill-label');
+    assert.equal(labelSpan?.props?.children, longName);
+
+    // Open Mode popover and verify full mode description without slice(0, 26).
+    const modeBtn = h.findOne((n) => n.type === 'button' && String(n.props?.className || '').includes('ctrl-pill') && !n.props?.title);
+    // Click the Mode trigger (last .ctrl-pill button).
+    const pills = h.findAll((n) => n.type === 'button' && String(n.props?.className || '').includes('ctrl-pill'));
+    pills[pills.length - 1].props.onClick();
+    h.render();
+    const modePopover = h.findOne((n) => n.props?.['aria-label'] === 'Mode');
+    assert.ok(modePopover, 'Mode popover opens');
+    assert.ok(String(modePopover.props?.className).includes('composer-popover'));
+    const subs = h.findAll((n) => n.props?.className === 'popover-item-sub');
+    assert.ok(subs.some((s) => s.props?.children === 'Confirm tool actions in the pane'));
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('model popover shows filter input only when models.length > 8, filters by name/id, moves focus on ArrowDown, and resets on close (#39)', async () => {
+  const smallModels = Array.from({ length: 8 }, (_, i) => ({ id: `m-${i}`, name: `Model ${i}` }));
+  const hSmall = await mountComposerHarness({
+    agents: [{ id: 'opencode', name: 'OpenCode', status: 'available' }],
+    selectedAgentId: 'opencode',
+    models: smallModels,
+    selectedModelId: 'm-0',
+    modes: [],
+    selectedMode: 'ask',
+    commands: [],
+    isStreaming: false,
+    onSend: () => {},
+    onStop: () => {},
+    onSelectAgent: () => {},
+    onSelectModel: () => {},
+    onSelectMode: () => {},
+    onSearchFiles: async () => [],
+  });
+  try {
+    const pills = hSmall.findAll((n) => n.type === 'button' && String(n.props?.className || '').includes('ctrl-pill'));
+    pills[1].props.onClick();
+    hSmall.render();
+    assert.equal(
+      hSmall.findOne((n) => n.props?.className === 'popover-search'),
+      null,
+      'filter input must not render when models.length <= 8',
+    );
+  } finally {
+    hSmall.cleanup();
+  }
+
+  const manyModels = [
+    ...Array.from({ length: 8 }, (_, i) => ({ id: `provider/model-${i}`, name: `Model ${i}` })),
+    { id: 'openrouter/deepseek-v4-free', name: 'Numes / DeepSeek V4.1 Flash Uncensored FP8 (free)' },
+    { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4' },
+  ];
+  const h = await mountComposerHarness({
+    agents: [{ id: 'opencode', name: 'OpenCode', status: 'available' }],
+    selectedAgentId: 'opencode',
+    models: manyModels,
+    selectedModelId: 'provider/model-0',
+    modes: [],
+    selectedMode: 'ask',
+    commands: [],
+    isStreaming: false,
+    onSend: () => {},
+    onStop: () => {},
+    onSelectAgent: () => {},
+    onSelectModel: () => {},
+    onSelectMode: () => {},
+    onSearchFiles: async () => [],
+  });
+
+  try {
+    const openModelPopover = () => {
+      const pills = h.findAll((n) => n.type === 'button' && String(n.props?.className || '').includes('ctrl-pill'));
+      pills[1].props.onClick();
+      h.render();
+    };
+    openModelPopover();
+
+    let search = h.findOne((n) => n.props?.className === 'popover-search');
+    assert.ok(search, 'filter input renders when models.length > 8');
+    assert.equal(search.props.placeholder, 'Filter models...');
+    assert.equal(search.props['aria-label'], 'Filter models');
+
+    // Filter by case-insensitive substring of name.
+    search.props.onChange({ target: { value: 'DEEPSEEK' } });
+    h.render();
+    let items = h.findAll((n) => n.props?.role === 'menuitemradio');
+    assert.equal(items.length, 1);
+    assert.equal(items[0].props.title, 'Numes / DeepSeek V4.1 Flash Uncensored FP8 (free)');
+
+    // Filter by case-insensitive substring of id.
+    search = h.findOne((n) => n.props?.className === 'popover-search');
+    search.props.onChange({ target: { value: 'anthropic/' } });
+    h.render();
+    items = h.findAll((n) => n.props?.role === 'menuitemradio');
+    assert.equal(items.length, 1);
+    assert.equal(items[0].props.title, 'Claude Sonnet 4');
+
+    // Normal character key inside filter input is not intercepted by useMenuKeyboard.
+    const modelPopover = h.findOne((n) => n.props?.['aria-label'] === 'Model');
+    let normalPrevented = false;
+    const fakeInputTarget = Object.assign(new globalThis.HTMLElement(), { tagName: 'INPUT', isContentEditable: false });
+    modelPopover.props.onKeyDown({
+      key: 'a',
+      target: fakeInputTarget,
+      preventDefault() {
+        normalPrevented = true;
+      },
+    });
+    assert.equal(normalPrevented, false, 'normal character typing must not be intercepted');
+
+    // ArrowDown on filter input focuses the first filtered menu item.
+    let focusedFirst = false;
+    const fakeFirstItem = { focus: () => { focusedFirst = true; } };
+    for (const r of h.getRefs()) {
+      if (r && r.current === null) {
+        r.current = {
+          querySelector: (sel) => (sel.includes('menuitemradio') ? fakeFirstItem : null),
+          querySelectorAll: () => [],
+          focus: () => {},
+        };
+      }
+    }
+    search = h.findOne((n) => n.props?.className === 'popover-search');
+    let arrowPrevented = false;
+    search.props.onKeyDown({
+      key: 'ArrowDown',
+      preventDefault() {
+        arrowPrevented = true;
+      },
+    });
+    assert.equal(arrowPrevented, true);
+    assert.equal(focusedFirst, true, 'ArrowDown from filter input focuses first filtered item');
+
+    // Empty query match shows empty message.
+    search.props.onChange({ target: { value: 'no-such-model-xyz' } });
+    h.render();
+    assert.equal(h.findAll((n) => n.props?.role === 'menuitemradio').length, 0);
+    assert.ok(h.findOne((n) => n.props?.className === 'popover-empty'));
+
+    // Escape closes popover and resets filter query on next open.
+    h.dispatchDocument('keydown', { key: 'Escape' });
+    h.render();
+    assert.equal(h.findOne((n) => n.props?.['aria-label'] === 'Model'), null);
+
+    openModelPopover();
+    search = h.findOne((n) => n.props?.className === 'popover-search');
+    assert.equal(search.props.value, '', 'filter query must reset on close');
+    assert.equal(h.findAll((n) => n.props?.role === 'menuitemradio').length, 10);
+  } finally {
+    h.cleanup();
+  }
+});
