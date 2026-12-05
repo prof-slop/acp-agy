@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -45,6 +45,7 @@ async function setupServer() {
     repo,
     hub,
     workspaceStore,
+    sessionStore,
     client,
     cleanup: async () => {
       await client.close();
@@ -223,4 +224,104 @@ test('acp_delegate and acp_wait do not emit noisy progress notifications and sup
   } finally {
     await ctx.cleanup();
   }
+});
+
+test('acp_list_agents reports Open tabs with sessionId, status, title, and Other workspace sessions (#65)', async () => {
+  const ctx = await setupServer();
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  try {
+    // Seed sessions across two conversations; createdAt ascends with each create.
+    const sessA = ctx.sessionStore.create({ sessionId: 'sess_tab_old', agentId: 'mock', cwd: ctx.repo });
+    await sleep(6);
+    const sessB = ctx.sessionStore.create({ sessionId: 'sess_tab_mid', agentId: 'mock', cwd: ctx.repo });
+    await sleep(6);
+    const sessC = ctx.sessionStore.create({ sessionId: 'sess_tab_run', agentId: 'mock', cwd: ctx.repo });
+    await sleep(6);
+    const sessD = ctx.sessionStore.create({ sessionId: 'sess_other_convo', agentId: 'claude', cwd: ctx.repo });
+    await sleep(6);
+    const sessE = ctx.sessionStore.create({ sessionId: 'sess_no_convo', agentId: 'codex', cwd: ctx.repo });
+
+    const convoId = 'conv_tab_test';
+    ctx.sessionStore.update(sessA.sessionId, { conversationId: convoId, title: 'Refactor parser' });
+    ctx.sessionStore.update(sessC.sessionId, { conversationId: convoId, title: 'Draft release notes' });
+    // sessB updated last so it is the newest conversation session -> active tab.
+    ctx.sessionStore.update(sessB.sessionId, {
+      conversationId: convoId,
+      title: 'Fix flaky test',
+      modelId: 'mock-sonnet',
+    });
+    ctx.sessionStore.update(sessD.sessionId, { conversationId: 'conv_other', title: 'Older convo' });
+    ctx.sessionStore.update(sessE.sessionId, { title: 'No convo' });
+
+    // Point the workspace hook at the conversation so boot.workspace.conversationId is set.
+    writeFileSync(
+      path.join(ctx.dir, 'active-workspace.json'),
+      JSON.stringify({ cwd: ctx.repo, workspacePaths: [ctx.repo], conversationId: convoId, updatedAt: Date.now() }),
+    );
+
+    // Fire-and-forget turn on sess_tab_run so it shows as `running`.
+    const fireRes = await ctx.client.callTool({
+      name: 'acp_delegate',
+      arguments: { sessionId: sessC.sessionId, prompt: '[slow:2000]', waitSec: 0 },
+    });
+    assert.equal(fireRes.structuredContent.status, 'running');
+
+    // Re-apply titles (delegation may rename the session from the prompt) and make
+    // sessB the newest-updated conversation session so it is the [active] tab.
+    ctx.sessionStore.update(sessA.sessionId, { title: 'Refactor parser' });
+    ctx.sessionStore.update(sessD.sessionId, { title: 'Older convo' });
+    ctx.sessionStore.update(sessE.sessionId, { title: 'No convo' });
+    ctx.sessionStore.update(sessC.sessionId, { title: 'Draft release notes' });
+    ctx.sessionStore.update(sessB.sessionId, { title: 'Fix flaky test' });
+
+    const res = await ctx.client.callTool({ name: 'acp_list_agents', arguments: {} });
+    const text = res.content?.[0]?.text || '';
+
+    assert.match(text, /Open tabs: /);
+    // The delegated (running) session is also the focused/active tab.
+    assert.match(text, /\[active\] sess_tab_run \(mock, running, "Draft release notes"\)/);
+    assert.match(text, /sess_tab_old \(mock, idle, "Refactor parser"\)/);
+    assert.match(text, /sess_tab_mid \(mock\/mock-sonnet, idle, "Fix flaky test"\)/);
+    assert.ok(!text.includes('[active] sess_tab_mid'), 'only one tab may carry the [active] marker');
+    // Tab order follows TopBar: createdAt ascending.
+    assert.ok(text.indexOf('sess_tab_old') < text.indexOf('sess_tab_mid'));
+    assert.ok(text.indexOf('sess_tab_mid') < text.indexOf('sess_tab_run'));
+    // Sessions outside the current conversation show up separately.
+    assert.match(text, /Other workspace sessions: .*sess_other_convo \(claude, idle, "Older convo"\)/);
+    assert.match(text, /sess_no_convo \(codex, idle, "No convo"\)/);
+    assert.ok(text.indexOf('Other workspace sessions:') > text.indexOf('Open tabs:'));
+
+    assert.equal(res.structuredContent.activeSessionId, 'sess_tab_run');
+    assert.deepEqual(res.structuredContent.runningSessionIds, ['sess_tab_run']);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('acp_list_agents prints "Open tabs: none." when no sessions exist (#65)', async () => {
+  const ctx = await setupServer();
+  try {
+    const res = await ctx.client.callTool({ name: 'acp_list_agents', arguments: {} });
+    assert.match(res.content?.[0]?.text || '', /Open tabs: none\./);
+    assert.equal(res.structuredContent.activeSessionId, null);
+    assert.deepEqual(res.structuredContent.runningSessionIds, []);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('rules/AGENTS.md documents tab routing, drop-offs, and headless background runs (#65)', async () => {
+  const md = readFileSync(path.resolve('rules/AGENTS.md'), 'utf8');
+  // Open-tab sessionId matching before routing to a named tab.
+  assert.match(md, /`Open tabs:`/);
+  assert.match(md, /sessionId`?\s+to\s+`acp_delegate`/);
+  assert.match(md, /reuse the active idle tab/);
+  assert.match(md, /`newSession: true`/);
+  // Fire-and-forget drop-offs: waitSec: 0 without acp_wait.
+  assert.match(md, /`waitSec: 0` and do NOT call `acp_wait`/);
+  assert.match(md, /drop this off to X/);
+  // Headless background routing.
+  assert.match(md, /`scripts\/acp-run\.mjs`/);
+  assert.match(md, /`acp-headless`/);
+  assert.match(md, /run it in background/);
 });

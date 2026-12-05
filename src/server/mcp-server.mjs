@@ -365,11 +365,36 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
           boot.prefs?.modelsByAgent && Object.keys(boot.prefs.modelsByAgent).length > 0
             ? `, modelsByAgent=${JSON.stringify(boot.prefs.modelsByAgent)}`
             : '';
+
+        const activeSessionId = boot.activeSession?.sessionId || null;
+        const runningIds = new Set((boot.backgroundRuns || []).map((r) => r.sessionId));
+        const conversationId = boot.workspace.conversationId;
+        const openTabs = (conversationId
+          ? boot.sessions.filter((s) => s.conversationId === conversationId)
+          : boot.sessions.slice(0, 8)
+        )
+          .slice()
+          .sort(
+            (a, b) => (a.createdAt || 0) - (b.createdAt || 0) || String(a.sessionId).localeCompare(String(b.sessionId)),
+          );
+        const openIds = new Set(openTabs.map((s) => s.sessionId));
+        const formatTab = (s) => {
+          const status = runningIds.has(s.sessionId) ? 'running' : 'idle';
+          const agentPart = s.modelId ? `${s.agentId}/${s.modelId}` : s.agentId;
+          const marker = s.sessionId === activeSessionId ? '[active] ' : '';
+          return `${marker}${s.sessionId} (${agentPart}, ${status}, "${s.title}")`;
+        };
+        let tabsText = openTabs.length > 0 ? openTabs.map(formatTab).join(', ') : 'none';
+        const otherSessions = boot.sessions.filter((s) => !openIds.has(s.sessionId)).slice(0, 5);
+        if (conversationId && otherSessions.length > 0) {
+          tabsText += ` | Other workspace sessions: ${otherSessions.map(formatTab).join(', ')}`;
+        }
+
         return {
           content: [
             {
               type: 'text',
-              text: `ACP agents: ${summary}. Active workspace: ${boot.workspace.cwd}, defaults: agent=${boot.prefs.agent}, mode=${boot.prefs.mode}${modelsByAgentText}.`,
+              text: `ACP agents: ${summary}. Active workspace: ${boot.workspace.cwd}, defaults: agent=${boot.prefs.agent}, mode=${boot.prefs.mode}${modelsByAgentText}. Open tabs: ${tabsText}.`,
             },
           ],
           structuredContent: {
@@ -377,6 +402,8 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             workspace: boot.workspace,
             prefs: boot.prefs,
             sessions: boot.sessions.slice(0, 15),
+            activeSessionId,
+            runningSessionIds: [...runningIds],
           },
         };
       }
