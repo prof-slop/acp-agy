@@ -188,6 +188,22 @@ export function App() {
     [callTool],
   );
 
+  // #68: a null effort is only meaningful when the agent actually reported its config
+  // options (e.g. a model with no reasoning effort) or the bind succeeded. When the
+  // agent could not report capabilities, keep the previous pill state instead of
+  // poisoning the map with null, so a later refresh can restore it.
+  const rememberSessionEffort = useCallback(
+    (session: { sessionId?: string } | null | undefined, capabilities: any, agentError?: unknown) => {
+      if (!session?.sessionId || !capabilities || !('effort' in capabilities)) return;
+      const effort = capabilities.effort ?? null;
+      const reportedConfigOptions =
+        Array.isArray(capabilities.configOptions) && capabilities.configOptions.length > 0;
+      if (effort === null && (agentError || !reportedConfigOptions)) return;
+      setSessionEffortMap((prev) => ({ ...prev, [session.sessionId as string]: effort }));
+    },
+    [],
+  );
+
   const refreshBootstrap = useCallback(async (overrideCwd?: string | null) => {
     const seq = ++bootstrapSeqRef.current;
     try {
@@ -232,9 +248,7 @@ export function App() {
           setTranscript(opened.transcript || []);
           if (opened.capabilities && opened.session) {
             setAgentCaps((prev) => ({ ...prev, [opened.session.agentId]: opened.capabilities }));
-            if ('effort' in opened.capabilities) {
-              setSessionEffortMap((prev) => ({ ...prev, [opened.session.sessionId]: opened.capabilities.effort ?? null }));
-            }
+            rememberSessionEffort(opened.session, opened.capabilities, opened.agentError);
           }
           if (opened.agentError) setErrorBanner(opened.agentError);
           applyStagedDraft(init.sessionId, opened.stagedDraft || null);
@@ -255,9 +269,7 @@ export function App() {
       setTranscript(nextActive ? data.transcript || [] : []);
       if (nextActive && data.activeCapabilities) {
         setAgentCaps((prev) => ({ ...prev, [nextActive.agentId]: data.activeCapabilities! }));
-        if ('effort' in data.activeCapabilities) {
-          setSessionEffortMap((prev) => ({ ...prev, [nextActive.sessionId]: data.activeCapabilities!.effort ?? null }));
-        }
+        rememberSessionEffort(nextActive, data.activeCapabilities);
       }
       // #66: rehydrate a staged draft for the tab restored on bootstrap.
       applyStagedDraft(nextActive?.sessionId || null, data.stagedDraft || null);
@@ -272,7 +284,7 @@ export function App() {
       setErrorBanner(err?.message || 'Failed to connect to ACP server.');
       setBootstrapped(true);
     }
-  }, [callTool, probeAgentCaps, applyStagedDraft]);
+  }, [callTool, probeAgentCaps, applyStagedDraft, rememberSessionEffort]);
 
   useEffect(() => {
     if (isConnected && app) {
@@ -472,9 +484,7 @@ export function App() {
       if (opened.agentError) setErrorBanner(opened.agentError);
       if (opened.capabilities) {
         setAgentCaps((prev) => ({ ...prev, [opened.session.agentId]: opened.capabilities }));
-        if ('effort' in opened.capabilities) {
-          setSessionEffortMap((prev) => ({ ...prev, [opened.session.sessionId]: opened.capabilities.effort ?? null }));
-        }
+        rememberSessionEffort(opened.session, opened.capabilities, opened.agentError);
       }
     } catch (err: any) {
       setErrorBanner(err?.message || 'Failed to open session');
@@ -497,9 +507,7 @@ export function App() {
       if (created.agentError) setErrorBanner(created.agentError);
       if (created.capabilities) {
         setAgentCaps((prev) => ({ ...prev, [created.session.agentId]: created.capabilities }));
-        if ('effort' in created.capabilities) {
-          setSessionEffortMap((prev) => ({ ...prev, [created.session.sessionId]: created.capabilities.effort ?? null }));
-        }
+        rememberSessionEffort(created.session, created.capabilities, created.agentError);
       }
     } catch (err: any) {
       setErrorBanner(err?.message || 'Failed to start session');
@@ -569,9 +577,7 @@ export function App() {
       setPrefs((p) => ({ ...p, agent: agentId }));
       if (created.capabilities) {
         setAgentCaps((prev) => ({ ...prev, [agentId]: created.capabilities }));
-        if ('effort' in created.capabilities) {
-          setSessionEffortMap((prev) => ({ ...prev, [created.session.sessionId]: created.capabilities.effort ?? null }));
-        }
+        rememberSessionEffort(created.session, created.capabilities, created.agentError);
       }
       if (created.agentError) setErrorBanner(created.agentError);
       requestComposerFocus();
@@ -599,12 +605,7 @@ export function App() {
       if (res.session) setActiveSession(res.session);
       if (res.capabilities) {
         setAgentCaps((prev) => ({ ...prev, [targetAgent]: res.capabilities }));
-        if (res.session?.sessionId && 'effort' in res.capabilities) {
-          setSessionEffortMap((prev) => ({
-            ...prev,
-            [res.session.sessionId]: res.capabilities.effort ?? null,
-          }));
-        }
+        rememberSessionEffort(res.session, res.capabilities);
       }
     } catch (err: any) {
       setErrorBanner(err?.message || 'Failed to switch model');
@@ -624,12 +625,7 @@ export function App() {
       if (res.session) setActiveSession(res.session);
       if (res.capabilities) {
         setAgentCaps((prev) => ({ ...prev, [targetAgent]: res.capabilities }));
-        if (res.session?.sessionId && 'effort' in res.capabilities) {
-          setSessionEffortMap((prev) => ({
-            ...prev,
-            [res.session.sessionId]: res.capabilities.effort ?? null,
-          }));
-        }
+        rememberSessionEffort(res.session, res.capabilities);
       }
     } catch (err: any) {
       setErrorBanner(err?.message || 'Failed to update effort');
@@ -668,9 +664,7 @@ export function App() {
         setTranscript(opened.transcript || []);
         if (opened.capabilities && opened.session) {
           setAgentCaps((prev) => ({ ...prev, [opened.session.agentId]: opened.capabilities }));
-          if ('effort' in opened.capabilities) {
-            setSessionEffortMap((prev) => ({ ...prev, [opened.session.sessionId]: opened.capabilities.effort ?? null }));
-          }
+          rememberSessionEffort(opened.session, opened.capabilities, opened.agentError);
         }
         if (opened.agentError) setErrorBanner(opened.agentError);
       }

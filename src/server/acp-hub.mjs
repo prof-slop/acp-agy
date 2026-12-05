@@ -815,15 +815,21 @@ export function createAcpHub({
     const finalConfigOptions = finalBoundMeta.configOptions?.length
       ? finalBoundMeta.configOptions
       : bound.configOptions || [];
-
+    // #68: a `session/load` (or respawned binding) that reports no configOptions leaves
+    // the effort state unknown, not empty. Preserve the cached effort and the persisted
+    // session selection instead of clobbering them with null; buildSessionCapabilities()
+    // then falls back to the cache.
+    const configOptionsReported = finalConfigOptions.length > 0;
     const prevCache = agentMetaCache.get(session.agentId) || {};
+    const resolvedEffort = configOptionsReported ? appliedEffort : (prevCache.effort ?? null);
+
     agentMetaCache.set(session.agentId, {
       ...prevCache,
       probed: true,
       models: bound.models?.length ? bound.models : prevCache.models || [],
       modes: bound.modes?.length ? bound.modes : prevCache.modes || [],
-      configOptions: finalConfigOptions.length ? finalConfigOptions : prevCache.configOptions || [],
-      effort: appliedEffort,
+      configOptions: configOptionsReported ? finalConfigOptions : prevCache.configOptions || [],
+      effort: resolvedEffort,
     });
 
     sessionRuntime.set(session.sessionId, {
@@ -832,21 +838,37 @@ export function createAcpHub({
       cwd: session.cwd,
       mode: effectiveMode,
       modelId: actualModelId,
-      configOptions: finalConfigOptions,
-      effort: appliedEffort,
+      configOptions: configOptionsReported ? finalConfigOptions : prevCache.configOptions || [],
+      // Leave effort undefined when it was not reported so capabilities fall back to the cache.
+      ...(configOptionsReported ? { effort: appliedEffort } : {}),
     });
 
-    const nextEffortConfigId = appliedEffort?.configId || null;
-    const nextEffortValue = appliedEffort?.currentValue || null;
-    if (
-      nextEffortConfigId !== (session.effortConfigId ?? null) ||
-      nextEffortValue !== (session.effortValue ?? null)
-    ) {
-      sessionStore.update(session.sessionId, {
-        effortConfigId: nextEffortConfigId,
-        effortValue: nextEffortValue,
-      });
+    if (configOptionsReported) {
+      const nextEffortConfigId = appliedEffort?.configId || null;
+      const nextEffortValue = appliedEffort?.currentValue || null;
+      if (
+        nextEffortConfigId !== (session.effortConfigId ?? null) ||
+        nextEffortValue !== (session.effortValue ?? null)
+      ) {
+        sessionStore.update(session.sessionId, {
+          effortConfigId: nextEffortConfigId,
+          effortValue: nextEffortValue,
+        });
+      }
     }
+
+    // #68: binding or respawning after a crash must refresh already-open tabs without a reload.
+    const boundCapabilities = buildSessionCapabilities(session.sessionId, session.agentId);
+    eventBus.push('session/meta', {
+      sessionId: session.sessionId,
+      agentId: session.agentId,
+      configOptions: boundCapabilities.configOptions,
+      modes: boundCapabilities.modes,
+      models: boundCapabilities.models,
+      effort: boundCapabilities.effort,
+      currentModeId: boundCapabilities.currentModeId,
+      currentModelId: boundCapabilities.currentModelId,
+    });
 
     return {
       conn,

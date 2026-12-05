@@ -2029,3 +2029,225 @@ test('cancelling the active turn clears queued prompts without running them (#66
     ctx.cleanup();
   }
 });
+
+// #68: stub agent whose `session/load` returns no configOptions, matching ACP agents that
+// restore a session without resending config options. Used to prove a crash/respawn does not
+// wipe cached or persisted effort state, and that model switches still hide the effort pill.
+function makeEffortRestoreEnv() {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'acp-effort-restore-'));
+  const repo = path.join(dataDir, 'repo');
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(
+    path.join(dataDir, 'agents.json'),
+    JSON.stringify({
+      agents: [
+        { id: 'mock-restore', name: 'Mock Restore', command: process.execPath, args: [path.resolve('test/mock-acp-agent.mjs')] },
+      ],
+    }),
+  );
+  const prefsStore = createPrefsStore(dataDir);
+  prefsStore.save({ agent: 'mock-restore', mode: 'ask' });
+  const workspaceStore = createWorkspaceStore(dataDir, prefsStore, repo);
+  const sessionStore = createSessionStore(dataDir);
+  const agentRegistry = createAgentRegistry({ pluginRoot: path.resolve('.'), dataDir });
+  const eventBus = createEventBus();
+  const state = { degraded: false };
+
+  const buildMeta = (modelId) => {
+    const withEffort = modelId !== 'm-no-effort';
+    return {
+      currentModeId: 'ask',
+      currentModelId: modelId,
+      models: [
+        { id: 'm-effort', name: 'Effort Model' },
+        { id: 'm-no-effort', name: 'Plain Model' },
+      ],
+      modes: [{ id: 'ask', name: 'Ask' }],
+      configOptions: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          currentValue: modelId,
+          options: [
+            { value: 'm-effort', name: 'Effort Model' },
+            { value: 'm-no-effort', name: 'Plain Model' },
+          ],
+        },
+        ...(withEffort
+          ? [
+              {
+                id: 'thought_level',
+                name: 'Effort',
+                category: 'thought_level',
+                type: 'select',
+                currentValue: 'low',
+                options: [
+                  { value: 'low', name: 'Low' },
+                  { value: 'high', name: 'High' },
+                ],
+              },
+            ]
+          : []),
+      ],
+      effort: withEffort
+        ? {
+            configId: 'thought_level',
+            name: 'Effort',
+            currentValue: 'low',
+            options: [
+              { id: 'low', name: 'Low', description: '' },
+              { id: 'high', name: 'High', description: '' },
+            ],
+          }
+        : null,
+    };
+  };
+
+  const connectionFactory = (opts) => {
+    const sessionMeta = new Map();
+    let seq = 0;
+    return {
+      sessionMeta,
+      getStatus: () => ({ agentId: opts.agent.id, state: state.degraded ? 'restarting' : 'ready', pid: 1234, lastError: null }),
+      getCapabilities: () => ({ loadSession: true, sessionCapabilities: {} }),
+      ensureStarted: async () => ({ agentInfo: { name: 'Mock' }, agentCapabilities: { loadSession: true } }),
+      createSession: async ({ modelId } = {}) => {
+        const acpSessionId = `acp_restore_${++seq}`;
+        const meta = buildMeta(modelId || 'm-effort');
+        sessionMeta.set(acpSessionId, meta);
+        return { acpSessionId, ...meta };
+      },
+      loadSession: async ({ acpSessionId }) => {
+        const existing = sessionMeta.get(acpSessionId) || buildMeta('m-effort');
+        // A bare session/load result: no configOptions are reported.
+        const meta = {
+          currentModeId: existing.currentModeId,
+          currentModelId: existing.currentModelId,
+          models: existing.models,
+          modes: existing.modes,
+          configOptions: [],
+        };
+        sessionMeta.set(acpSessionId, meta);
+        return { acpSessionId, ...meta };
+      },
+      setMode: async () => ({ ok: true }),
+      setModel: async (acpSessionId, nextModel) => {
+        sessionMeta.set(acpSessionId, buildMeta(nextModel));
+        return { ok: true };
+      },
+      setConfigOption: async (acpSessionId, configId, value) => {
+        const cur = sessionMeta.get(acpSessionId) || buildMeta('m-effort');
+        const next = buildMeta(cur.currentModelId);
+        const effortOption = next.configOptions.find((o) => o.id === configId);
+        if (effortOption) {
+          effortOption.currentValue = value;
+          if (next.effort) next.effort.currentValue = value;
+        }
+        sessionMeta.set(acpSessionId, next);
+        return { configOptions: next.configOptions };
+      },
+      sendPrompt: async () => ({ stopReason: 'end_turn' }),
+      close: () => {},
+    };
+  };
+
+  const hub = createAcpHub({
+    prefsStore,
+    workspaceStore,
+    sessionStore,
+    agentRegistry,
+    eventBus,
+    connectionFactory,
+  });
+
+  return {
+    dataDir,
+    repo,
+    state,
+    prefsStore,
+    workspaceStore,
+    sessionStore,
+    agentRegistry,
+    eventBus,
+    hub,
+    cleanup: async () => {
+      await hub.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    },
+  };
+}
+
+test('rebinding a session whose loadSession omits configOptions keeps cached and persisted effort (#68)', async () => {
+  const ctx = makeEffortRestoreEnv();
+  try {
+    const created = await ctx.hub.createSession({ agentId: 'mock-restore', cwd: ctx.repo, modelId: 'm-effort', focus: true });
+    assert.equal(created.capabilities.effort?.currentValue, 'low');
+    assert.equal(created.session.effortConfigId, 'thought_level');
+    assert.equal(created.session.effortValue, 'low');
+
+    // Simulate a crash/respawn where the connection is rebuilt before the next RPC.
+    ctx.state.degraded = true;
+    const opened = await ctx.hub.openSession(created.session.sessionId);
+    assert.equal(opened.capabilities.effort?.currentValue, 'low', 'capabilities must fall back to the cached effort');
+    assert.equal(opened.capabilities.effort?.configId, 'thought_level');
+
+    const persisted = ctx.sessionStore.get(created.session.sessionId);
+    assert.equal(persisted.effortConfigId, 'thought_level', 'persisted effort config must not be wiped');
+    assert.equal(persisted.effortValue, 'low', 'persisted effort value must not be wiped');
+
+    const cachedCaps = ctx.hub.bootstrap().agents.find((a) => a.id === 'mock-restore')?.capabilities;
+    assert.equal(cachedCaps?.effort?.currentValue, 'low', 'agent meta cache must not be clobbered with null');
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('respawn after a crash emits session/meta with restored effort (#68)', async () => {
+  const ctx = makeEffortRestoreEnv();
+  try {
+    const created = await ctx.hub.createSession({ agentId: 'mock-restore', cwd: ctx.repo, modelId: 'm-effort', focus: true });
+    ctx.state.degraded = true;
+    const afterSeq = ctx.eventBus.getSeq();
+    const { sessionId } = await ctx.hub.sendUserPrompt({ sessionId: created.session.sessionId, text: 'follow up after crash' });
+    await ctx.hub.waitForTurn({ sessionId, waitSec: 5 });
+
+    const events = (await ctx.hub.poll({ afterSeq, timeoutMs: 100, viewId: 'restore-meta' })).events;
+    assert.ok(
+      events.some(
+        (e) => e.type === 'session/meta' && e.payload?.sessionId === sessionId && e.payload?.effort?.currentValue === 'low',
+      ),
+      'a respawn must emit session/meta with the restored effort so open tabs refresh',
+    );
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('switching to a model whose configOptions omit effort still reports effort: null (#68)', async () => {
+  const ctx = makeEffortRestoreEnv();
+  try {
+    const created = await ctx.hub.createSession({ agentId: 'mock-restore', cwd: ctx.repo, modelId: 'm-effort', focus: true });
+    ctx.state.degraded = false;
+    const afterSeq = ctx.eventBus.getSeq();
+
+    const cfg = await ctx.hub.configureSession({
+      sessionId: created.session.sessionId,
+      agentId: 'mock-restore',
+      modelId: 'm-no-effort',
+    });
+
+    assert.equal(cfg.capabilities.effort, null, 'a model without effort must report effort: null');
+    assert.equal(cfg.session.effortConfigId, null);
+    assert.equal(cfg.session.effortValue, null);
+
+    const events = (await ctx.hub.poll({ afterSeq, timeoutMs: 100, viewId: 'restore-null' })).events;
+    assert.ok(
+      events.some((e) => e.type === 'session/meta' && e.payload?.sessionId === created.session.sessionId && e.payload?.effort === null),
+      'session/meta must carry effort: null so the UI hides the pill',
+    );
+  } finally {
+    await ctx.cleanup();
+  }
+});

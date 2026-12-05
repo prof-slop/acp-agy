@@ -160,6 +160,7 @@ const app = agent({ name: 'mock-acp-agent' })
         currentModelId: state.currentModelId,
         availableModels: DEFAULT_MODELS,
       },
+      configOptions: buildConfigOptions(state),
     };
   })
   .onRequest(AGENT_METHODS.session_set_mode, async ({ params }) => {
