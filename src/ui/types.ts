@@ -10,6 +10,19 @@ export interface AgentModel {
   description?: string;
 }
 
+export interface EffortOption {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+export interface EffortConfig {
+  configId: string;
+  name: string;
+  currentValue: string | null;
+  options: EffortOption[];
+}
+
 export interface SlashCommand {
   name: string;
   description?: string;
@@ -20,6 +33,8 @@ export interface AgentCapabilities {
   models?: AgentModel[];
   modes?: AgentMode[];
   commands?: SlashCommand[];
+  configOptions?: unknown[];
+  effort?: EffortConfig | null;
   currentModeId?: string | null;
   currentModelId?: string | null;
 }
@@ -48,6 +63,7 @@ export interface PrefsState {
   agent: string;
   mode: string;
   modelsByAgent: Record<string, string>;
+  effortByKey?: Record<string, string>;
   cwd: string | null;
   pinnedCwd: string | null;
 }
@@ -57,9 +73,12 @@ export interface SessionRecord {
   acpSessionId: string | null;
   agentId: string;
   cwd: string;
+  conversationId?: string | null;
   title: string;
   modelId: string | null;
   modeId: string;
+  effortConfigId?: string | null;
+  effortValue?: string | null;
   createdAt: number;
   updatedAt: number;
   lastSource: 'user' | 'gemini' | string;
@@ -118,6 +137,7 @@ export interface BootstrapPayload {
   prefs: PrefsState;
   sessions: SessionRecord[];
   activeSession: SessionRecord | null;
+  activeCapabilities?: AgentCapabilities | null;
   transcript: TranscriptItem[];
   pendingPermissions: PendingPermission[];
   backgroundRuns: BackgroundRun[];

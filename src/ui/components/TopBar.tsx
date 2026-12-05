@@ -28,6 +28,64 @@ function relativeTime(ts: number): string {
   return `${Math.floor(diffSec / 86400)}d`;
 }
 
+const AGENT_SHORT_NAMES: Record<string, string> = {
+  claude: 'Claude',
+  codex: 'Codex',
+  opencode: 'OpenCode',
+};
+
+function baseTabLabel(session: Pick<SessionRecord, 'agentId' | 'modelId'>): string {
+  const rawModel = (session.modelId || '').trim();
+  if (!rawModel) {
+    return AGENT_SHORT_NAMES[session.agentId] || session.agentId.charAt(0).toUpperCase() + session.agentId.slice(1);
+  }
+  const stripped = rawModel.split('/').pop()!.replace(/\[[^\]]*\]$/, '').replace(/:free$/i, '').trim();
+  const lower = stripped.toLowerCase();
+  if (lower.includes('opus')) return 'Opus';
+  if (lower.includes('sonnet')) return 'Sonnet';
+  if (lower.includes('haiku')) return 'Haiku';
+  if (lower.includes('deepseek')) return 'DeepSeek';
+  if (lower.includes('gemini')) return 'Gemini';
+  if (lower.includes('qwen')) return 'Qwen';
+  if (lower.includes('kimi')) return 'Kimi';
+  if (lower.includes('grok')) return 'Grok';
+  if (lower.includes('minimax')) return 'MiniMax';
+  if (lower.includes('glm')) return 'GLM';
+  if (stripped.length > 16) return `${stripped.slice(0, 15)}…`;
+  return stripped;
+}
+
+export function selectVisibleTabs(
+  sessions: SessionRecord[],
+  activeSession: SessionRecord | null,
+  conversationId: string | null | undefined,
+): SessionRecord[] {
+  const list = Array.isArray(sessions) ? sessions : [];
+  const filtered = conversationId
+    ? list.filter((s) => s.conversationId === conversationId)
+    : list.slice();
+  filtered.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || a.sessionId.localeCompare(b.sessionId));
+  if (activeSession && !filtered.some((s) => s.sessionId === activeSession.sessionId)) {
+    filtered.push(activeSession);
+  }
+  return filtered;
+}
+
+export function formatTabLabel(
+  session: Pick<SessionRecord, 'sessionId' | 'agentId' | 'modelId'>,
+  visibleTabs: Array<Pick<SessionRecord, 'sessionId' | 'agentId' | 'modelId'>> = [],
+): string {
+  const base = baseTabLabel(session);
+  let occurrence = 0;
+  for (const tab of visibleTabs) {
+    if (baseTabLabel(tab) === base) {
+      occurrence += 1;
+      if (tab.sessionId === session.sessionId) break;
+    }
+  }
+  return occurrence > 1 ? `${base} · ${occurrence}` : base;
+}
+
 export function TopBar({
   sessions,
   activeSession,
@@ -79,27 +137,60 @@ export function TopBar({
   }, [openMenu]);
 
   const runningIds = new Set(backgroundRuns.map((r) => r.sessionId));
-  const title = activeSession?.title || 'New session';
   const wsName = basename(workspace.cwd);
+  const visibleTabs = selectVisibleTabs(sessions, activeSession, workspace.conversationId);
 
   return (
     <header className="topbar" ref={barRef}>
       <div className="topbar-left">
+        <div className="tab-strip" role="tablist" aria-label="Conversation tabs">
+          {visibleTabs.map((s) => {
+            const isActive = activeSession?.sessionId === s.sessionId;
+            const isBusy = runningIds.has(s.sessionId);
+            const label = formatTabLabel(s, visibleTabs);
+            const tooltip = [s.title, s.agentId, s.modelId].filter(Boolean).join(' · ');
+            return (
+              <button
+                key={s.sessionId}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                className={`tab-pill${isActive ? ' active' : ''}`}
+                title={tooltip}
+                onClick={() => onSelectSession(s.sessionId)}
+              >
+                <span className={`dot ${isBusy ? 'busy' : s.agentId}`} />
+                <span className="tab-pill-label">{label}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            className="icon-btn tab-add-btn"
+            title="New session"
+            aria-label="New session"
+            onClick={onNewSession}
+          >
+            +
+          </button>
+        </div>
+      </div>
+
+      <div className="topbar-right">
         <div className="popover-anchor">
           <button
             type="button"
-            className="session-trigger"
+            className="icon-btn history-trigger"
             {...sessionsMenu.triggerProps}
             onClick={() => setOpenMenu(openMenu === 'sessions' ? null : 'sessions')}
-            title="Switch session"
+            title="All workspace sessions"
+            aria-label="All workspace sessions"
           >
-            {activeSession && runningIds.has(activeSession.sessionId) && <span className="dot busy" />}
-            <span className="session-trigger-title">{title}</span>
             <span className="chevron">▾</span>
           </button>
 
           {openMenu === 'sessions' && (
-            <div className="popover left" {...sessionsMenu.menuProps} aria-label="Sessions">
+            <div className="popover right" {...sessionsMenu.menuProps} aria-label="Sessions">
               <div className="popover-heading">Sessions in {wsName}</div>
               {sessions.length === 0 ? (
                 <div className="popover-heading">No saved sessions yet</div>
@@ -182,9 +273,7 @@ export function TopBar({
             </div>
           )}
         </div>
-      </div>
 
-      <div className="topbar-right">
         <div className="popover-anchor">
           <button
             type="button"
@@ -274,16 +363,6 @@ export function TopBar({
             </div>
           )}
         </div>
-
-        <button
-          type="button"
-          className="icon-btn"
-          title="New session"
-          aria-label="New session"
-          onClick={onNewSession}
-        >
-          +
-        </button>
       </div>
     </header>
   );

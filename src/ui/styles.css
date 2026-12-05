@@ -89,6 +89,66 @@ button:disabled {
   flex: 1 1 auto;
 }
 
+.tab-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tab-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.tab-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--fg-2);
+  background: transparent;
+  border: 1px solid transparent;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  max-width: 132px;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.tab-pill:hover {
+  background: var(--bg-3);
+  color: var(--fg);
+}
+
+.tab-pill.active {
+  background: var(--bg-2);
+  color: var(--fg);
+  border-color: var(--border);
+  font-weight: 500;
+}
+
+.tab-pill-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-add-btn {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 auto;
+  font-size: 14px;
+}
+
+.history-trigger {
+  width: 24px;
+  height: 24px;
+}
+
 .session-trigger {
   display: inline-flex;
   align-items: center;
