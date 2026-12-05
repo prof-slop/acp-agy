@@ -238,16 +238,16 @@ export function TopBar({
               </div>
             );
           })}
-          <button
-            type="button"
-            className="icon-btn tab-add-btn"
-            title="New session"
-            aria-label="New session"
-            onClick={onNewSession}
-          >
-            +
-          </button>
         </div>
+        <button
+          type="button"
+          className="icon-btn tab-add-btn"
+          title="New session"
+          aria-label="New session"
+          onClick={onNewSession}
+        >
+          +
+        </button>
       </div>
 
       <div className="topbar-right">

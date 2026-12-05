@@ -515,3 +515,68 @@ test('history popover uses a dedicated delete action slot and full-row confirmat
   assert.match(css, /\.popover-delete:hover[^{]*\{[^}]*var\(--danger\)/);
   assert.match(css, /\.popover-confirm-bar\s*\{[^}]*display:\s*flex;[^}]*align-items:\s*center;[^}]*gap:/s);
 });
+
+test('+ button is a sibling of .tab-strip inside .topbar-left and .topbar-right never shrinks (#60)', async () => {
+  let created = 0;
+  const h = await mountTopBarHarness({
+    sessions: [{ sessionId: 's1', conversationId: 'conv_1', createdAt: 100, updatedAt: 500, agentId: 'claude', modelId: 'opus', title: 'First task', cwd: '/repo', modeId: 'auto', acpSessionId: null, lastSource: 'user' }],
+    activeSession: null,
+    workspace: { cwd: '/repo', workspacePaths: ['/repo'], conversationId: 'conv_1', pinned: false, autoSynced: true, hookCwd: '/repo', recentWorkspaces: ['/repo'], updatedAt: 900 },
+    backgroundRuns: [],
+    onSelectSession: () => {},
+    onNewSession: () => { created += 1; },
+    onDeleteSession: () => {},
+    onPinWorkspace: () => {},
+    onFollowActiveWorkspace: () => {},
+  });
+
+  const byClass = (node, name) => h.findAll(node, (n) => String(n.props?.className || '').split(' ').includes(name));
+
+  try {
+    const tree = h.render();
+
+    // DOM: .tab-add-btn sits in .topbar-left as a direct sibling after .tab-strip.
+    const left = byClass(tree, 'topbar-left')[0];
+    assert.ok(left, '.topbar-left must exist');
+    const leftChildren = [left.props.children].flat().filter(Boolean);
+    const stripIndex = leftChildren.findIndex((n) => String(n.props?.className || '').split(' ').includes('tab-strip'));
+    const addIndex = leftChildren.findIndex((n) => String(n.props?.className || '').split(' ').includes('tab-add-btn'));
+    assert.ok(stripIndex !== -1, '.tab-strip is a direct child of .topbar-left');
+    assert.ok(addIndex !== -1, '.tab-add-btn is a direct child of .topbar-left');
+    assert.ok(addIndex === stripIndex + 1, '.tab-add-btn comes immediately after .tab-strip');
+    const strip = leftChildren[stripIndex];
+    assert.equal(byClass(strip, 'tab-add-btn').length, 0, '.tab-add-btn is not inside .tab-strip');
+    assert.equal(byClass(strip, 'tab-pill-wrap').length, 1, 'tabs still render inside .tab-strip');
+
+    // The + button keeps its accessibility attributes and handler.
+    const addBtn = h.findAll(tree, (n) => n.type === 'button' && n.props?.['aria-label'] === 'New session')[0];
+    assert.ok(addBtn, '+ new session button must exist');
+    assert.equal(addBtn.props.title, 'New session');
+    addBtn.props.onClick();
+    assert.equal(created, 1);  } finally {
+    h.cleanup();
+  }
+
+  // CSS: .topbar-right must never shrink (clipping .ws-chip), .tab-strip must stay shrinkable+scrollable,
+  // and .tab-add-btn must stay fixed-size outside the scroll container.
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+  const rule = (selector) => {
+    const escaped = selector.replace(/[.>:]/g, '\\$&');
+    const body = css.match(new RegExp(`\\n${escaped} \\{([^}]*)\\}`))?.[1];
+    assert.ok(body, `${selector} rule must exist`);
+    return body.split(';').map((d) => d.trim()).filter(Boolean);
+  };
+  const has = (selector, ...decls) => {
+    const actual = rule(selector);
+    for (const decl of decls) assert.ok(actual.includes(decl), `${selector} must declare "${decl}"`);
+  };
+
+  const rightRule = rule('.topbar-right');
+  assert.ok(
+    rightRule.includes('flex: 0 0 auto') || rightRule.includes('flex-shrink: 0'),
+    '.topbar-right must not shrink (flex: 0 0 auto or flex-shrink: 0)',
+  );
+  has('.topbar-left', 'flex: 1 1 auto', 'min-width: 0');
+  has('.tab-strip', 'flex: 0 1 auto', 'min-width: 0', 'overflow-x: auto');
+  has('.tab-add-btn', 'flex: 0 0 auto');
+});

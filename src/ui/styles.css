@@ -93,6 +93,12 @@ button:disabled {
 
 .topbar-left {
   flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* Never shrinks: keeps .history-trigger and .ws-chip visible when the tab strip overflows (#60). */
+.topbar-right {
+  flex: 0 0 auto;
 }
 
 .tab-strip {
@@ -100,7 +106,7 @@ button:disabled {
   align-items: center;
   gap: 4px;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   overflow-x: auto;
   scrollbar-width: none;
 }
