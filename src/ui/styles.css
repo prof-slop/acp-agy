@@ -1096,11 +1096,14 @@ button:disabled {
   gap: 6px;
 }
 
+/* #63: permission banner follows Antigravity's neutral monochrome palette —
+   neutral elevated card, crisp ink, no amber tint and no bright blue fill. */
 .perm-card {
   border-radius: 10px;
   padding: 9px 11px;
-  background: var(--warning-bg);
-  border: 1px solid var(--warning-border);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-card);
+  box-shadow: 0 2px 10px light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.22));
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1113,7 +1116,7 @@ button:disabled {
   gap: 8px;
   font-size: 12px;
   font-weight: 600;
-  color: var(--warning);
+  color: var(--fg);
 }
 
 .perm-detail {
@@ -1142,21 +1145,29 @@ button:disabled {
   padding: 4px 10px;
   border-radius: 7px;
   background: var(--bg);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-card);
   color: var(--fg);
 }
 
+.perm-btn:hover {
+  background: var(--bg-3);
+}
+
 .perm-btn.primary {
-  background: var(--accent);
+  background: var(--fg);
   border-color: transparent;
   color: var(--fg-inv);
+}
+
+.perm-btn.primary:hover {
+  background: color-mix(in srgb, var(--fg) 85%, var(--bg));
 }
 
 /* Permission banner additions (#21) */
 .perm-agent {
   font-size: 11px;
   font-weight: 500;
-  opacity: 0.85;
+  color: var(--fg-3);
 }
 
 .perm-origin {
@@ -1165,7 +1176,7 @@ button:disabled {
   justify-content: space-between;
   gap: 8px;
   font-size: 11.5px;
-  color: var(--fg);
+  color: var(--fg-2);
 }
 
 .perm-origin-label {
@@ -1177,8 +1188,13 @@ button:disabled {
 }
 
 .perm-btn.danger {
+  background: var(--bg);
+  border-color: var(--border-card);
   color: var(--danger);
-  border-color: var(--danger-border);
+}
+
+.perm-btn.danger:hover {
+  background: var(--bg-3);
 }
 
 /* Floating Bottom Composer */

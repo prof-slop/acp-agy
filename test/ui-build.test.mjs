@@ -221,3 +221,54 @@ test('markdown tables get collapsed borders and horizontal scroll in narrow pane
   assert.match(headerRule, /background: var\(--surface-subtle\)/, 'header must use the subtle surface token');
   assert.match(headerRule, /font-weight: 600/);
 });
+
+test('permission banner uses neutral monochrome tokens instead of amber/blue (#63)', () => {
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+
+  // Neutral tokens used by the restyled banner must exist in :root.
+  for (const token of ['--surface-subtle', '--border-card', '--fg', '--fg-2', '--fg-3', '--fg-inv', '--bg', '--bg-3', '--danger']) {
+    assert.ok(css.includes(`${token}:`), `${token} must be declared in :root`);
+  }
+
+  const cardRule = css.match(/\.perm-card \{[^}]*\}/)?.[0] || '';
+  assert.ok(cardRule, '.perm-card rule must exist');
+  assert.match(cardRule, /background: var\(--surface-subtle\);/, 'card must use the neutral elevated surface');
+  assert.match(cardRule, /border: 1px solid var\(--border-card\);/, 'card must use the neutral card border');
+  assert.match(
+    cardRule,
+    /box-shadow: 0 2px 10px light-dark\(rgba\(15, 23, 42, 0\.06\), rgba\(0, 0, 0, 0\.22\)\);/,
+    'card must use the theme-aware composer/popover shadow',
+  );
+
+  const headRule = css.match(/\.perm-head \{[^}]*\}/)?.[0] || '';
+  assert.ok(headRule, '.perm-head rule must exist');
+  assert.match(headRule, /color: var\(--fg\);/, 'head must use crisp neutral ink');
+
+  const primaryRule = css.match(/\.perm-btn\.primary \{[^}]*\}/)?.[0] || '';
+  assert.ok(primaryRule, '.perm-btn.primary rule must exist');
+  assert.match(primaryRule, /background: var\(--fg\);/, 'primary button must be a neutral monochrome fill');
+  assert.match(primaryRule, /color: var\(--fg-inv\);/, 'primary button must use inverse ink');
+  assert.match(primaryRule, /border-color: transparent;/, 'primary button must not draw a bright border');
+
+  const agentRule = css.match(/\.perm-agent \{[^}]*\}/)?.[0] || '';
+  assert.ok(agentRule, '.perm-agent rule must exist');
+  assert.match(agentRule, /color: var\(--fg-3\);/, 'agent name must stay muted');
+
+  const btnRule = css.match(/\.perm-btn \{[^}]*\}/)?.[0] || '';
+  assert.ok(btnRule, '.perm-btn rule must exist');
+  assert.match(btnRule, /background: var\(--bg\);/, 'button must use the neutral surface');
+  assert.match(btnRule, /border: 1px solid var\(--border-card\);/, 'button must use the neutral card border');
+  assert.match(btnRule, /color: var\(--fg\);/, 'button must use neutral ink');
+
+  const hoverRule = css.match(/\.perm-btn:hover \{[^}]*\}/)?.[0] || '';
+  assert.match(hoverRule, /background: var\(--bg-3\);/, 'button hover must use the neutral hover surface');
+
+  // No permission rule may reach for the amber warning tokens or the bright blue accent.
+  const permRules = css.match(/\.perm-[^{]*\{[^}]*\}/g) || [];
+  assert.ok(permRules.length >= 8, 'permission banner rules must exist');
+  for (const rule of permRules) {
+    for (const banned of ['--warning-bg', '--warning-border', '--warning', '--accent']) {
+      assert.ok(!rule.includes(`var(${banned})`), `permission rule must not use ${banned}: ${rule}`);
+    }
+  }
+});
