@@ -139,6 +139,9 @@ export function TopBar({
   const runningIds = new Set(backgroundRuns.map((r) => r.sessionId));
   const wsName = basename(workspace.cwd);
   const visibleTabs = selectVisibleTabs(sessions, activeSession, workspace.conversationId);
+  const wsState = workspace.pinned ? 'pinned' : workspace.autoSynced ? 'synced' : 'manual';
+  const wsStateLabel =
+    wsState === 'pinned' ? 'Pinned manually' : wsState === 'synced' ? 'Following Antigravity workspace' : 'Manual workspace';
 
   return (
     <header className="topbar" ref={barRef}>
@@ -280,9 +283,9 @@ export function TopBar({
             className="ws-chip"
             {...workspaceMenu.triggerProps}
             onClick={() => setOpenMenu(openMenu === 'workspace' ? null : 'workspace')}
-            title={workspace.cwd}
+            title={`${wsStateLabel}: ${workspace.cwd}`}
           >
-            <span className={`dot ${workspace.pinned ? 'pinned' : workspace.autoSynced ? 'synced' : ''}`} />
+            <span className={`dot ${wsState}`} />
             <span className="ws-chip-name">{wsName}</span>
           </button>
 

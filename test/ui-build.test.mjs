@@ -163,3 +163,16 @@ test('session switch resets transcript scroll and focuses composer (#23)', () =>
   }
   assert.match(c, /if \(!focusSeq\) return;\s*textareaRef\.current\?\.focus\(\);\s*\}, \[focusSeq\]\)/, 'no focus on mount (focusSeq 0)');
 });
+
+test('top bar density, ws-chip state, reduced motion and light contrast (#47)', () => {
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+  const src = readFileSync(path.resolve('src/ui/components/TopBar.tsx'), 'utf8');
+  assert.match(css, /\.topbar \{\s*flex: 0 0 36px/);
+  assert.match(css, /\.dot\.manual/);
+  assert.match(src, /Following Antigravity workspace/);
+  assert.match(src, /Pinned manually/);
+  assert.match(src, /Manual workspace/);
+  assert.match(src, /title=\{`\$\{wsStateLabel\}: \$\{workspace\.cwd\}`\}/);
+  assert.match(css, /#47 top bar \+ a11y[\s\S]*prefers-reduced-motion[\s\S]*\.dot\.busy \{ animation: none/);
+  assert.match(css, /--fg-3: light-dark\(#5b6472,/);
+});
