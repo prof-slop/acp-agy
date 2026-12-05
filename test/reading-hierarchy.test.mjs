@@ -119,3 +119,50 @@ test('reading hierarchy CSS tokens and no new motion (#45)', () => {
   assert.match(block, /\.tool-item\.failed > \.tool-summary \{ background: var\(--danger-bg\)/);
   assert.doesNotMatch(block, /animation|transition/);
 });
+
+test('ToolTitle wraps pre/path/post in one .tool-title-body beside the kind glyph (#57)', async () => {
+  const { render } = await bundleCjs(
+    `import { createElement } from 'react';
+     import { renderToStaticMarkup } from 'react-dom/server';
+     import { Transcript } from './components/Transcript';
+     export const render = (items) => renderToStaticMarkup(createElement(Transcript, { items, activeAgentName: 'Mock Agent' }));`,
+  );
+  const tool = (title, files) => [{ id: 'tool', turnId: 't', kind: 'tool', title, toolKind: 'execute', status: 'completed', files }];
+
+  const split = render(tool('cat src/ui/styles.css | tail', ['/r/src/ui/styles.css']));
+  assert.match(
+    split,
+    /class="tool-kind-glyph[^"]*"[^>]*>[^<]*<\/span><span class="tool-title-body"><span class="tool-title-text">cat <\/span><span class="tool-path"><span class="tool-path-dir">src\/ui\/<\/span><span class="tool-path-base">styles\.css<\/span><\/span><span class="tool-title-text"> \| tail<\/span><\/span>/,
+  );
+
+  const plain = render(tool('Run npm test', []));
+  assert.match(plain, /class="tool-title-body"><span class="tool-title-text">Run npm test<\/span><\/span>/);
+
+  // white-space: pre preserves token spacing, so multi-line commands must be flattened to stay one row.
+  const multi = render(tool("cat >> notes.txt << 'EOF'\nhello\r\nEOF", []));
+  const body = multi.match(/class="tool-title-body">(.*?)<\/span><\/span>/s)?.[1] || '';
+  assert.ok(body.includes('hello EOF'), 'visible title keeps its content');
+  assert.doesNotMatch(body, /[\r\n]/, 'visible title must not contain line breaks');
+});
+
+test('tool title CSS clips every segment so path text never paints over siblings (#57)', () => {
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+  const block = css.slice(css.indexOf('/* #45 tool row polish'));
+  const rule = (selector) => {
+    const body = block.match(new RegExp(`\\n\\.${selector} \\{([^}]*)\\}`))?.[1];
+    assert.ok(body, `.${selector} rule must exist`);
+    return body.split(';').map((d) => d.trim()).filter(Boolean);
+  };
+  const has = (selector, ...decls) => {
+    const actual = rule(selector);
+    for (const decl of decls) assert.ok(actual.includes(decl), `.${selector} must declare "${decl}"`);
+  };
+
+  has('tool-title', 'display: flex', 'gap: 6px', 'min-width: 0', 'flex: 1 1 auto', 'overflow: hidden');
+  has('tool-title-body', 'display: flex', 'align-items: baseline', 'min-width: 0', 'flex: 1 1 auto', 'overflow: hidden');
+  assert.ok(!rule('tool-title-body').some((d) => d.startsWith('gap')), 'title segments flow without gaps');
+  has('tool-title-text', 'flex: 0 1 auto', 'min-width: 0', 'overflow: hidden', 'text-overflow: ellipsis', 'white-space: pre');
+  has('tool-path', 'display: inline-flex', 'align-items: baseline', 'flex: 0 1 auto', 'min-width: 0', 'overflow: hidden', 'white-space: nowrap');
+  has('tool-path-dir', 'flex: 0 10 auto', 'min-width: 0', 'overflow: hidden', 'text-overflow: ellipsis', 'color: var(--fg-3)');
+  has('tool-path-base', 'flex: 0 1 auto', 'min-width: 0', 'overflow: hidden', 'text-overflow: ellipsis', 'color: var(--fg)');
+});

@@ -73,23 +73,27 @@ function ToolTitle({ tool }: { tool: TranscriptItem }) {
   const title = tool.title || 'Tool call';
   const parts = splitToolTitle(title, tool.files);
   const kind = normalizeToolKind(tool.toolKind);
+  // Title segments use `white-space: pre`, so line breaks must be flattened to keep one row (#57).
+  const oneLine = (text: string) => text.replace(/[\r\n]+/g, ' ');
   return (
     <span className="tool-title" title={title}>
       <span className={`tool-kind-glyph kind-${kind}`} aria-hidden="true">
         {toolKindGlyph(kind)}
       </span>
-      {parts.path ? (
-        <>
-          {parts.pre && <span className="tool-title-text">{parts.pre}</span>}
-          <span className="tool-path">
-            {parts.path.dir && <span className="tool-path-dir">{parts.path.dir}</span>}
-            <span className="tool-path-base">{parts.path.base}</span>
-          </span>
-          {parts.post.trim() && <span className="tool-title-text">{parts.post}</span>}
-        </>
-      ) : (
-        <span className="tool-title-text">{title}</span>
-      )}
+      <span className="tool-title-body">
+        {parts.path ? (
+          <>
+            {parts.pre && <span className="tool-title-text">{oneLine(parts.pre)}</span>}
+            <span className="tool-path">
+              {parts.path.dir && <span className="tool-path-dir">{parts.path.dir}</span>}
+              <span className="tool-path-base">{parts.path.base}</span>
+            </span>
+            {parts.post.trim() && <span className="tool-title-text">{oneLine(parts.post)}</span>}
+          </>
+        ) : (
+          <span className="tool-title-text">{oneLine(title)}</span>
+        )}
+      </span>
     </span>
   );
 }
