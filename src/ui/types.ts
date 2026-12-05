@@ -142,6 +142,8 @@ export interface BootstrapPayload {
   activeSession: SessionRecord | null;
   activeCapabilities?: AgentCapabilities | null;
   transcript: TranscriptItem[];
+  /** #66: draft staged into the active tab's composer (never auto-sent). */
+  stagedDraft?: string | null;
   pendingPermissions: PendingPermission[];
   backgroundRuns: BackgroundRun[];
   seq: number;

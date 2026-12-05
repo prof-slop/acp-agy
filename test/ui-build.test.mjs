@@ -320,3 +320,16 @@ test('permission banner uses neutral monochrome tokens instead of amber/blue (#6
     }
   }
 });
+
+test('App.tsx wires session/draft events and staged drafts into the composer insert (#66)', () => {
+  const appSrc = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
+  // Live drop-off event fills the active tab's composer.
+  assert.match(appSrc, /session\/draft/);
+  assert.match(appSrc, /stagedDraftsRef/);
+  assert.match(appSrc, /setComposerInsert\(\(prev\) => \(\{ seq: prev\.seq \+ 1, text: draftText \}\)\)/);
+  // Drafts for other tabs are remembered until the user switches to them.
+  assert.match(appSrc, /stagedDraftsRef\.current\[draftSessionId\] = draftText/);
+  // Bootstrap/session-open rehydrate a staged draft.
+  assert.match(appSrc, /applyStagedDraft\(nextActive\?\.sessionId \|\| null, data\.stagedDraft \|\| null\)/);
+  assert.match(appSrc, /applyStagedDraft\(sessionId, opened\.stagedDraft/);
+});

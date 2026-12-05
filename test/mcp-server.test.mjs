@@ -266,13 +266,14 @@ test('acp_list_agents reports Open tabs with sessionId, status, title, and Other
     });
     assert.equal(fireRes.structuredContent.status, 'running');
 
-    // Re-apply titles (delegation may rename the session from the prompt) and make
-    // sessB the newest-updated conversation session so it is the [active] tab.
+    // Re-apply titles (delegation may rename the session from the prompt). The delegated
+    // (running) session must be the newest-updated conversation session so it is the
+    // [active] tab — update it last so the ordering does not depend on same-ms ties.
     ctx.sessionStore.update(sessA.sessionId, { title: 'Refactor parser' });
     ctx.sessionStore.update(sessD.sessionId, { title: 'Older convo' });
     ctx.sessionStore.update(sessE.sessionId, { title: 'No convo' });
-    ctx.sessionStore.update(sessC.sessionId, { title: 'Draft release notes' });
     ctx.sessionStore.update(sessB.sessionId, { title: 'Fix flaky test' });
+    ctx.sessionStore.update(sessC.sessionId, { title: 'Draft release notes' });
 
     const res = await ctx.client.callTool({ name: 'acp_list_agents', arguments: {} });
     const text = res.content?.[0]?.text || '';
@@ -324,4 +325,73 @@ test('rules/AGENTS.md documents tab routing, drop-offs, and headless background 
   assert.match(md, /`scripts\/acp-run\.mjs`/);
   assert.match(md, /`acp-headless`/);
   assert.match(md, /run it in background/);
+});
+
+test('acp_delegate exposes stageOnly/queueIfBusy and formats staged + queued drop-offs (#66)', async () => {
+  const ctx = await setupServer();
+  try {
+    const { tools } = await ctx.client.listTools();
+    const delegateTool = tools.find((t) => t.name === 'acp_delegate');
+    assert.equal(delegateTool.inputSchema.properties.stageOnly?.type, 'boolean');
+    assert.equal(delegateTool.inputSchema.properties.queueIfBusy?.type, 'boolean');
+
+    const created = await ctx.client.callTool({
+      name: 'acp_session_create',
+      arguments: { agentId: 'mock', cwd: ctx.repo },
+    });
+    const sessionId = created.structuredContent.session.sessionId;
+
+    // stageOnly -> a composer draft, no turn started.
+    const staged = await ctx.client.callTool({
+      name: 'acp_delegate',
+      arguments: { prompt: 'draft this in the tab', sessionId, stageOnly: true },
+    });
+    assert.equal(staged.isError, undefined);
+    assert.equal(staged.structuredContent.status, 'staged');
+    assert.equal(staged.structuredContent.sessionId, sessionId);
+    assert.equal(staged.structuredContent.stagedText, 'draft this in the tab');
+    assert.match(
+      staged.content?.[0]?.text || '',
+      new RegExp(`Staged draft in composer for session ${sessionId} \\(no turn started\\)\\.`),
+    );
+
+    const opened = await ctx.hub.openSession(sessionId);
+    assert.equal(opened.stagedDraft, 'draft this in the tab');
+
+    // queueIfBusy -> queued follow-up on a busy tab.
+    const running = await ctx.client.callTool({
+      name: 'acp_delegate',
+      arguments: { sessionId, prompt: '[slow:1500]', waitSec: 0 },
+    });
+    assert.equal(running.structuredContent.status, 'running');
+
+    const queued = await ctx.client.callTool({
+      name: 'acp_delegate',
+      arguments: { prompt: 'queued follow-up', sessionId, queueIfBusy: true },
+    });
+    assert.equal(queued.isError, undefined);
+    assert.equal(queued.structuredContent.status, 'queued');
+    assert.equal(queued.structuredContent.queuePosition, 1);
+    assert.match(
+      queued.content?.[0]?.text || '',
+      new RegExp(
+        `Queued follow-up #1 on busy session ${sessionId}; it will start automatically when the active turn finishes\\.`,
+      ),
+    );
+
+    // Without queueIfBusy the busy session still errors out as before.
+    const busy = await ctx.client.callTool({
+      name: 'acp_delegate',
+      arguments: { prompt: 'collide', sessionId },
+    });
+    assert.equal(busy.isError, true);
+    assert.match(busy.content?.[0]?.text || '', /busy/i);
+
+    // The agent-facing rules document both drop-off primitives.
+    const rules = readFileSync(path.resolve('rules/AGENTS.md'), 'utf8');
+    assert.match(rules, /`queueIfBusy: true`/);
+    assert.match(rules, /`stageOnly: true`/);
+  } finally {
+    await ctx.cleanup();
+  }
 });

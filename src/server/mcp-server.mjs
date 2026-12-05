@@ -88,6 +88,8 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             sessionId: { type: 'string', description: 'Optional existing session ID to continue.' },
             newSession: { type: 'boolean', description: 'Force starting a fresh session instead of reusing the active idle pane session.' },
             waitSec: { type: 'number', description: 'Bounded wait window in seconds (default 45, max 120; pass 0 for immediate fire-and-return with status "running"). If still running, call acp_wait.' },
+            stageOnly: { type: 'boolean', description: 'Stage the text into the target tab composer without starting a turn.' },
+            queueIfBusy: { type: 'boolean', description: 'If the target tab is currently busy, queue this prompt to run automatically when the active turn finishes.' },
           },
           required: ['prompt'],
         },
@@ -415,7 +417,11 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             ? result.responseText || '(Completed with no text output)'
             : result.status === 'running'
               ? `Delegated turn ${result.turnId} on session ${result.sessionId} is still running. Call acp_wait({ sessionId: "${result.sessionId}", turnId: "${result.turnId}" }) to continue waiting.\n\nPartial output:\n${result.partialOutput || '(none yet)'}`
-              : result.error || `Delegation ended with status: ${result.status}`;
+              : result.status === 'staged'
+                ? `Staged draft in composer for session ${result.sessionId} (no turn started).`
+                : result.status === 'queued'
+                  ? `Queued follow-up #${result.queuePosition} on busy session ${result.sessionId}; it will start automatically when the active turn finishes.`
+                  : result.error || `Delegation ended with status: ${result.status}`;
         return {
           isError: result.status === 'error' ? true : undefined,
           content: [{ type: 'text', text }],

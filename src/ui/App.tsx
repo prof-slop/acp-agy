@@ -55,6 +55,8 @@ export function App() {
   const isStreamingRef = useRef(false);
   const agentsRef = useRef<AgentDescriptor[]>([]);
   const workspaceCwdRef = useRef<string>('');
+  // #66: drafts staged for sessions that are not the active tab.
+  const stagedDraftsRef = useRef<Record<string, string>>({});
 
   const [workspace, setWorkspace] = useState<WorkspaceState>({
     cwd: '',
@@ -92,6 +94,11 @@ export function App() {
   const [switchingAgentId, setSwitchingAgentId] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  // Bumped only by user-initiated session switches so the composer takes focus then,
+  // and never on bootstrap or poll-driven session changes (#23).
+  const [composerFocusSeq, setComposerFocusSeq] = useState(0);
+  // #46/#66: fills the composer draft without sending (starter chips, staged drop-offs).
+  const [composerInsert, setComposerInsert] = useState<{ seq: number; text: string }>({ seq: 0, text: '' });
 
   const pendingInitRef = useRef<{ cwd?: string | null; agent?: string | null; sessionId?: string | null }>({});
 
@@ -99,6 +106,16 @@ export function App() {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2200);
   }, []);
+
+  // #66: fill the composer with a staged draft (server-side drop-off) for a session.
+  const applyStagedDraft = useCallback(
+    (sessionId: string | undefined | null, text: string | null | undefined) => {
+      if (!sessionId || !text) return;
+      setComposerInsert((prev) => ({ seq: prev.seq + 1, text }));
+      delete stagedDraftsRef.current[sessionId];
+    },
+    [],
+  );
 
   const { app, isConnected, error: connectError } = useApp({
     appInfo: { name: 'acp-agy', version: '0.1.0' },
@@ -220,6 +237,7 @@ export function App() {
             }
           }
           if (opened.agentError) setErrorBanner(opened.agentError);
+          applyStagedDraft(init.sessionId, opened.stagedDraft || null);
           setBootstrapped(true);
           return;
         } catch {
@@ -241,6 +259,8 @@ export function App() {
           setSessionEffortMap((prev) => ({ ...prev, [nextActive.sessionId]: data.activeCapabilities!.effort ?? null }));
         }
       }
+      // #66: rehydrate a staged draft for the tab restored on bootstrap.
+      applyStagedDraft(nextActive?.sessionId || null, data.stagedDraft || null);
       setBootstrapped(true);
 
       const targetAgent = init.agent || nextActive?.agentId || data.prefs.agent;
@@ -252,7 +272,7 @@ export function App() {
       setErrorBanner(err?.message || 'Failed to connect to ACP server.');
       setBootstrapped(true);
     }
-  }, [callTool, probeAgentCaps]);
+  }, [callTool, probeAgentCaps, applyStagedDraft]);
 
   useEffect(() => {
     if (isConnected && app) {
@@ -317,6 +337,16 @@ export function App() {
               ...prev,
               [evt.payload.sessionId]: evt.payload.effort ?? null,
             }));
+          }
+        } else if (evt.type === 'session/draft' && evt.payload?.sessionId && typeof evt.payload.text === 'string') {
+          // #66: passive drop-off fills the composer of the targeted tab.
+          const draftSessionId = evt.payload.sessionId as string;
+          const draftText = evt.payload.text as string;
+          if (draftSessionId === activeSessionRef.current?.sessionId) {
+            setComposerInsert((prev) => ({ seq: prev.seq + 1, text: draftText }));
+            delete stagedDraftsRef.current[draftSessionId];
+          } else {
+            stagedDraftsRef.current[draftSessionId] = draftText;
           }
         } else if (evt.type === 'agent/commands' && evt.payload?.agentId) {
           setAgentCaps((prev) => ({
@@ -425,8 +455,6 @@ export function App() {
 
   // Bumped only by user-initiated session switches so the composer takes focus then,
   // and never on bootstrap or poll-driven session changes (#23).
-  const [composerFocusSeq, setComposerFocusSeq] = useState(0);
-  const [composerInsert, setComposerInsert] = useState<{ seq: number; text: string }>({ seq: 0, text: '' });
   const requestComposerFocus = () => setComposerFocusSeq((n) => n + 1);
 
   const handleSelectSession = async (sessionId: string) => {
@@ -439,6 +467,8 @@ export function App() {
         prev.agent === opened.session.agentId ? prev : { ...prev, agent: opened.session.agentId },
       );
       requestComposerFocus();
+      // #66: a staged drop-off draft lands in this tab's composer once, then clears.
+      applyStagedDraft(sessionId, opened.stagedDraft || stagedDraftsRef.current[sessionId] || null);
       if (opened.agentError) setErrorBanner(opened.agentError);
       if (opened.capabilities) {
         setAgentCaps((prev) => ({ ...prev, [opened.session.agentId]: opened.capabilities }));

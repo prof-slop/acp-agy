@@ -61,6 +61,11 @@ export function createAcpHub({
       : 4000;
   const lastTurnResults = new Map();
   const sessionRuntime = new Map(); // sessionId -> { acpSessionId, agentId, policy, mode, modelId, cwd, configOptions, effort }
+  // #66: passive composer drop-off drafts (sessionId -> text) and queued follow-ups.
+  const stagedDrafts = new Map();
+  const queuedPrompts = new Map(); // sessionId -> Array<{ queueId, text, source, mode, modelId, queuedAt }>
+  const MAX_QUEUED_PROMPTS = 10;
+  let closed = false;
   let focusedSessionId = null;
   let lastObservedHookCwd = workspaceStore.getActiveState().hookCwd;
   let lastObservedConversationId = workspaceStore.getActiveState().conversationId;
@@ -927,6 +932,7 @@ export function createAcpHub({
       transcript,
       capabilities,
       contextReset,
+      stagedDraft: stagedDrafts.get(session.sessionId) || null,
       ...(agentError ? { agentError } : {}),
     };
   }
@@ -952,6 +958,8 @@ export function createAcpHub({
     }
     sessionRuntime.delete(sessionId);
     lastTurnResults.delete(sessionId);
+    stagedDrafts.delete(sessionId);
+    queuedPrompts.delete(sessionId);
     if (focusedSessionId === sessionId) focusedSessionId = null;
 
     let agentDeleted = false;
@@ -1356,6 +1364,38 @@ export function createAcpHub({
           error: result.error || null,
         });
         turn.resolveDone(result);
+        // #66: auto-drain queued follow-ups once the active turn finishes.
+        if (result.status === 'cancelled') {
+          // An explicit Stop must not fire queued prompts afterwards.
+          const pending = queuedPrompts.get(session.sessionId);
+          if (pending && pending.length > 0) {
+            queuedPrompts.delete(session.sessionId);
+            eventBus.push('session/queue', { sessionId: session.sessionId, count: 0, preview: null });
+          }
+        } else if (!closed) {
+          const q = queuedPrompts.get(session.sessionId);
+          if (q && q.length > 0) {
+            const next = q.shift();
+            if (q.length === 0) queuedPrompts.delete(session.sessionId);
+            eventBus.push('session/queue', {
+              sessionId: session.sessionId,
+              count: q.length,
+              preview: q[0]?.text.slice(0, 80) || null,
+            });
+            queueMicrotask(() => {
+              const fresh = sessionStore.get(session.sessionId);
+              if (fresh && !activeTurns.has(fresh.sessionId) && !closed) {
+                startTurn({
+                  session: fresh,
+                  text: next.text,
+                  source: next.source,
+                  mode: next.mode,
+                  modelId: next.modelId,
+                });
+              }
+            });
+          }
+        }
       }
     })();
 
@@ -1399,6 +1439,9 @@ export function createAcpHub({
     if (session.agentId && prefsStore.load().agent !== session.agentId) {
       prefsStore.save({ agent: session.agentId });
     }
+
+    // #66: sending a real prompt consumes any staged composer draft for that session.
+    stagedDrafts.delete(session.sessionId);
 
     const turn = startTurn({
       session,
@@ -1449,6 +1492,38 @@ export function createAcpHub({
     }
   }
 
+  function queuePromptForSession(session, { text, source = 'gemini', mode, modelId }) {
+    const q = queuedPrompts.get(session.sessionId) || [];
+    if (q.length >= MAX_QUEUED_PROMPTS) {
+      return {
+        status: 'error',
+        sessionId: session.sessionId,
+        error: `Session "${session.sessionId}" already has ${q.length} queued prompts (max ${MAX_QUEUED_PROMPTS})`,
+        responseText: '',
+        touchedFiles: [],
+      };
+    }
+    const queueId = `queue_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
+    q.push({ queueId, text, source, mode, modelId, queuedAt: Date.now() });
+    queuedPrompts.set(session.sessionId, q);
+    eventBus.push('session/queue', {
+      sessionId: session.sessionId,
+      count: q.length,
+      preview: text.slice(0, 80),
+    });
+    return {
+      status: 'queued',
+      sessionId: session.sessionId,
+      queueId,
+      queuePosition: q.length,
+      agent: session.agentId,
+      model: modelId ?? null,
+      mode: mode ?? null,
+      responseText: '',
+      touchedFiles: [],
+    };
+  }
+
   async function delegatePrompt({
     prompt,
     agent,
@@ -1458,6 +1533,8 @@ export function createAcpHub({
     sessionId,
     newSession = false,
     waitSec = 45,
+    stageOnly = false,
+    queueIfBusy = false,
     onProgress,
   } = {}) {
     const cleaned = String(prompt || '').trim();
@@ -1480,7 +1557,15 @@ export function createAcpHub({
       if (!session) {
         return { status: 'error', error: `Session not found: ${sessionId}`, responseText: '', touchedFiles: [] };
       }
-      if (activeTurns.has(session.sessionId)) {
+      // #66: stageOnly never fails on a busy session; queueIfBusy queues instead of erroring.
+      if (!stageOnly && activeTurns.has(session.sessionId)) {
+        if (queueIfBusy) {
+          return queuePromptForSession(session, {
+            text: cleaned,
+            mode: targetMode,
+            modelId: targetModel,
+          });
+        }
         return {
           status: 'error',
           sessionId: session.sessionId,
@@ -1494,15 +1579,25 @@ export function createAcpHub({
       const focusedModel = focused ? focused.modelId || prefs.modelsByAgent[targetAgent] || null : null;
       const modelMatches = !explicitModel || explicitModel === focusedModel;
       const convoMatches = !ws.conversationId || focused?.conversationId === ws.conversationId;
+      const focusedBusy = focused ? activeTurns.has(focused.sessionId) : false;
+      // #66: stageOnly/queueIfBusy may target the busy focused tab instead of forking.
+      const allowsBusy = stageOnly || queueIfBusy;
       if (
         focused &&
-        !activeTurns.has(focused.sessionId) &&
+        (!focusedBusy || allowsBusy) &&
         focused.agentId === targetAgent &&
         path.resolve(focused.cwd) === targetCwd &&
         modelMatches &&
         convoMatches
       ) {
         session = focused;
+        if (focusedBusy && !stageOnly && queueIfBusy) {
+          return queuePromptForSession(session, {
+            text: cleaned,
+            mode: targetMode,
+            modelId: targetModel,
+          });
+        }
       }
     }
 
@@ -1516,6 +1611,21 @@ export function createAcpHub({
         persistPrefs: false,
       });
       session = created.session;
+    }
+
+    // #66: passive drop-off — fill the composer draft without starting an LLM turn.
+    if (stageOnly) {
+      stagedDrafts.set(session.sessionId, cleaned);
+      eventBus.push('session/draft', { sessionId: session.sessionId, text: cleaned });
+      return {
+        status: 'staged',
+        sessionId: session.sessionId,
+        agent: session.agentId,
+        model: session.modelId || targetModel,
+        stagedText: cleaned,
+        responseText: '',
+        touchedFiles: [],
+      };
     }
 
     const turn = startTurn({
@@ -1637,6 +1747,7 @@ export function createAcpHub({
       activeSession,
       activeCapabilities,
       transcript,
+      stagedDraft: activeSession ? stagedDrafts.get(activeSession.sessionId) || null : null,
       pendingPermissions: eventBus.listPendingPermissions(),
       backgroundRuns: listBackgroundRuns(),
       seq: eventBus.getSeq(),
@@ -1687,6 +1798,9 @@ export function createAcpHub({
   }
 
   function close() {
+    closed = true;
+    stagedDrafts.clear();
+    queuedPrompts.clear();
     for (const sessionId of Array.from(backgroundStreams.keys())) {
       finalizeBackgroundStream(sessionId);
     }

@@ -1842,3 +1842,190 @@ test('ACP diff content blocks with full-file oldText/newText report real line st
     rmSync(env.dataDir, { recursive: true, force: true });
   }
 });
+
+test('delegatePrompt stageOnly stages a composer draft without starting a turn (#66)', async () => {
+  const ctx = makeTestEnv();
+  try {
+    const { session } = await ctx.hub.createSession({ agentId: 'mock-a', cwd: ctx.repoA, focus: true });
+
+    const res = await ctx.hub.delegatePrompt({
+      prompt: 'draft this in the tab',
+      sessionId: session.sessionId,
+      stageOnly: true,
+    });
+    assert.equal(res.status, 'staged');
+    assert.equal(res.sessionId, session.sessionId);
+    assert.equal(res.stagedText, 'draft this in the tab');
+    assert.equal(res.responseText, '');
+    assert.deepEqual(res.touchedFiles, []);
+
+    // A session/draft event is emitted so the UI can fill the composer.
+    const polled = await ctx.hub.poll({ afterSeq: 0, timeoutMs: 60, viewId: 'stage-check' });
+    const draftEvents = polled.events.filter((e) => e.type === 'session/draft');
+    assert.equal(draftEvents.length, 1);
+    assert.equal(draftEvents[0].payload.sessionId, session.sessionId);
+    assert.equal(draftEvents[0].payload.text, 'draft this in the tab');
+
+    // No turn was started: no user item, no turn/started event.
+    const items = ctx.sessionStore.readTranscript(session.sessionId);
+    assert.equal(items.filter((i) => i.kind === 'user').length, 0);
+    assert.equal(polled.events.filter((e) => e.type === 'turn/started').length, 0);
+
+    // The draft survives a reload of the session and the pane bootstrap.
+    const boot = ctx.hub.bootstrap();
+    assert.equal(boot.activeSession?.sessionId, session.sessionId);
+    assert.equal(boot.stagedDraft, 'draft this in the tab');
+    const opened = await ctx.hub.openSession(session.sessionId);
+    assert.equal(opened.stagedDraft, 'draft this in the tab');
+
+    // Sending a real prompt consumes the staged draft.
+    await ctx.hub.sendUserPrompt({ sessionId: session.sessionId, text: 'now run it' });
+    await ctx.hub.waitForTurn({ sessionId: session.sessionId, waitSec: 5 });
+    assert.equal(ctx.hub.bootstrap().stagedDraft, null);
+    const reopened = await ctx.hub.openSession(session.sessionId);
+    assert.equal(reopened.stagedDraft, null);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test('delegatePrompt stageOnly stages into a busy session without starting a turn (#66)', async () => {
+  const ctx = makeTestEnv();
+  try {
+    const { session } = await ctx.hub.createSession({ agentId: 'mock-a', cwd: ctx.repoA, focus: true });
+    await ctx.hub.sendUserPrompt({ sessionId: session.sessionId, text: '[slow:900]' });
+
+    const res = await ctx.hub.delegatePrompt({
+      prompt: 'stage while busy',
+      sessionId: session.sessionId,
+      stageOnly: true,
+    });
+    assert.equal(res.status, 'staged', 'stageOnly must not fail on a busy session');
+    assert.equal(res.stagedText, 'stage while busy');
+
+    const polled = await ctx.hub.poll({ afterSeq: 0, timeoutMs: 60, viewId: 'stage-busy-check' });
+    assert.equal(polled.events.filter((e) => e.type === 'session/draft').length, 1);
+    assert.equal(
+      ctx.sessionStore.readTranscript(session.sessionId).filter((i) => i.kind === 'user' && i.text === 'stage while busy').length,
+      0,
+      'staging must not enqueue a user turn',
+    );
+
+    await ctx.hub.waitForTurn({ sessionId: session.sessionId, waitSec: 5 });
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test('delegatePrompt queueIfBusy queues on a busy session and auto-drains it after the active turn (#66)', async () => {
+  const ctx = makeTestEnv();
+  try {
+    const { session } = await ctx.hub.createSession({ agentId: 'mock-a', cwd: ctx.repoA, focus: true });
+    await ctx.hub.sendUserPrompt({ sessionId: session.sessionId, text: '[slow:1200]' });
+
+    // Backwards compatibility: no queueIfBusy -> busy error as before.
+    const busyErr = await ctx.hub.delegatePrompt({
+      prompt: 'collide',
+      sessionId: session.sessionId,
+      waitSec: 2,
+    });
+    assert.equal(busyErr.status, 'error');
+    assert.match(busyErr.error, /busy/i);
+
+    const queued = await ctx.hub.delegatePrompt({
+      prompt: 'follow-up context',
+      sessionId: session.sessionId,
+      queueIfBusy: true,
+    });
+    assert.equal(queued.status, 'queued');
+    assert.equal(queued.sessionId, session.sessionId);
+    assert.equal(queued.queuePosition, 1);
+    assert.ok(queued.queueId, 'a queue id must be returned');
+    assert.equal(queued.responseText, '');
+
+    const polled = await ctx.hub.poll({ afterSeq: 0, timeoutMs: 60, viewId: 'queue-check' });
+    const queueEvents = polled.events.filter((e) => e.type === 'session/queue');
+    assert.equal(queueEvents.length, 1);
+    assert.equal(queueEvents[0].payload.sessionId, session.sessionId);
+    assert.equal(queueEvents[0].payload.count, 1);
+    assert.equal(queueEvents[0].payload.preview, 'follow-up context');
+
+    // The queued prompt runs automatically once the active turn finishes.
+    const deadline = Date.now() + 10_000;
+    let completed = 0;
+    while (Date.now() < deadline) {
+      const p = await ctx.hub.poll({ afterSeq: 0, timeoutMs: 60, viewId: 'drain-check' });
+      completed = p.events.filter((e) => e.type === 'turn/completed').length;
+      if (completed >= 2) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(completed, 2, 'the queued follow-up must run after the active turn completes');
+
+    const items = ctx.sessionStore.readTranscript(session.sessionId);
+    assert.ok(
+      items.some((i) => i.kind === 'user' && i.text === 'follow-up context'),
+      'the queued prompt must appear as a user turn',
+    );
+    assert.ok(
+      items.some((i) => i.kind === 'assistant' && /follow-up context/.test(i.text || '')),
+      'the queued prompt must produce an assistant reply',
+    );
+
+    const after = await ctx.hub.poll({ afterSeq: 0, timeoutMs: 60, viewId: 'drain-check' });
+    const drained = after.events.filter((e) => e.type === 'session/queue');
+    assert.equal(drained[drained.length - 1].payload.count, 0, 'the queue must be empty after the drain');
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test('cancelling the active turn clears queued prompts without running them (#66)', async () => {
+  const ctx = makeTestEnv();
+  try {
+    const { session } = await ctx.hub.createSession({ agentId: 'mock-a', cwd: ctx.repoA, focus: true });
+    await ctx.hub.sendUserPrompt({ sessionId: session.sessionId, text: '[slow:3000]' });
+
+    const queued = await ctx.hub.delegatePrompt({
+      prompt: 'must not run',
+      sessionId: session.sessionId,
+      queueIfBusy: true,
+    });
+    assert.equal(queued.status, 'queued');
+
+    // Wait until the agent is really streaming before cancelling (binding takes a moment).
+    const startDeadline = Date.now() + 5_000;
+    while (Date.now() < startDeadline) {
+      if (ctx.sessionStore.readTranscript(session.sessionId).some((i) => i.kind === 'assistant')) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    await ctx.hub.cancelTurn(session.sessionId);
+
+    const deadline = Date.now() + 10_000;
+    let cancelled = false;
+    while (Date.now() < deadline) {
+      const p = await ctx.hub.poll({ afterSeq: 0, timeoutMs: 60, viewId: 'cancel-check' });
+      cancelled = p.events.some((e) => e.type === 'turn/completed' && e.payload?.status === 'cancelled');
+      if (cancelled) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(cancelled, 'the active turn must report a cancelled status');
+
+    // Give the drain a chance to (not) fire.
+    await new Promise((r) => setTimeout(r, 400));
+    const items = ctx.sessionStore.readTranscript(session.sessionId);
+    assert.equal(
+      items.filter((i) => i.kind === 'user' && i.text === 'must not run').length,
+      0,
+      'a cancelled turn must not run queued prompts',
+    );
+
+    const p = await ctx.hub.poll({ afterSeq: 0, timeoutMs: 60, viewId: 'cancel-check' });
+    const queueEvents = p.events.filter((e) => e.type === 'session/queue');
+    assert.ok(
+      queueEvents.some((e) => e.payload.count === 0),
+      'the queue must be cleared and reported when the turn is cancelled',
+    );
+  } finally {
+    ctx.cleanup();
+  }
+});
