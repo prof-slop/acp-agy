@@ -5,6 +5,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 ## [Unreleased]
 
 ### Added
+- Tabs now expose a subtle sibling `×` close control with inline two-step `Delete?` / cancel confirmation (Escape or outside click cancels), and the history popover moved delete into a fixed right-hand action slot with a full-row confirmation bar that keeps long titles readable (`#56`, `5aa9ed4`).
 - Side-pane redesign (`#43`, `4cf7beb`, `f093618`, `41f7504`, `f4093c9`, `d2d0f77`, `153dc94`):
   - **Conversation-scoped tabs:** Tagged `SessionRecord` with optional `conversationId` in `src/server/stores.mjs`, tracked `conversationId` switches in `src/server/acp-hub.mjs` (clearing `conversationId` on pinned or `cwd`-overridden workspaces so tabs fall back cleanly), and replaced the top-bar session dropdown in `src/ui/components/TopBar.tsx` with a horizontally scrollable `role="tablist"` tab strip ordered by `createdAt`, a `+` button, and a compact right-side `▾` history popover preserving full workspace history and two-step delete.
   - **Native ACP model Effort selector:** Extracted `thought_level` / `reasoning_effort` / `effort` `configOptions` in `src/server/acp-connection.mjs` (refreshing on `config_option_update` notifications and `setModel`), propagated per-session effort and `prefs.effortByKey` through `src/server/acp-hub.mjs` and `src/ui/App.tsx`, and rendered a dynamic `.ctrl-pill.effort` picker + keyboard-navigable popover beside the Model pill in `src/ui/components/Composer.tsx`.
