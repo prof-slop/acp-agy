@@ -176,3 +176,27 @@ test('top bar density, ws-chip state, reduced motion and light contrast (#47)', 
   assert.match(css, /#47 top bar \+ a11y[\s\S]*prefers-reduced-motion[\s\S]*\.dot\.busy \{ animation: none/);
   assert.match(css, /--fg-3: light-dark\(#5b6472,/);
 });
+
+test('light-mode shadow polish and white-on-white surface separation (#51)', () => {
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+
+  // Semantic tokens keep surfaces separated even when the Light host sends pure
+  // white for both primary and secondary backgrounds with faint borders.
+  assert.ok(css.includes('--surface-subtle: light-dark(color-mix(in srgb, var(--bg-2) 96.5%, var(--fg) 3.5%), var(--bg-2));'));
+  assert.ok(css.includes('--border-subtle: light-dark(color-mix(in srgb, var(--fg) 10%, var(--bg)), var(--border-2));'));
+  assert.ok(css.includes('--border-card: light-dark(color-mix(in srgb, var(--fg) 14%, var(--bg)), var(--border));'));
+
+  assert.match(css, /\.tab-pill\.active \{[^}]*background: var\(--surface-subtle\);[^}]*border-color: var\(--border-card\);[^}]*\}/);
+  for (const selector of ['user-bubble', 'tool-group', 'code-block']) {
+    const rule = css.match(new RegExp(`\\.${selector} \\{[^}]*\\}`))?.[0] || '';
+    assert.ok(rule.includes('background: var(--surface-subtle);'), `.${selector} must use the subtle surface token`);
+    assert.ok(rule.includes('border: 1px solid var(--border-subtle);'), `.${selector} must use the subtle border token`);
+  }
+
+  // light-dark() only accepts colors, so it must appear only in the shadow color slot.
+  assert.match(css, /\.composer-card \{[^}]*border: 1px solid var\(--border-card\);[^}]*box-shadow: 0 2px 10px light-dark\(rgba\(15, 23, 42, 0\.06\), rgba\(0, 0, 0, 0\.22\)\);[^}]*\}/);
+  assert.match(css, /\.jump-latest-pill \{[^}]*border: 1px solid var\(--border-card\);[^}]*box-shadow: 0 2px 10px light-dark\(rgba\(15, 23, 42, 0\.08\), rgba\(0, 0, 0, 0\.24\)\);[^}]*\}/);
+  assert.match(css, /\.popover \{[^}]*border: 1px solid var\(--border-card\);[^}]*box-shadow: 0 8px 24px light-dark\(rgba\(15, 23, 42, 0\.1\), rgba\(0, 0, 0, 0\.3\)\);[^}]*\}/);
+  assert.match(css, /\.ac-popover \{[^}]*border: 1px solid var\(--border-card\);[^}]*box-shadow: 0 8px 22px light-dark\(rgba\(15, 23, 42, 0\.1\), rgba\(0, 0, 0, 0\.3\)\);[^}]*\}/);
+  assert.doesNotMatch(css, /box-shadow: light-dark\(/, 'light-dark() must not wrap shadow offsets');
+});
