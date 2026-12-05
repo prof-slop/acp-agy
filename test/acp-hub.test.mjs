@@ -70,7 +70,7 @@ function makeScriptedMockAgent({ replayOnLoad = false } = {}) {
   return { factory, emitRef };
 }
 
-function makeScriptedEnv({ replayOnLoad = false } = {}) {
+function makeScriptedEnv({ replayOnLoad = false, backgroundIdleMs } = {}) {
   const dataDir = mkdtempSync(path.join(os.tmpdir(), 'acp-scripted-'));
   const repo = path.join(dataDir, 'repo');
   writeFileSync(
@@ -93,6 +93,7 @@ function makeScriptedEnv({ replayOnLoad = false } = {}) {
     agentRegistry,
     eventBus,
     connectionFactory: scripted.factory,
+    ...(backgroundIdleMs !== undefined ? { backgroundIdleMs } : {}),
   });
   return {
     dataDir,
@@ -1175,6 +1176,44 @@ test('post-turn background session/update chunks are accepted, persisted, stream
       disk.some((i) => i.kind === 'assistant' && i.text === 'Background answer' && i.streaming === false),
       'post-turn content must be flushed to disk',
     );
+  } finally {
+    await hub.close();
+    rmSync(env.dataDir, { recursive: true, force: true });
+  }
+});
+
+test('background idle timer keeps live tool streams so tool_call_update updates in place (#42)', async () => {
+  // Use a short idle window; the pre-fix default (800 ms) would still fire during the wait below.
+  const env = makeScriptedEnv({ backgroundIdleMs: 25 });
+  const { hub, sessionStore, emitRef } = env;
+  try {
+    const first = await hub.delegatePrompt({ prompt: 'start slow tool', waitSec: 5 });
+    assert.equal(first.status, 'completed');
+    assert.ok(emitRef.current);
+
+    emitRef.current({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'tc_slow',
+      title: 'Slow background tool',
+      kind: 'execute',
+      status: 'in_progress',
+    });
+
+    // Wait past both the configured idle window and the old 800 ms default.
+    await new Promise((r) => setTimeout(r, 1000));
+
+    let rows = sessionStore.readTranscript(first.sessionId).filter((i) => i.toolCallId === 'tc_slow');
+    assert.equal(rows.length, 1, 'an idle timer must not duplicate or drop a live tool row');
+    assert.equal(rows[0].status, 'in_progress', 'a live tool must stay in_progress across the idle window');
+    const originalId = rows[0].id;
+
+    emitRef.current({ sessionUpdate: 'tool_call_update', toolCallId: 'tc_slow', status: 'completed' });
+    emitRef.current({ sessionUpdate: 'usage_update', used: 10, size: 100, cost: { amount: 0, currency: 'USD' } });
+
+    rows = sessionStore.readTranscript(first.sessionId).filter((i) => i.toolCallId === 'tc_slow');
+    assert.equal(rows.length, 1, 'tool_call_update must update the original item, not append a duplicate');
+    assert.equal(rows[0].status, 'completed', 'tool_call_update must complete the original item');
+    assert.equal(rows[0].id, originalId, 'tool item id should remain stable');
   } finally {
     await hub.close();
     rmSync(env.dataDir, { recursive: true, force: true });

@@ -56,6 +56,7 @@ export function createAcpHub({
   agentRegistry,
   eventBus,
   connectionFactory,
+  backgroundIdleMs,
 } = {}) {
   const connections = new Map();
   const agentMetaCache = new Map();
@@ -64,7 +65,10 @@ export function createAcpHub({
   const loadingSessions = new Set();
   // Post-turn / unsolicited streams (background subagents, background shell wakes) keyed by local session.
   const backgroundStreams = new Map();
-  const BACKGROUND_IDLE_MS = 800;
+  const BACKGROUND_IDLE_MS =
+    Number.isFinite(Number(backgroundIdleMs)) && Number(backgroundIdleMs) > 0
+      ? Number(backgroundIdleMs)
+      : 4000;
   const lastTurnResults = new Map();
   const sessionRuntime = new Map(); // sessionId -> { acpSessionId, agentId, policy, mode, modelId, cwd }
   let focusedSessionId = null;
@@ -184,9 +188,33 @@ export function createAcpHub({
     const stream = backgroundStreams.get(sessionId);
     if (!stream) return;
     if (stream.idleTimer) clearTimeout(stream.idleTimer);
-    const timer = setTimeout(() => finalizeBackgroundStream(sessionId), BACKGROUND_IDLE_MS);
+    const timer = setTimeout(() => handleBackgroundIdle(sessionId), BACKGROUND_IDLE_MS);
     timer.unref?.();
     stream.idleTimer = timer;
+  }
+
+  function backgroundStreamHasLiveTools(stream) {
+    for (const tool of stream.tools.values()) {
+      if (tool.status === 'in_progress' || tool.status === 'pending') return true;
+    }
+    return false;
+  }
+
+  function handleBackgroundIdle(sessionId) {
+    const stream = backgroundStreams.get(sessionId);
+    if (!stream) return;
+    stream.idleTimer = null;
+    if (backgroundStreamHasLiveTools(stream)) {
+      // Keep `stream.tools`/`idPrefix` alive so a late tool_call_update patches the same row
+      // instead of appending a duplicate with a fresh id. Only close text that is still streaming.
+      closeOpenThought(stream, { flush: false, touchIndex: false });
+      if (stream.currentAssistantId) {
+        finalizeCurrentAssistant(stream, sessionId, stream.agentId, { flush: false, touchIndex: false });
+      }
+      sessionStore.flushTranscript?.(sessionId);
+      return;
+    }
+    finalizeBackgroundStream(sessionId);
   }
 
   function finalizeBackgroundStream(sessionId) {
