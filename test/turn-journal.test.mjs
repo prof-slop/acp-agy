@@ -73,3 +73,26 @@ test('turn journal writes cancelled and error terminal states', () => {
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('turn journal writeTerminal can force needs_permission terminal so markServerExited never overwrites it (#69)', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'turn-blocked-'));
+  try {
+    const journal = createTurnJournal(root);
+    const turn = { sessionId: 's', turnId: 't-blocked', status: 'needs_permission', responseText: '', error: 'Action requires approval in ACP pane (write).', touchedFiles: new Map() };
+    journal.writePermission(turn, { id: 'blocked_t-blocked', title: 'write', kind: 'other' });
+    const file = journal.stateFile(turn.turnId);
+    // The live paused snapshot is not terminal.
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).terminal, undefined);
+    journal.writeTerminal(turn, 'needs_permission');
+    let state = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(state.status, 'needs_permission');
+    assert.equal(state.terminal, true);
+    assert.equal(state.result.status, 'needs_permission');
+    // The dead turn must leave the active set so markServerExited() cannot clobber it.
+    journal.markServerExited();
+    state = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(state.status, 'needs_permission');
+    assert.equal(state.terminal, true);
+    assert.equal(state.result.status, 'needs_permission');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

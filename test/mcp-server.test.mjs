@@ -86,14 +86,19 @@ test('MCP server exposes 5 model-visible tools, 12 app-only tools, and single UI
   }
 });
 
-test('acp_delegate returns exact waiter command when headless permission blocks a turn', async () => {
+test('acp_delegate reports terminal headless-blocked needs_permission without a dead waiter command (#69)', async () => {
   const ctx = await setupServer();
   try {
     const result = await ctx.client.callTool({ name: 'acp_delegate', arguments: { prompt: '[ask]', waitSec: 5 } });
     assert.equal(result.structuredContent.status, 'needs_permission');
-    assert.ok(result.structuredContent.stateFile.startsWith(path.join(ctx.dir, 'turns')));
-    assert.match(result.structuredContent.waitCmd, new RegExp(`--after-seq ${result.structuredContent.seq}`));
-    assert.match(result.content[0].text, /Waiter: node/);
+    // The turn already ended, so no stateFile/waitCmd for a dead waiter may be returned.
+    assert.equal(result.structuredContent.stateFile, undefined);
+    assert.equal(result.structuredContent.waitCmd, undefined);
+    const text = result.content[0].text;
+    assert.doesNotMatch(text, /Waiter:/);
+    // Actionable guidance instead of a "run the waiter again" dead end.
+    assert.match(text, /ACP pane/i);
+    assert.match(text, /Auto/i);
   } finally { await ctx.cleanup(); }
 });
 

@@ -1399,13 +1399,11 @@ export function createAcpHub({
           sessionStore.flushTranscript?.(session.sessionId);
           sessionStore.update(session.sessionId, {});
         }
-        if (turn.status === 'needs_permission') {
-          if (!turn.pendingPermission) {
-            turnJournal.writePermission(turn, { id: `blocked_${turnId}`, title: turn.headlessBlockedReason || turn.error, kind: 'other' });
-          }
-        } else {
-          turnJournal.writeTerminal(turn, turn.status);
-        }
+        // The turn has ended either way: a headless-blocked needs_permission turn is
+        // terminal (not paused waiting for approval), so it must leave the journal's
+        // active set instead of being clobbered by markServerExited() later (#69).
+        turn.pendingPermission = null;
+        turnJournal.writeTerminal(turn, turn.status);
         activeTurns.delete(session.sessionId);
         const result = buildTurnResult(turn);
         lastTurnResults.set(session.sessionId, result);
@@ -1915,13 +1913,14 @@ export function createAcpHub({
     setWorkspaceOverride,
     getRuntimeModelForTest,
     getTurnWaitInfo(sessionId, turnId) {
+      // Only a turn that is still live in activeTurns may hand out waiter info; an
+      // already-terminated turn (e.g. headless-blocked needs_permission) would point
+      // the waiter at a state file that never advances (#69).
       const turn = activeTurns.get(sessionId);
-      const done = lastTurnResults.get(sessionId);
-      const target = turn?.turnId === turnId ? turn : done?.turnId === turnId ? done : null;
-      if (!target) return null;
+      if (!turn || turn.turnId !== turnId) return null;
       const stateFile = turnJournal.stateFile(turnId);
-      const seq = target.journalSeq || turnJournal.currentSeq(turnId);
-      return { stateFile, seq, waitCmd: `node ${shellQuote(path.join(SERVER_ROOT, 'scripts', 'acp-wait.mjs'))} --file ${shellQuote(stateFile)}${target.status === 'needs_permission' ? ` --after-seq ${seq}` : ''}` };
+      const seq = turn.journalSeq || turnJournal.currentSeq(turnId);
+      return { stateFile, seq, waitCmd: `node ${shellQuote(path.join(SERVER_ROOT, 'scripts', 'acp-wait.mjs'))} --file ${shellQuote(stateFile)}${turn.status === 'needs_permission' ? ` --after-seq ${seq}` : ''}` };
     },
     close,
   };

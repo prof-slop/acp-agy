@@ -32,21 +32,22 @@ export function createTurnJournal(dataDir, { pid = process.pid, gcGraceMs = 10 *
   }
   gc();
 
-  function write(turn, status, extra = {}) {
+  function write(turn, status, extra = {}, { forceTerminal = false } = {}) {
     if (terminalStates.has(turn.turnId)) return terminalStates.get(turn.turnId);
     mkdirSync(instanceDir, { recursive: true, mode: 0o700 });
     try { chmod(instanceDir, 0o700); } catch { /* permissions may be unsupported */ }
     const seq = (sequences.get(turn.turnId) || 0) + 1;
     sequences.set(turn.turnId, seq);
+    const isTerminal = TERMINAL.has(status) || forceTerminal;
     const state = {
       pid, instanceId, sessionId: turn.sessionId, turnId: turn.turnId,
-      seq, status, updatedAt: now(), ...extra,
+      seq, status, updatedAt: now(), ...(isTerminal ? { terminal: true } : {}), ...extra,
     };
     const file = path.join(instanceDir, `${turn.turnId}.json`);
     const temp = path.join(instanceDir, `.${turn.turnId}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
     writeFileSync(temp, `${JSON.stringify(state)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     renameSync(temp, file);
-    if (TERMINAL.has(status)) {
+    if (isTerminal) {
       active.delete(turn.turnId);
       terminalStates.set(turn.turnId, state);
     }
@@ -77,7 +78,7 @@ export function createTurnJournal(dataDir, { pid = process.pid, gcGraceMs = 10 *
     writePermission: (turn, permission) => write(turn, 'needs_permission', {
       permission: { id: String(permission.id), title: String(permission.title || '').slice(0, 200), kind: String(permission.kind || 'other').slice(0, 80) },
     }),
-    writeTerminal: (turn, status) => write(turn, status, { result: resultFor(turn, status) }),
+    writeTerminal: (turn, status) => write(turn, status, { result: resultFor(turn, status) }, { forceTerminal: true }),
     markServerExited,
     stateFile: (turnId) => path.join(instanceDir, `${turnId}.json`),
     currentSeq: (turnId) => sequences.get(turnId) || 0,

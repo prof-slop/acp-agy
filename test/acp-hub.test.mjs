@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createPrefsStore, createSessionStore, createWorkspaceStore } from '../src/server/stores.mjs';
@@ -269,6 +269,24 @@ test('delegatePrompt returns running after bounded waitSec and waitForTurn finis
   }
 });
 
+test('headless-blocked needs_permission writes a terminal journal state and getTurnWaitInfo returns null (#69)', async () => {
+  const ctx = makeTestEnv();
+  try {
+    const res = await ctx.hub.delegatePrompt({ prompt: '[ask]', waitSec: 10 });
+    assert.equal(res.status, 'needs_permission');
+    assert.match(res.error, /ACP pane/);
+    // The turn already ended: no live waiter info may be handed out for it.
+    assert.equal(ctx.hub.getTurnWaitInfo(res.sessionId, res.turnId), null);
+    // The journal state is terminal so a later markServerExited() cannot overwrite it.
+    const turnsDir = path.join(ctx.dataDir, 'turns');
+    const instanceDir = readdirSync(turnsDir).find((name) => name.startsWith(`${process.pid}-`));
+    const state = JSON.parse(readFileSync(path.join(turnsDir, instanceDir, `${res.turnId}.json`), 'utf8'));
+    assert.equal(state.status, 'needs_permission');
+    assert.equal(state.terminal, true);
+    assert.equal(state.result.status, 'needs_permission');
+  } finally { ctx.cleanup(); }
+});
+
 test('turn journal records permission block, resume sequence, and terminal completion', async () => {
   const ctx = makeTestEnv();
   try {
@@ -280,7 +298,10 @@ test('turn journal records permission block, resume sequence, and terminal compl
       if (!permission) await new Promise((r) => setTimeout(r, 10));
     }
     assert.ok(permission);
-    const file = ctx.hub.getTurnWaitInfo(started.sessionId, started.turnId).stateFile;
+    const waitInfo = ctx.hub.getTurnWaitInfo(started.sessionId, started.turnId);
+    assert.ok(waitInfo.stateFile.startsWith(path.join(ctx.dataDir, 'turns')));
+    assert.match(waitInfo.waitCmd, new RegExp(`--after-seq ${waitInfo.seq}`));
+    const file = waitInfo.stateFile;
     let state = JSON.parse(readFileSync(file, 'utf8'));
     assert.equal(state.status, 'needs_permission');
     assert.equal(state.permission.id, permission.permissionId);

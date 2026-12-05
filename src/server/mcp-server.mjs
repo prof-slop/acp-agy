@@ -430,7 +430,9 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
                 : result.status === 'queued'
                   ? `Queued follow-up #${result.queuePosition} on busy session ${result.sessionId}; it will start automatically when the active turn finishes.`
                   : result.status === 'needs_permission'
-                    ? `Turn ${result.turnId} on session ${result.sessionId} needs permission. Approve it in the ACP pane, then run the waiter again.\n\nWaiter: ${result.waitCmd || '(unavailable)'}`
+                    ? result.waitCmd
+                      ? `Turn ${result.turnId} on session ${result.sessionId} needs permission. Approve it in the ACP pane, then run the waiter again.\n\nWaiter: ${result.waitCmd}`
+                      : result.error || `Turn ${result.turnId} on session ${result.sessionId} needs permission. Open the ACP pane or switch mode to Auto, then re-run.`
                     : result.error || `Delegation ended with status: ${result.status}`;
         return {
           isError: result.status === 'error' ? true : undefined,
@@ -455,7 +457,9 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             : result.status === 'running'
               ? `Turn ${result.turnId} on session ${result.sessionId} is still running.\n\nPartial output:\n${result.partialOutput || '(none yet)'}${waiterText}`
               : result.status === 'needs_permission'
-                ? `Turn ${result.turnId} on session ${result.sessionId} needs permission. Approve it in the ACP pane, then run the waiter again.\n\nWaiter: ${result.waitCmd || '(unavailable)'}`
+                ? result.waitCmd
+                  ? `Turn ${result.turnId} on session ${result.sessionId} needs permission. Approve it in the ACP pane, then run the waiter again.\n\nWaiter: ${result.waitCmd}`
+                  : result.error || `Turn ${result.turnId} on session ${result.sessionId} needs permission. Open the ACP pane or switch mode to Auto, then re-run.`
               : result.error || `Wait ended with status: ${result.status}`;
         return {
           isError: result.status === 'error' ? true : undefined,
