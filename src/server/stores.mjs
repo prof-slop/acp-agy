@@ -132,6 +132,7 @@ export function createPrefsStore(dataDir, { onDiskRead } = {}) {
     agent: 'claude',
     mode: 'ask',
     modelsByAgent: {},
+    effortByKey: {},
     cwd: null,
     pinnedCwd: null,
   };
@@ -141,18 +142,22 @@ export function createPrefsStore(dataDir, { onDiskRead } = {}) {
   function load() {
     const sig = statSignature(filePath);
     if (sig === cachedSig && cachedPrefs !== null) {
-      return { ...cachedPrefs, modelsByAgent: { ...cachedPrefs.modelsByAgent } };
+      return {
+        ...cachedPrefs,
+        modelsByAgent: { ...cachedPrefs.modelsByAgent },
+        effortByKey: { ...cachedPrefs.effortByKey },
+      };
     }
     if (sig === null) {
       cachedSig = null;
-      cachedPrefs = { ...defaults, modelsByAgent: {} };
-      return { ...cachedPrefs, modelsByAgent: {} };
+      cachedPrefs = { ...defaults, modelsByAgent: {}, effortByKey: {} };
+      return { ...cachedPrefs, modelsByAgent: {}, effortByKey: {} };
     }
     const parsed = readJsonSafe(filePath, null, onDiskRead);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       cachedSig = sig;
-      cachedPrefs = { ...defaults, modelsByAgent: {} };
-      return { ...cachedPrefs, modelsByAgent: {} };
+      cachedPrefs = { ...defaults, modelsByAgent: {}, effortByKey: {} };
+      return { ...cachedPrefs, modelsByAgent: {}, effortByKey: {} };
     }
     const rawModels = parsed.modelsByAgent && typeof parsed.modelsByAgent === 'object' && !Array.isArray(parsed.modelsByAgent)
       ? parsed.modelsByAgent
@@ -162,16 +167,29 @@ export function createPrefsStore(dataDir, { onDiskRead } = {}) {
       const cleaned = normalizeNonEmpty(v);
       if (k && cleaned) modelsByAgent[k] = cleaned;
     }
+    const rawEffort = parsed.effortByKey && typeof parsed.effortByKey === 'object' && !Array.isArray(parsed.effortByKey)
+      ? parsed.effortByKey
+      : {};
+    const effortByKey = {};
+    for (const [k, v] of Object.entries(rawEffort)) {
+      const cleaned = normalizeNonEmpty(v);
+      if (k && cleaned) effortByKey[k] = cleaned;
+    }
     const normalized = {
       agent: normalizeNonEmpty(parsed.agent) || defaults.agent,
       mode: normalizeNonEmpty(parsed.mode) || defaults.mode,
       modelsByAgent,
+      effortByKey,
       cwd: normalizeNonEmpty(parsed.cwd),
       pinnedCwd: normalizeNonEmpty(parsed.pinnedCwd),
     };
     cachedSig = sig;
     cachedPrefs = normalized;
-    return { ...normalized, modelsByAgent: { ...normalized.modelsByAgent } };
+    return {
+      ...normalized,
+      modelsByAgent: { ...normalized.modelsByAgent },
+      effortByKey: { ...normalized.effortByKey },
+    };
   }
 
   function save(patch = {}) {
@@ -185,15 +203,29 @@ export function createPrefsStore(dataDir, { onDiskRead } = {}) {
         else delete nextModels[k];
       }
     }
+    const nextEffort = { ...current.effortByKey };
+    if (patch.effortByKey && typeof patch.effortByKey === 'object') {
+      for (const [k, v] of Object.entries(patch.effortByKey)) {
+        if (!k) continue;
+        const cleaned = normalizeNonEmpty(v);
+        if (cleaned) nextEffort[k] = cleaned;
+        else delete nextEffort[k];
+      }
+    }
     const next = {
       agent: patch.agent !== undefined ? (normalizeNonEmpty(patch.agent) || current.agent) : current.agent,
       mode: patch.mode !== undefined ? (normalizeNonEmpty(patch.mode) || current.mode) : current.mode,
       modelsByAgent: nextModels,
+      effortByKey: nextEffort,
       cwd: patch.cwd !== undefined ? normalizeNonEmpty(patch.cwd) : current.cwd,
       pinnedCwd: patch.pinnedCwd !== undefined ? normalizeNonEmpty(patch.pinnedCwd) : current.pinnedCwd,
     };
     writeJsonAtomic(filePath, next);
-    cachedPrefs = { ...next, modelsByAgent: { ...next.modelsByAgent } };
+    cachedPrefs = {
+      ...next,
+      modelsByAgent: { ...next.modelsByAgent },
+      effortByKey: { ...next.effortByKey },
+    };
     cachedSig = statSignature(filePath);
     return next;
   }
@@ -288,7 +320,7 @@ export function createWorkspaceStore(
     return {
       cwd,
       workspacePaths,
-      conversationId: hook?.conversationId || null,
+      conversationId: pinned ? null : (hook?.conversationId || null),
       pinned,
       autoSynced: !pinned && Boolean(hookCwd),
       hookCwd,
@@ -503,9 +535,12 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
       acpSessionId: normalizeNonEmpty(input.acpSessionId),
       agentId: normalizeNonEmpty(input.agentId) || 'claude',
       cwd: normalizeNonEmpty(input.cwd) ? path.resolve(input.cwd) : os.homedir(),
+      conversationId: normalizeNonEmpty(input.conversationId),
       title: normalizeNonEmpty(input.title) || 'New session',
       modelId: normalizeNonEmpty(input.modelId),
       modeId: normalizeNonEmpty(input.modeId) || 'ask',
+      effortConfigId: normalizeNonEmpty(input.effortConfigId),
+      effortValue: normalizeNonEmpty(input.effortValue),
       createdAt: now,
       updatedAt: now,
       lastSource: normalizeNonEmpty(input.lastSource) || 'user',
@@ -527,9 +562,12 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
       acpSessionId: patch.acpSessionId !== undefined ? normalizeNonEmpty(patch.acpSessionId) : current.acpSessionId,
       agentId: patch.agentId !== undefined ? (normalizeNonEmpty(patch.agentId) || current.agentId) : current.agentId,
       cwd: patch.cwd !== undefined && normalizeNonEmpty(patch.cwd) ? path.resolve(patch.cwd) : current.cwd,
+      conversationId: patch.conversationId !== undefined ? normalizeNonEmpty(patch.conversationId) : (current.conversationId ?? null),
       title: patch.title !== undefined ? (normalizeNonEmpty(patch.title) || current.title) : current.title,
       modelId: patch.modelId !== undefined ? normalizeNonEmpty(patch.modelId) : current.modelId,
       modeId: patch.modeId !== undefined ? (normalizeNonEmpty(patch.modeId) || current.modeId) : current.modeId,
+      effortConfigId: patch.effortConfigId !== undefined ? normalizeNonEmpty(patch.effortConfigId) : (current.effortConfigId ?? null),
+      effortValue: patch.effortValue !== undefined ? normalizeNonEmpty(patch.effortValue) : (current.effortValue ?? null),
       lastSource: patch.lastSource !== undefined ? (normalizeNonEmpty(patch.lastSource) || current.lastSource) : current.lastSource,
       updatedAt: Date.now(),
     };

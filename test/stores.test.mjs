@@ -258,3 +258,103 @@ test('WorkspaceStore ignores stale ephemeral subagent worktrees but honors manua
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('PrefsStore persists effortByKey and deletes cleared keys (#43)', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-prefs-effort-'));
+  try {
+    const store = createPrefsStore(dir);
+    assert.deepEqual(store.load().effortByKey, {});
+
+    store.save({ effortByKey: { 'opencode:deepseek': 'high', claude: 'max' } });
+    const reloaded = createPrefsStore(dir).load();
+    assert.deepEqual(reloaded.effortByKey, { 'opencode:deepseek': 'high', claude: 'max' });
+
+    store.save({ effortByKey: { 'opencode:deepseek': null } });
+    const afterDelete = createPrefsStore(dir).load();
+    assert.deepEqual(afterDelete.effortByKey, { claude: 'max' });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('WorkspaceStore clears conversationId when workspace is manually pinned (#43)', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-ws-pin-convo-'));
+  try {
+    const prefs = createPrefsStore(dir);
+    const ws = createWorkspaceStore(dir, prefs, '/fallback');
+    writeFileSync(
+      path.join(dir, 'active-workspace.json'),
+      JSON.stringify({ cwd: '/repoA', workspacePaths: ['/repoA'], conversationId: 'conv_1', updatedAt: 100 }),
+    );
+    assert.equal(ws.getActiveState().conversationId, 'conv_1');
+
+    const pinned = ws.setManualPin('/repoB');
+    assert.equal(pinned.pinned, true);
+    assert.equal(pinned.cwd, path.resolve('/repoB'));
+    assert.equal(pinned.conversationId, null);
+
+    const unpinned = ws.clearManualPin();
+    assert.equal(unpinned.pinned, false);
+    assert.equal(unpinned.conversationId, 'conv_1');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('SessionStore persists conversationId, effortConfigId, and effortValue with legacy fallback (#43)', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-sess-convo-effort-'));
+  try {
+    const sessions = createSessionStore(dir);
+    const created = sessions.create({
+      agentId: 'opencode',
+      cwd: '/repo',
+      title: 'Effort session',
+      conversationId: 'conv_1',
+      effortConfigId: 'thought_level',
+      effortValue: 'high',
+    });
+    assert.equal(created.conversationId, 'conv_1');
+    assert.equal(created.effortConfigId, 'thought_level');
+    assert.equal(created.effortValue, 'high');
+
+    const reloaded = createSessionStore(dir).get(created.sessionId);
+    assert.equal(reloaded.conversationId, 'conv_1');
+    assert.equal(reloaded.effortConfigId, 'thought_level');
+    assert.equal(reloaded.effortValue, 'high');
+
+    const updated = sessions.update(created.sessionId, { effortValue: 'low' });
+    assert.equal(updated.effortValue, 'low');
+    assert.equal(updated.effortConfigId, 'thought_level');
+    assert.equal(updated.conversationId, 'conv_1');
+
+    const cleared = sessions.update(created.sessionId, { effortValue: null, effortConfigId: null });
+    assert.equal(cleared.effortValue, null);
+    assert.equal(cleared.effortConfigId, null);
+
+    // Legacy record lacking new fields loads cleanly
+    writeFileSync(
+      path.join(dir, 'sessions.json'),
+      JSON.stringify({
+        sessions: [
+          {
+            sessionId: 'sess_legacy',
+            acpSessionId: null,
+            agentId: 'claude',
+            cwd: path.resolve('/repo'),
+            title: 'Legacy',
+            modelId: null,
+            modeId: 'ask',
+            createdAt: 1,
+            updatedAt: 1,
+            lastSource: 'user',
+          },
+        ],
+      }),
+    );
+    const legacy = createSessionStore(dir).get('sess_legacy');
+    assert.equal(legacy.sessionId, 'sess_legacy');
+    assert.equal(legacy.conversationId ?? null, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

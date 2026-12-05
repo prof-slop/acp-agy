@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
-import { AcpConnection, extractSessionMeta } from '../src/server/acp-connection.mjs';
+import * as acpConn from '../src/server/acp-connection.mjs';
+const { AcpConnection, extractSessionMeta } = acpConn;
 import { createEventBus } from '../src/server/event-bus.mjs';
 import { resolveModeForAgent } from '../src/server/agent-registry.mjs';
 
@@ -198,4 +199,110 @@ test('extractSessionMeta flattens grouped SessionConfigSelectGroup options and s
   } finally {
     conn.close();
   }
+});
+
+test('extractEffortOption and extractSessionMeta parse thought_level category and id fallbacks (#43)', () => {
+  assert.equal(typeof acpConn.extractEffortOption, 'function');
+
+  // 1. category === 'thought_level' with grouped options
+  const grouped = extractSessionMeta({
+    configOptions: [
+      {
+        id: 'thinking',
+        name: 'Thinking Effort',
+        category: 'thought_level',
+        type: 'select',
+        currentValue: 'high',
+        options: [
+          {
+            group: 'levels',
+            name: 'Levels',
+            options: [
+              { value: 'low', name: 'Low', description: 'Fast' },
+              { value: 'high', name: 'High', description: 'Deep' },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(grouped.effort, {
+    configId: 'thinking',
+    name: 'Thinking Effort',
+    currentValue: 'high',
+    options: [
+      { id: 'low', name: 'Low', description: 'Fast' },
+      { id: 'high', name: 'High', description: 'Deep' },
+    ],
+  });
+
+  // 2. fallback id === 'reasoning_effort'
+  const byReasoningId = acpConn.extractEffortOption([
+    {
+      id: 'reasoning_effort',
+      name: 'Reasoning',
+      type: 'select',
+      currentValue: 'medium',
+      options: [{ value: 'medium', name: 'Medium' }],
+    },
+  ]);
+  assert.equal(byReasoningId?.configId, 'reasoning_effort');
+  assert.equal(byReasoningId?.currentValue, 'medium');
+
+  // 3. fallback id === 'effort'
+  const byEffortId = acpConn.extractEffortOption([
+    {
+      id: 'effort',
+      name: 'Effort',
+      type: 'select',
+      currentValue: 'max',
+      options: [{ value: 'max', name: 'Max' }],
+    },
+  ]);
+  assert.equal(byEffortId?.configId, 'effort');
+  assert.equal(byEffortId?.currentValue, 'max');
+
+  // 4. unrelated configOption -> null
+  assert.equal(
+    acpConn.extractEffortOption([
+      { id: 'temperature', name: 'Temp', type: 'select', currentValue: '0.5', options: [{ value: '0.5', name: '0.5' }] },
+    ]),
+    null,
+  );
+
+  // 5. mergeConfigOptions refreshes effort when configOptions update (including clearing when new model lacks effort)
+  const bus = createEventBus();
+  const conn = new AcpConnection({ agent: MOCK_AGENT, eventBus: bus });
+  conn.mergeConfigOptions('acp_1', [
+    {
+      id: 'thought_level',
+      name: 'Effort',
+      category: 'thought_level',
+      currentValue: 'low',
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'high', name: 'High' },
+      ],
+    },
+  ]);
+  assert.equal(conn.sessionMeta.get('acp_1').effort?.currentValue, 'low');
+
+  conn.mergeConfigOptions('acp_1', [
+    {
+      id: 'thought_level',
+      name: 'Effort',
+      category: 'thought_level',
+      currentValue: 'high',
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'high', name: 'High' },
+      ],
+    },
+  ]);
+  assert.equal(conn.sessionMeta.get('acp_1').effort?.currentValue, 'high');
+
+  conn.mergeConfigOptions('acp_1', [
+    { id: 'model', category: 'model', currentValue: 'no-effort-model', options: [{ value: 'no-effort-model', name: 'No Effort' }] },
+  ]);
+  assert.equal(conn.sessionMeta.get('acp_1').effort, null);
 });

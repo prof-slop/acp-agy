@@ -27,6 +27,24 @@ function flattenConfigSelectOptions(options) {
   return out;
 }
 
+const EFFORT_OPTION_IDS = new Set(['thought_level', 'reasoning_effort', 'effort']);
+
+export function extractEffortOption(configOptions = []) {
+  if (!Array.isArray(configOptions)) return null;
+  const opt =
+    configOptions.find((c) => c?.category === 'thought_level') ||
+    configOptions.find((c) => EFFORT_OPTION_IDS.has(String(c?.id || '').toLowerCase()));
+  if (!opt || !opt.id) return null;
+  const options = flattenConfigSelectOptions(opt.options);
+  if (options.length === 0) return null;
+  return {
+    configId: String(opt.id),
+    name: opt.name || 'Effort',
+    currentValue: opt.currentValue != null ? String(opt.currentValue) : null,
+    options,
+  };
+}
+
 export function extractSessionMeta(res = {}) {
   const configOptions = Array.isArray(res?.configOptions) ? res.configOptions : [];
   const rawModes = Array.isArray(res?.modes?.availableModes) ? res.modes.availableModes : [];
@@ -50,6 +68,7 @@ export function extractSessionMeta(res = {}) {
     currentModelId: res?.models?.currentModelId || (modelConfig?.currentValue ? String(modelConfig.currentValue) : null),
     modes,
     models,
+    effort: extractEffortOption(configOptions),
     configOptions,
   };
 }
@@ -572,13 +591,14 @@ export class AcpConnection {
 
   mergeConfigOptions(acpSessionId, configOptions) {
     if (!Array.isArray(configOptions)) return;
-    const prev = this.sessionMeta.get(acpSessionId) || { modes: [], models: [], configOptions: [] };
+    const prev = this.sessionMeta.get(acpSessionId) || { modes: [], models: [], configOptions: [], effort: null };
     const extracted = extractSessionMeta({ configOptions });
     this.sessionMeta.set(acpSessionId, {
       ...prev,
       configOptions,
       modes: extracted.modes.length > 0 ? extracted.modes : prev.modes || [],
       models: extracted.models.length > 0 ? extracted.models : prev.models || [],
+      effort: extracted.effort,
       currentModeId: extracted.currentModeId || prev.currentModeId || null,
       currentModelId: extracted.currentModelId || prev.currentModelId || null,
     });
