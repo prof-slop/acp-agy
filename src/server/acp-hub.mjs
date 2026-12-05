@@ -60,6 +60,11 @@ export function createAcpHub({
   const connections = new Map();
   const agentMetaCache = new Map();
   const activeTurns = new Map();
+  // Sessions whose `session/load` replay is in flight; content chunks emitted during that window are historical.
+  const loadingSessions = new Set();
+  // Post-turn / unsolicited streams (background subagents, background shell wakes) keyed by local session.
+  const backgroundStreams = new Map();
+  const BACKGROUND_IDLE_MS = 800;
   const lastTurnResults = new Map();
   const sessionRuntime = new Map(); // sessionId -> { acpSessionId, agentId, policy, mode, modelId, cwd }
   let focusedSessionId = null;
@@ -127,6 +132,79 @@ export function createAcpHub({
     turn.currentAssistantText = '';
   }
 
+  function closeOpenThought(stream, opts = { flush: false, touchIndex: false }) {
+    if (!stream?.currentThoughtId || stream.thoughtClosed) return;
+    stream.thoughtClosed = true;
+    updateTranscriptItem(
+      stream.sessionId,
+      {
+        id: stream.currentThoughtId,
+        turnId: stream.turnId ?? null,
+        kind: 'thought',
+        text: stream.thoughtText,
+        durationMs: Date.now() - (stream.thoughtStartedAt || Date.now()),
+        streaming: false,
+      },
+      opts,
+    );
+  }
+
+  function sessionIsBound(localSessionId) {
+    return Boolean(sessionRuntime.get(localSessionId)?.acpSessionId || sessionStore.get(localSessionId)?.acpSessionId);
+  }
+
+  function getBackgroundStream(localSessionId, agentId) {
+    let stream = backgroundStreams.get(localSessionId);
+    if (!stream) {
+      const session = sessionStore.get(localSessionId);
+      stream = {
+        idPrefix: `bg_${randomUUID().replace(/-/g, '').slice(0, 10)}`,
+        turnId: null,
+        sessionId: localSessionId,
+        agentId: agentId || session?.agentId || null,
+        seq: 1,
+        thoughtStartedAt: null,
+        thoughtText: '',
+        thoughtClosed: false,
+        currentThoughtId: null,
+        currentAssistantId: null,
+        currentAssistantText: '',
+        responseText: '',
+        tools: new Map(),
+        touchedFiles: new Map(),
+        idleTimer: null,
+        notifyProgress: () => {},
+      };
+      backgroundStreams.set(localSessionId, stream);
+    }
+    return stream;
+  }
+
+  function scheduleBackgroundFinalize(sessionId) {
+    const stream = backgroundStreams.get(sessionId);
+    if (!stream) return;
+    if (stream.idleTimer) clearTimeout(stream.idleTimer);
+    const timer = setTimeout(() => finalizeBackgroundStream(sessionId), BACKGROUND_IDLE_MS);
+    timer.unref?.();
+    stream.idleTimer = timer;
+  }
+
+  function finalizeBackgroundStream(sessionId) {
+    const stream = backgroundStreams.get(sessionId);
+    if (!stream) return;
+    if (stream.idleTimer) {
+      clearTimeout(stream.idleTimer);
+      stream.idleTimer = null;
+    }
+    closeOpenThought(stream, { flush: false, touchIndex: false });
+    if (stream.currentAssistantId) {
+      finalizeCurrentAssistant(stream, sessionId, stream.agentId, { flush: false, touchIndex: true });
+    }
+    sessionStore.flushTranscript?.(sessionId);
+    sessionStore.update(sessionId, {});
+    backgroundStreams.delete(sessionId);
+  }
+
   function handleSessionUpdate({ localSessionId, agentId, update }) {
     if (!update || typeof update !== 'object') return;
     const kind = update.sessionUpdate;
@@ -177,24 +255,57 @@ export function createAcpHub({
       return;
     }
 
+    // Agents emit usage at the end of a prompt; it is the cleanest signal that a
+    // post-turn background stream (background subagent/shell wake) is finished.
+    if (kind === 'usage_update') {
+      if (!turn) finalizeBackgroundStream(localSessionId);
+      return;
+    }
+
+    const isContentUpdate =
+      kind === 'agent_thought_chunk' ||
+      kind === 'agent_message_chunk' ||
+      kind === 'tool_call' ||
+      kind === 'tool_call_update';
+    if (!isContentUpdate) return;
+
+    // Historical `session/load` replay and the pre-sendPrompt binding window must stay suppressed (#33).
+    if (loadingSessions.has(localSessionId)) return;
+    if (turn && !turn.acceptingUpdates) return;
+
+    let stream = turn;
+    let isBackground = false;
+    if (!stream) {
+      // No active turn: accept unsolicited post-turn updates for already-bound sessions (#42).
+      if (!sessionIsBound(localSessionId)) return;
+      stream = getBackgroundStream(localSessionId, agentId);
+      isBackground = true;
+    }
+
+    let handled = false;
+
     if (kind === 'agent_thought_chunk') {
       const delta = update.content?.type === 'text' ? String(update.content.text || '') : '';
-      if (!delta) return;
-      if (turn && turn.acceptingUpdates) {
-        if (!turn.currentThoughtId) {
-          turn.currentThoughtId = `thought_${turn.turnId}_${turn.seq++}`;
-          turn.thoughtStartedAt = Date.now();
-          turn.thoughtText = '';
+      if (delta) {
+        // A new thought after a closed thought (or an open assistant bubble) starts a fresh item.
+        if (!stream.currentThoughtId || stream.thoughtClosed) {
+          if (stream.currentAssistantId) {
+            finalizeCurrentAssistant(stream, localSessionId, stream.agentId, { flush: false, touchIndex: false });
+          }
+          stream.currentThoughtId = `thought_${stream.idPrefix}_${stream.seq++}`;
+          stream.thoughtStartedAt = Date.now();
+          stream.thoughtText = '';
+          stream.thoughtClosed = false;
         }
-        turn.thoughtText += delta;
-        const durationMs = Date.now() - turn.thoughtStartedAt;
+        stream.thoughtText += delta;
+        const durationMs = Date.now() - stream.thoughtStartedAt;
         sessionStore.appendItem(
           localSessionId,
           {
-            id: turn.currentThoughtId,
-            turnId: turn.turnId,
+            id: stream.currentThoughtId,
+            turnId: stream.turnId,
             kind: 'thought',
-            text: turn.thoughtText,
+            text: stream.thoughtText,
             durationMs,
             streaming: true,
           },
@@ -202,82 +313,63 @@ export function createAcpHub({
         );
         eventBus.push('session/delta', {
           sessionId: localSessionId,
-          id: turn.currentThoughtId,
-          turnId: turn.turnId,
+          id: stream.currentThoughtId,
+          turnId: stream.turnId,
           kind: 'thought',
           delta,
           durationMs,
           streaming: true,
         });
+        handled = true;
       }
-      return;
-    }
-
-    if (kind === 'agent_message_chunk') {
+    } else if (kind === 'agent_message_chunk') {
       const delta = update.content?.type === 'text' ? String(update.content.text || '') : '';
-      if (!delta) return;
-      if (turn && turn.acceptingUpdates) {
-        if (turn.currentThoughtId && !turn.thoughtClosed) {
-          turn.thoughtClosed = true;
-          updateTranscriptItem(
-            localSessionId,
-            {
-              id: turn.currentThoughtId,
-              turnId: turn.turnId,
-              kind: 'thought',
-              text: turn.thoughtText,
-              durationMs: Date.now() - turn.thoughtStartedAt,
-              streaming: false,
-            },
-            { flush: true, touchIndex: false },
-          );
-        }
-        if (!turn.currentAssistantId) {
-          turn.currentAssistantId = `asst_${turn.turnId}_${turn.seq++}`;
-          turn.currentAssistantText = '';
-          if (turn.responseText.length > 0 && !turn.responseText.endsWith('\n\n')) {
-            turn.responseText += turn.responseText.endsWith('\n') ? '\n' : '\n\n';
+      if (delta) {
+        closeOpenThought(stream, { flush: true, touchIndex: false });
+        if (!stream.currentAssistantId) {
+          stream.currentAssistantId = `asst_${stream.idPrefix}_${stream.seq++}`;
+          stream.currentAssistantText = '';
+          if (stream.responseText.length > 0 && !stream.responseText.endsWith('\n\n')) {
+            stream.responseText += stream.responseText.endsWith('\n') ? '\n' : '\n\n';
           }
         }
-        turn.currentAssistantText += delta;
-        turn.responseText += delta;
+        stream.currentAssistantText += delta;
+        stream.responseText += delta;
         sessionStore.appendItem(
           localSessionId,
           {
-            id: turn.currentAssistantId,
-            turnId: turn.turnId,
+            id: stream.currentAssistantId,
+            turnId: stream.turnId,
             kind: 'assistant',
             agentId,
-            text: turn.currentAssistantText,
+            text: stream.currentAssistantText,
             streaming: true,
           },
           { flush: false, touchIndex: false },
         );
         eventBus.push('session/delta', {
           sessionId: localSessionId,
-          id: turn.currentAssistantId,
-          turnId: turn.turnId,
+          id: stream.currentAssistantId,
+          turnId: stream.turnId,
           kind: 'assistant',
           agentId,
           delta,
           streaming: true,
         });
-        turn.notifyProgress(`Streaming response (${turn.responseText.length} chars)`);
+        stream.notifyProgress?.(`Streaming response (${stream.responseText.length} chars)`);
+        handled = true;
       }
-      return;
-    }
-
-    if (kind === 'tool_call' || kind === 'tool_call_update') {
-      // Ignore replayed historical updates during session/load when no turn is actively prompting
-      if (!turn || !turn.acceptingUpdates) return;
+    } else {
       const toolCallId = String(update.toolCallId || `tc_${Date.now()}`);
-      if (turn.currentAssistantId && (kind === 'tool_call' || !turn.tools.has(toolCallId))) {
-        finalizeCurrentAssistant(turn, localSessionId, agentId, { flush: false, touchIndex: false });
+      const knownTool = stream.tools.has(toolCallId);
+      if (stream.currentAssistantId && (kind === 'tool_call' || !knownTool)) {
+        finalizeCurrentAssistant(stream, localSessionId, stream.agentId, { flush: false, touchIndex: false });
       }
-      const itemId = turn ? `tool_${turn.turnId}_${toolCallId}` : `tool_${toolCallId}`;
-      const existing = turn?.tools?.get(toolCallId) || {
+      closeOpenThought(stream, { flush: false, touchIndex: false });
+      const itemId = `tool_${stream.idPrefix}_${toolCallId}`;
+      const existing = stream.tools.get(toolCallId) || {
         id: itemId,
-        turnId: turn?.turnId || null,
+        turnId: stream.turnId,
         kind: 'tool',
         toolCallId,
         title: update.title || 'Tool call',
@@ -300,7 +392,7 @@ export function createAcpHub({
         existing.additions = diffInfo.additions;
         existing.deletions = diffInfo.deletions;
         if (!existing.files.includes(diffInfo.path)) existing.files.push(diffInfo.path);
-        turn?.touchedFiles?.set(diffInfo.path, diffInfo);
+        stream.touchedFiles.set(diffInfo.path, diffInfo);
       }
       if (Array.isArray(update.locations)) {
         for (const loc of update.locations) {
@@ -309,30 +401,43 @@ export function createAcpHub({
           }
         }
       }
-      turn?.tools?.set(toolCallId, existing);
+      stream.tools.set(toolCallId, existing);
       updateTranscriptItem(localSessionId, { ...existing }, { touchIndex: false });
-      turn?.notifyProgress(`${existing.title} (${existing.status})`);
+      stream.notifyProgress?.(`${existing.title} (${existing.status})`);
+      handled = true;
     }
+
+    if (isBackground && handled) scheduleBackgroundFinalize(localSessionId);
   }
 
   function handleFileWritten(evt) {
     const turn = activeTurns.get(evt.localSessionId);
-    if (turn && turn.acceptingUpdates) {
-      if (turn.currentAssistantId) {
-        finalizeCurrentAssistant(turn, evt.localSessionId, turn.agentId, { flush: false, touchIndex: false });
+    let stream = null;
+    let isBackground = false;
+    if (turn) {
+      if (turn.acceptingUpdates && !loadingSessions.has(evt.localSessionId)) stream = turn;
+    } else if (!loadingSessions.has(evt.localSessionId) && sessionIsBound(evt.localSessionId)) {
+      // Post-turn background writes are legitimate for an already-bound idle session (#42).
+      stream = getBackgroundStream(evt.localSessionId, evt.agentId);
+      isBackground = true;
+    }
+    if (stream) {
+      if (stream.currentAssistantId) {
+        finalizeCurrentAssistant(stream, evt.localSessionId, stream.agentId, { flush: false, touchIndex: false });
       }
-      turn.touchedFiles.set(evt.path, {
+      closeOpenThought(stream, { flush: false, touchIndex: false });
+      stream.touchedFiles.set(evt.path, {
         path: evt.path,
         diff: evt.diff,
         additions: evt.additions,
         deletions: evt.deletions,
       });
-      const id = `edit_${turn.turnId}_${path.basename(evt.path)}`;
+      const id = `edit_${stream.idPrefix}_${path.basename(evt.path)}`;
       updateTranscriptItem(
         evt.localSessionId,
         {
           id,
-          turnId: turn.turnId,
+          turnId: stream.turnId,
           kind: 'tool',
           toolCallId: id,
           title: `Edited ${path.basename(evt.path)}`,
@@ -346,6 +451,7 @@ export function createAcpHub({
         },
         { touchIndex: false },
       );
+      if (isBackground) scheduleBackgroundFinalize(evt.localSessionId);
     }
     eventBus.push('session/file_written', {
       sessionId: evt.localSessionId,
@@ -400,6 +506,7 @@ export function createAcpHub({
       onChildExit: ({ agentId: exitedAgentId, affectedSessions }) => {
         agentMetaCache.delete(exitedAgentId || agentId);
         for (const sid of affectedSessions) {
+          finalizeBackgroundStream(sid);
           sessionRuntime.delete(sid);
         }
       },
@@ -535,12 +642,17 @@ export function createAcpHub({
       try {
         await conn.ensureStarted();
         if (conn.getCapabilities().loadSession) {
-          bound = await conn.loadSession({
-            acpSessionId: session.acpSessionId,
-            cwd: session.cwd,
-            localSessionId: session.sessionId,
-          });
-          loadedFromAgent = Boolean(bound);
+          loadingSessions.add(session.sessionId);
+          try {
+            bound = await conn.loadSession({
+              acpSessionId: session.acpSessionId,
+              cwd: session.cwd,
+              localSessionId: session.sessionId,
+            });
+            loadedFromAgent = Boolean(bound);
+          } finally {
+            loadingSessions.delete(session.sessionId);
+          }
         }
       } catch {
         bound = null;
@@ -691,6 +803,9 @@ export function createAcpHub({
       await Promise.race([turn.donePromise, new Promise((r) => setTimeout(r, 2000))]);
     }
 
+    // Close any post-turn background stream before the transcript is removed.
+    finalizeBackgroundStream(sessionId);
+
     eventBus.cancelSessionPermissions(sessionId, 'session deleted');
     if (agentId) {
       connections.get(agentId)?.terminalManager?.killAllForSession?.(sessionId);
@@ -808,6 +923,8 @@ export function createAcpHub({
     if (activeTurns.has(session.sessionId)) {
       throw new Error(`Session "${session.sessionId}" is currently busy`);
     }
+    // A new prompt supersedes any still-open post-turn background stream.
+    finalizeBackgroundStream(session.sessionId);
 
     const turnId = `turn_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
     const existingTranscript = sessionStore.readTranscript(session.sessionId);
@@ -841,6 +958,7 @@ export function createAcpHub({
     const effectiveModel = modelId || session.modelId || prefsStore.load().modelsByAgent[session.agentId] || null;
 
     const turn = {
+      idPrefix: turnId,
       turnId,
       sessionId: session.sessionId,
       agentId: session.agentId,
@@ -1288,6 +1406,9 @@ export function createAcpHub({
   }
 
   function close() {
+    for (const sessionId of Array.from(backgroundStreams.keys())) {
+      finalizeBackgroundStream(sessionId);
+    }
     sessionStore.flushAll?.();
     const closePromises = [];
     for (const rt of sessionRuntime.values()) {

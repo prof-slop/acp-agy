@@ -8,6 +8,105 @@ import { createAgentRegistry } from '../src/server/agent-registry.mjs';
 import { createEventBus } from '../src/server/event-bus.mjs';
 import { createAcpHub } from '../src/server/acp-hub.mjs';
 
+// Scripted ACP connection used by the #42 post-turn / session-load replay tests.
+// `emitRef.current` is the push function for the most recent `sendPrompt`, so a test can
+// deliver unsolicited `session/update` notifications after the prompt RPC has resolved.
+function makeScriptedMockAgent({ replayOnLoad = false } = {}) {
+  const emitRef = { current: null };
+  let seq = 1;
+  const meta = () => ({
+    currentModeId: 'default',
+    currentModelId: 'mock-sonnet',
+    modes: [{ id: 'default', name: 'Ask' }],
+    models: [{ id: 'mock-sonnet', name: 'Mock Sonnet' }],
+    configOptions: [],
+  });
+  const factory = (opts) => {
+    const acpToLocal = new Map();
+    const connection = {
+      sessionMeta: new Map(),
+      acpToLocalSession: acpToLocal,
+      getStatus: () => ({ agentId: opts.agent.id, state: 'ready', pid: 1234, lastError: null }),
+      getCapabilities: () => ({ loadSession: true, sessionCapabilities: {} }),
+      ensureStarted: async () => ({ agentInfo: { name: 'Mock' }, agentCapabilities: { loadSession: true } }),
+      createSession: async ({ localSessionId } = {}) => {
+        const acpSessionId = `acp_${seq++}`;
+        if (localSessionId) acpToLocal.set(acpSessionId, localSessionId);
+        connection.sessionMeta.set(acpSessionId, meta());
+        return { acpSessionId, ...meta() };
+      },
+      loadSession: async ({ acpSessionId, localSessionId } = {}) => {
+        if (localSessionId) acpToLocal.set(acpSessionId, localSessionId);
+        connection.sessionMeta.set(acpSessionId, meta());
+        if (replayOnLoad) {
+          const push = (update) => opts.onSessionUpdate({ acpSessionId, localSessionId, agentId: opts.agent.id, update });
+          push({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Replayed load thought' } });
+          push({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Replayed load answer' } });
+          push({
+            sessionUpdate: 'tool_call',
+            toolCallId: 'tc_load_replay',
+            title: 'Replayed load tool',
+            kind: 'read',
+            status: 'completed',
+          });
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        return { acpSessionId, ...meta() };
+      },
+      setMode: async () => ({ ok: true }),
+      setModel: async () => ({ ok: true }),
+      sendPrompt: async ({ acpSessionId }) => {
+        const localSessionId = acpToLocal.get(acpSessionId);
+        const push = (update) => opts.onSessionUpdate({ acpSessionId, localSessionId, agentId: opts.agent.id, update });
+        emitRef.current = push;
+        push({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Interim thought' } });
+        push({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Interim answer' } });
+        return { stopReason: 'end_turn' };
+      },
+      close: () => {},
+    };
+    return connection;
+  };
+  return { factory, emitRef };
+}
+
+function makeScriptedEnv({ replayOnLoad = false } = {}) {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'acp-scripted-'));
+  const repo = path.join(dataDir, 'repo');
+  writeFileSync(
+    path.join(dataDir, 'agents.json'),
+    JSON.stringify({
+      agents: [{ id: 'mock-a', name: 'Mock A', command: process.execPath, args: [path.resolve('test/mock-acp-agent.mjs')] }],
+    }),
+  );
+  const prefsStore = createPrefsStore(dataDir);
+  prefsStore.save({ agent: 'mock-a', mode: 'ask' });
+  const workspaceStore = createWorkspaceStore(dataDir, prefsStore, repo);
+  const sessionStore = createSessionStore(dataDir);
+  const agentRegistry = createAgentRegistry({ pluginRoot: path.resolve('.'), dataDir });
+  const eventBus = createEventBus();
+  const scripted = makeScriptedMockAgent({ replayOnLoad });
+  const hub = createAcpHub({
+    prefsStore,
+    workspaceStore,
+    sessionStore,
+    agentRegistry,
+    eventBus,
+    connectionFactory: scripted.factory,
+  });
+  return {
+    dataDir,
+    repo,
+    prefsStore,
+    workspaceStore,
+    sessionStore,
+    agentRegistry,
+    eventBus,
+    hub,
+    emitRef: scripted.emitRef,
+  };
+}
+
 function makeTestEnv() {
   const dataDir = mkdtempSync(path.join(os.tmpdir(), 'acp-hub-'));
   const repoA = path.join(dataDir, 'repo-a');
@@ -1014,5 +1113,163 @@ test('startTurn ignores session/load replay updates before sendPrompt while keep
     if (hub2) await hub2.close();
     await hub1.close();
     rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('post-turn background session/update chunks are accepted, persisted, streamed, and finalized (#42)', async () => {
+  const env = makeScriptedEnv();
+  const { hub, eventBus, sessionStore, emitRef } = env;
+  try {
+    const first = await hub.delegatePrompt({ prompt: 'start background work', waitSec: 5 });
+    assert.equal(first.status, 'completed');
+    assert.equal(first.responseText, 'Interim answer');
+    assert.ok(emitRef.current, 'sendPrompt should expose a session/update emitter');
+
+    const seqBefore = eventBus.getSeq();
+    // The prompt RPC has resolved (stopReason: end_turn) and the session is now idle.
+    emitRef.current({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Background thought' } });
+    emitRef.current({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Background answer' } });
+    emitRef.current({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'tc_bg',
+      title: 'Background tool',
+      kind: 'read',
+      status: 'in_progress',
+    });
+    emitRef.current({ sessionUpdate: 'tool_call_update', toolCallId: 'tc_bg', status: 'completed' });
+    emitRef.current({ sessionUpdate: 'usage_update', used: 10, size: 100, cost: { amount: 0, currency: 'USD' } });
+
+    const transcript = sessionStore.readTranscript(first.sessionId);
+    const thought = transcript.find((i) => i.kind === 'thought' && i.text === 'Background thought');
+    assert.ok(thought, 'post-turn thought must be persisted');
+    assert.equal(thought.streaming, false, 'post-turn thought must be finalized');
+    const assistant = transcript.find((i) => i.kind === 'assistant' && i.text === 'Background answer');
+    assert.ok(assistant, 'post-turn assistant message must be persisted');
+    assert.equal(assistant.streaming, false, 'post-turn assistant message must be finalized');
+    const tool = transcript.find((i) => i.toolCallId === 'tc_bg');
+    assert.ok(tool, 'post-turn tool_call must be persisted');
+    assert.equal(tool.status, 'completed', 'tool_call_update must be applied');
+    assert.equal(transcript.some((i) => i.streaming === true), false, 'no transcript item may stay streaming after finalize');
+
+    const events = (await hub.poll({ afterSeq: seqBefore, timeoutMs: 60, viewId: 'bg' })).events;
+    assert.ok(
+      events.some((e) => e.type === 'session/delta' && e.payload.kind === 'thought' && e.payload.delta === 'Background thought'),
+      'post-turn thought delta must stream to the UI',
+    );
+    assert.ok(
+      events.some((e) => e.type === 'session/delta' && e.payload.kind === 'assistant' && e.payload.delta === 'Background answer'),
+      'post-turn assistant delta must stream to the UI',
+    );
+    assert.ok(
+      events.some((e) => e.type === 'session/item' && e.payload.item?.toolCallId === 'tc_bg'),
+      'post-turn tool item must stream to the UI',
+    );
+
+    const read = hub.readSession({ sessionId: first.sessionId });
+    assert.ok(read.turns.some((i) => i.text === 'Background answer'), 'acp_read_session must see post-turn content');
+
+    await hub.close();
+    const diskStore = createSessionStore(env.dataDir);
+    const disk = diskStore.readTranscript(first.sessionId);
+    assert.ok(
+      disk.some((i) => i.kind === 'assistant' && i.text === 'Background answer' && i.streaming === false),
+      'post-turn content must be flushed to disk',
+    );
+  } finally {
+    await hub.close();
+    rmSync(env.dataDir, { recursive: true, force: true });
+  }
+});
+
+test('openSession suppresses session/load replay updates for idle sessions while keeping them bound (#42)', async () => {
+  const env = makeScriptedEnv();
+  const { hub, sessionStore } = env;
+  let hub2 = null;
+  try {
+    const first = await hub.delegatePrompt({ prompt: 'initial turn', waitSec: 5 });
+    assert.equal(first.status, 'completed');
+    await hub.close();
+
+    const bus2 = createEventBus();
+    const scripted2 = makeScriptedMockAgent({ replayOnLoad: true });
+    hub2 = createAcpHub({
+      prefsStore: env.prefsStore,
+      workspaceStore: env.workspaceStore,
+      sessionStore,
+      agentRegistry: env.agentRegistry,
+      eventBus: bus2,
+      connectionFactory: scripted2.factory,
+    });
+
+    const seqBefore = bus2.getSeq();
+    const opened = await hub2.openSession(first.sessionId, { focus: true });
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.ok(opened.transcript.some((i) => i.kind === 'user' && i.text.includes('initial turn')));
+    const transcript = sessionStore.readTranscript(first.sessionId);
+    assert.equal(transcript.some((i) => i.text?.includes('Replayed load')), false, 'replayed chunks must not leak');
+    assert.equal(transcript.some((i) => i.toolCallId === 'tc_load_replay'), false, 'replayed tool_call must not leak');
+
+    const events = (await hub2.poll({ afterSeq: seqBefore, timeoutMs: 50, viewId: 'replay' })).events;
+    assert.equal(
+      events.some((e) => e.type === 'session/delta' && String(e.payload.delta || '').includes('Replayed load')),
+      false,
+      'replayed chunks must not stream to the UI',
+    );
+  } finally {
+    if (hub2) await hub2.close();
+    await hub.close();
+    rmSync(env.dataDir, { recursive: true, force: true });
+  }
+});
+
+test('pending post-turn streams finalize on next turn, delete, and hub close (#42)', async () => {
+  const env = makeScriptedEnv();
+  const { hub, eventBus, sessionStore, emitRef } = env;
+  try {
+    const first = await hub.delegatePrompt({ prompt: 'first turn', waitSec: 5 });
+    assert.equal(first.status, 'completed');
+    const sessionId = first.sessionId;
+
+    // 1. A subsequent turn must close a pending background thought.
+    emitRef.current({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Pending before next turn' } });
+    let transcript = sessionStore.readTranscript(sessionId);
+    let pending = transcript.find((i) => i.text === 'Pending before next turn');
+    assert.ok(pending);
+    assert.equal(pending.streaming, true, 'background stream should still be open before next turn');
+
+    await hub.sendUserPrompt({ sessionId, text: 'second turn' });
+    await hub.waitForTurn({ sessionId, waitSec: 5 });
+    transcript = sessionStore.readTranscript(sessionId);
+    pending = transcript.find((i) => i.text === 'Pending before next turn');
+    assert.equal(pending.streaming, false, 'starting the next turn must finalize the pending stream');
+
+    // 2. deleteSession must emit a finalized item before removing local history.
+    emitRef.current({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Pending before delete' } });
+    const seqBeforeDelete = eventBus.getSeq();
+    await hub.deleteSession(sessionId, { localOnly: true });
+    const deleteEvents = (await hub.poll({ afterSeq: seqBeforeDelete, timeoutMs: 50, viewId: 'delete' })).events;
+    const finalized = deleteEvents.find(
+      (e) => e.type === 'session/item' && e.payload.item?.text === 'Pending before delete',
+    );
+    assert.ok(finalized, 'delete must finalize the pending thought before dropping it');
+    assert.equal(finalized.payload.item.streaming, false);
+
+    // 3. close() must finalize and flush a pending stream to disk.
+    const created = await hub.createSession({ agentId: 'mock-a', cwd: env.repo, focus: true });
+    const secondSessionId = created.session.sessionId;
+    await hub.sendUserPrompt({ sessionId: secondSessionId, text: 'third turn' });
+    await hub.waitForTurn({ sessionId: secondSessionId, waitSec: 5 });
+    emitRef.current({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Pending at close' } });
+    await hub.close();
+
+    const diskStore = createSessionStore(env.dataDir);
+    const disk = diskStore.readTranscript(secondSessionId);
+    const closedPending = disk.find((i) => i.text === 'Pending at close');
+    assert.ok(closedPending, 'pending stream must be flushed on close');
+    assert.equal(closedPending.streaming, false, 'close must finalize streaming items');
+  } finally {
+    await hub.close();
+    rmSync(env.dataDir, { recursive: true, force: true });
   }
 });
