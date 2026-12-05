@@ -166,3 +166,63 @@ Today four friction points get in the way of that workflow:
    - `Composer`: renders Effort pill only when options exist, opens keyboard-navigable menu, calls `onSelectEffort(configId, value)`.
    - `Transcript`: collapses multi-tool groups by default, keeps single tool ungrouped, auto-expands failed tool group once; `ThoughtRow` auto-scrolls while live, unpins on scroll-up with `↓ Follow`, never fights manual collapse/expand, and auto-collapses from live mode when streaming ends.
 4. Optional visual smoke check via `npm run dogfood:ui` in both Light and Dark themes at 380 px width.
+
+---
+
+## 8. Additional UI Polish Findings (Review — 2026-12-05)
+
+> **Scope note:** These findings come from a visual review of the current pane (`npm run dogfood:ui`, 360 px, Light + Dark) and are **follow-up recommendations, not part of the scope in §5**. They are written to be compatible with §5 so they can land after it without rework. Items are ordered by impact-to-effort.
+
+### 8.1 Observations from the current build
+
+- **Flat hierarchy:** The thought summary (`Thought for 1s`), the tool row, and the agent reply all read at a similar visual weight, so the answer — the thing the user came for — does not stand out.
+- **Thought summary affordance:** The `▸` marker before `Thought for Ns` renders as a tiny dot at 12 px `--fg-3` and reads like a stray character rather than a disclosure control (superseded in part by §5.4's `.thought-card`, but the header contrast still matters).
+- **Session title truncation:** Prompt-derived titles (e.g. `Summarize the repo architectu…`) truncate early and carry no agent/model identity (addressed by §5.1 tabs).
+- **Empty state:** Centered in a large void with no actionable next step; the agent's advertised commands (`/review`, `/test`) are invisible until the user types `/`.
+- **Pill uniformity:** Agent, Model, and Mode pills share identical styling, so the primary choice (Agent) does not lead; adding the Effort pill (§5.2) makes the row denser still.
+- **Radius drift:** Corner radii vary between 7 / 9 / 12 / 13 px across `.session-trigger`, `.tool-group`, `.user-bubble`, `.composer-card`.
+- **Reduced motion is partial:** `@media (prefers-reduced-motion: reduce)` only covers `.tool-spinner`; pulsing `.dot.busy` and the new streaming dots in §5.4 are not covered.
+- **Light-theme contrast:** `--fg-3` (`#6b7280`) on `--color-background-secondary` (`#f6f7f9`) is borderline for WCAG AA at the 11–12 px sizes used for thought summaries, timestamps, and pill labels.
+- **Mock agent coverage:** `test/mock-acp-agent.mjs` emits one short thought and one tool call, so tool bursts, long thought streams, failed tools, and effort options cannot be checked visually in dogfood mode.
+
+### 8.2 Recommendations
+
+**P1 — Reading hierarchy (highest impact)**
+- Give the agent reply the strongest contrast (`--fg`, 13–13.5 px, `line-height ≈ 1.55`); keep thoughts and tools a step down (`--fg-3`, 12 px).
+- Add a faint per-turn attribution line above each agent reply (e.g. `Opus · 4s`), so model provenance stays visible in the transcript once multiple model tabs exist (§5.1). Host hover actions (copy, `↗ Send to Gemini`, `+ Attach`) on that line instead of floating buttons.
+- Spacing rhythm: tighten spacing *within* a turn (user → thought → tools → reply, ~6–8 px) and widen it *between* turns (~18–20 px) so each exchange reads as one unit.
+
+**P1 — Empty state that leads somewhere**
+- Render 2–3 starter chips under the empty-state copy, sourced from the agent's advertised `commands` (already in `agentCaps[...].commands`), falling back to generic prompts (`Explain this repo`, `Review current diff`). Clicking inserts into the composer, never auto-sends.
+- Anchor the empty state toward the lower third (near the composer) rather than dead center.
+
+**P2 — Tool rows**
+- Prefix each tool title with a small kind glyph (`read`, `edit`, `execute`, `search`, `fetch`) for shape-based scanning in the narrow pane.
+- Path rendering: emphasize the basename in `--fg`, dim the directory, and middle-ellipsize long paths so the filename never truncates away.
+- Show elapsed duration (`0.3s`) beside the `✓` on completed tools; give failed rows a subtle danger-tinted background in addition to the existing red title.
+
+**P2 — Composer**
+- Visual priority inside `.composer-pills`: Agent pill at full contrast; Model / Mode / Effort quieter (`--fg-3` text, no border until hover) so the row stays light with four pills.
+- Make the idle send button visibly distinct between *empty* (muted) and *ready* (`--accent` fill) states, rather than relying on `disabled` opacity alone. (The existing `.send-btn.stop` swap while running should be kept.)
+- Shorten the placeholder after the first turn (`Reply to <Agent>…`); the `@` / `/` hint is only needed until the user has seen it.
+
+**P3 — Top bar**
+- Reduce height to ~36 px with a single hairline bottom border to reclaim vertical space in the pane.
+- Make the `.ws-chip` dot meaningful: distinct colors for `synced` / `pinned` / manual, explained in the chip's `title` tooltip.
+
+**P3 — System polish**
+- Normalize radii to a 3-step scale (6 / 10 / 14 px) via CSS custom properties.
+- Reserve `--accent` for focus rings and the primary action only.
+- Extend the reduced-motion media query to `.dot.busy` pulses and the §5.4 streaming indicators.
+- Nudge light-theme `--fg-3` usage at ≤ 12 px toward `--fg-2`, or darken the token, to clear AA.
+
+**Test fixture (enables visual review of §5 and §8)**
+- Extend `test/mock-acp-agent.mjs` with prompt triggers such as `[tools:N]` (N consecutive tool calls), `[think:long]` (multi-second chunked thought stream), `[fail]` (a failed tool call), and advertise a `thought_level` `configOption` so tool groups, the thought streamer, and the Effort pill can be exercised in `npm run dogfood:ui`.
+
+### 8.3 Suggested order
+
+1. Mock agent triggers (unblocks visual verification of everything else).
+2. P1 reading hierarchy + per-turn attribution.
+3. P1 empty-state starter chips.
+4. P2 tool row and composer refinements.
+5. P3 top bar and system polish.
