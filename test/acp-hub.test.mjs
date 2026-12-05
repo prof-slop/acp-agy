@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createPrefsStore, createSessionStore, createWorkspaceStore } from '../src/server/stores.mjs';
@@ -246,6 +246,9 @@ test('delegatePrompt returns running after bounded waitSec and waitForTurn finis
     assert.equal(first.status, 'running');
     assert.ok(first.sessionId);
     assert.ok(first.turnId);
+    const waitInfo = ctx.hub.getTurnWaitInfo(first.sessionId, first.turnId);
+    assert.ok(waitInfo.stateFile.startsWith(path.join(ctx.dataDir, 'turns')));
+    assert.equal(waitInfo.seq, 1);
 
     const final = await ctx.hub.waitForTurn({
       sessionId: first.sessionId,
@@ -264,6 +267,32 @@ test('delegatePrompt returns running after bounded waitSec and waitForTurn finis
   } finally {
     ctx.cleanup();
   }
+});
+
+test('turn journal records permission block, resume sequence, and terminal completion', async () => {
+  const ctx = makeTestEnv();
+  try {
+    ctx.eventBus.markPollerSeen('journal-test');
+    const started = await ctx.hub.delegatePrompt({ prompt: '[ask]', waitSec: 0 });
+    let permission;
+    for (let i = 0; i < 40 && !permission; i += 1) {
+      permission = ctx.eventBus.listPendingPermissions()[0];
+      if (!permission) await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.ok(permission);
+    const file = ctx.hub.getTurnWaitInfo(started.sessionId, started.turnId).stateFile;
+    let state = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(state.status, 'needs_permission');
+    assert.equal(state.permission.id, permission.permissionId);
+    ctx.eventBus.respondPermission(permission.permissionId, { outcome: 'selected', optionId: 'allow_once' });
+    for (let i = 0; i < 40; i += 1) {
+      state = JSON.parse(readFileSync(file, 'utf8'));
+      if (state.status === 'completed') break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(state.status, 'completed');
+    assert.ok(state.seq >= 4);
+  } finally { ctx.cleanup(); }
 });
 
 test('poll detects active-workspace.json changes and emits workspace/changed unless pinned', async () => {

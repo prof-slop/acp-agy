@@ -87,7 +87,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             cwd: { type: 'string', description: 'Optional working directory override (scoped to this call).' },
             sessionId: { type: 'string', description: 'Optional existing session ID to continue.' },
             newSession: { type: 'boolean', description: 'Force starting a fresh session instead of reusing the active idle pane session.' },
-            waitSec: { type: 'number', description: 'Bounded wait window in seconds (default 45, max 120; pass 0 for immediate fire-and-return with status "running"). If still running, call acp_wait.' },
+            waitSec: { type: 'number', description: 'Bounded wait window in seconds (default 45, max 300; pass 0 for immediate fire-and-return with status "running"). Use the returned waitCmd for a zero-token background wakeup.' },
             stageOnly: { type: 'boolean', description: 'Stage the text into the target tab composer without starting a turn.' },
             queueIfBusy: { type: 'boolean', description: 'If the target tab is currently busy, queue this prompt to run automatically when the active turn finishes.' },
           },
@@ -103,7 +103,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
           properties: {
             sessionId: { type: 'string' },
             turnId: { type: 'string' },
-            waitSec: { type: 'number', description: 'Bounded wait window in seconds (default 45, max 120; pass 0 to check status immediately without waiting).' },
+            waitSec: { type: 'number', description: 'Bounded wait window in seconds (default 45, max 300; pass 0 to check status immediately without waiting).' },
           },
           required: ['sessionId'],
         },
@@ -411,17 +411,27 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       }
 
       if (name === 'acp_delegate') {
-        const result = await hub.delegatePrompt(args);
+        let result = await hub.delegatePrompt(args);
+        let waiterText = '';
+        if (['running', 'needs_permission'].includes(result.status) && result.sessionId && result.turnId) {
+          const waitInfo = hub.getTurnWaitInfo?.(result.sessionId, result.turnId);
+          if (waitInfo) {
+            result = { ...result, ...waitInfo };
+            waiterText = `\n\nWaiter: ${waitInfo.waitCmd}`;
+          }
+        }
         const text =
           result.status === 'completed'
             ? result.responseText || '(Completed with no text output)'
             : result.status === 'running'
-              ? `Delegated turn ${result.turnId} on session ${result.sessionId} is still running. Call acp_wait({ sessionId: "${result.sessionId}", turnId: "${result.turnId}" }) to continue waiting.\n\nPartial output:\n${result.partialOutput || '(none yet)'}`
+              ? `Delegated turn ${result.turnId} on session ${result.sessionId} is still running. Use the returned waiter command for a zero-token wakeup, or acp_wait as a fallback.\n\nPartial output:\n${result.partialOutput || '(none yet)'}${waiterText}`
               : result.status === 'staged'
                 ? `Staged draft in composer for session ${result.sessionId} (no turn started).`
                 : result.status === 'queued'
                   ? `Queued follow-up #${result.queuePosition} on busy session ${result.sessionId}; it will start automatically when the active turn finishes.`
-                  : result.error || `Delegation ended with status: ${result.status}`;
+                  : result.status === 'needs_permission'
+                    ? `Turn ${result.turnId} on session ${result.sessionId} needs permission. Approve it in the ACP pane, then run the waiter again.\n\nWaiter: ${result.waitCmd || '(unavailable)'}`
+                    : result.error || `Delegation ended with status: ${result.status}`;
         return {
           isError: result.status === 'error' ? true : undefined,
           content: [{ type: 'text', text }],
@@ -430,12 +440,22 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       }
 
       if (name === 'acp_wait') {
-        const result = await hub.waitForTurn(args);
+        let result = await hub.waitForTurn(args);
+        let waiterText = '';
+        if (['running', 'needs_permission'].includes(result.status) && result.sessionId && result.turnId) {
+          const waitInfo = hub.getTurnWaitInfo?.(result.sessionId, result.turnId);
+          if (waitInfo) {
+            result = { ...result, ...waitInfo };
+            waiterText = `\n\nWaiter: ${waitInfo.waitCmd}`;
+          }
+        }
         const text =
           result.status === 'completed'
             ? result.responseText || '(Completed with no text output)'
             : result.status === 'running'
-              ? `Turn ${result.turnId} on session ${result.sessionId} is still running.\n\nPartial output:\n${result.partialOutput || '(none yet)'}`
+              ? `Turn ${result.turnId} on session ${result.sessionId} is still running.\n\nPartial output:\n${result.partialOutput || '(none yet)'}${waiterText}`
+              : result.status === 'needs_permission'
+                ? `Turn ${result.turnId} on session ${result.sessionId} needs permission. Approve it in the ACP pane, then run the waiter again.\n\nWaiter: ${result.waitCmd || '(unavailable)'}`
               : result.error || `Wait ended with status: ${result.status}`;
         return {
           isError: result.status === 'error' ? true : undefined,

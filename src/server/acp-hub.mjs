@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { AcpConnection, extractEffortOption, extractSessionMeta } from './acp-connection.mjs';
 import { computeUnifiedDiff, isPathWithinRoots } from './fs-terminal.mjs';
+import { createTurnJournal } from './turn-journal.mjs';
 
 function makeTitleFromText(text) {
   const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
@@ -39,6 +40,9 @@ function extractToolDiff(content) {
   return null;
 }
 
+const SERVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const shellQuote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;
+
 export function createAcpHub({
   prefsStore,
   workspaceStore,
@@ -47,7 +51,10 @@ export function createAcpHub({
   eventBus,
   connectionFactory,
   backgroundIdleMs,
+  dataDir,
+  turnJournalOptions,
 } = {}) {
+  const turnJournal = createTurnJournal(dataDir || prefsStore?.dataDir || process.env.ACP_AGY_DATA_DIR || process.env.PLUGIN_DATA || path.join(process.cwd(), '.data'), turnJournalOptions);
   const connections = new Map();
   const agentMetaCache = new Map();
   const activeTurns = new Map();
@@ -568,6 +575,20 @@ export function createAcpHub({
           onHeadlessPermissionBlocked: (reason) => {
             if (turn) {
               turn.headlessBlockedReason = reason;
+            }
+          },
+          onPermissionRequested: (permission) => {
+            if (turn && permission?.id) {
+              turn.status = 'needs_permission';
+              turn.pendingPermission = permission;
+              turnJournal.writePermission(turn, permission);
+            }
+          },
+          onPermissionResolved: (permissionId) => {
+            if (turn?.pendingPermission?.id === permissionId) {
+              turn.pendingPermission = null;
+              turn.status = 'running';
+              turnJournal.writeRunning(turn);
             }
           },
         };
@@ -1281,6 +1302,8 @@ export function createAcpHub({
       },
     };
 
+    turnJournal.writeRunning(turn);
+
     activeTurns.set(session.sessionId, turn);
     eventBus.push('turn/started', {
       sessionId: session.sessionId,
@@ -1375,6 +1398,13 @@ export function createAcpHub({
         } else {
           sessionStore.flushTranscript?.(session.sessionId);
           sessionStore.update(session.sessionId, {});
+        }
+        if (turn.status === 'needs_permission') {
+          if (!turn.pendingPermission) {
+            turnJournal.writePermission(turn, { id: `blocked_${turnId}`, title: turn.headlessBlockedReason || turn.error, kind: 'other' });
+          }
+        } else {
+          turnJournal.writeTerminal(turn, turn.status);
         }
         activeTurns.delete(session.sessionId);
         const result = buildTurnResult(turn);
@@ -1497,7 +1527,7 @@ export function createAcpHub({
     }
     const parsed = Number(waitSec);
     const effectiveSec = Number.isFinite(parsed) && parsed > 0 ? parsed : 45;
-    const clampedMs = Math.max(100, Math.min(120_000, effectiveSec * 1000));
+    const clampedMs = Math.max(100, Math.min(300_000, effectiveSec * 1000));
     if (typeof onProgress === 'function') turn.progressListeners.add(onProgress);
     let timer = null;
     try {
@@ -1821,6 +1851,7 @@ export function createAcpHub({
 
   function close() {
     closed = true;
+    turnJournal.markServerExited();
     stagedDrafts.clear();
     queuedPrompts.clear();
     for (const sessionId of Array.from(backgroundStreams.keys())) {
@@ -1883,6 +1914,15 @@ export function createAcpHub({
     poll,
     setWorkspaceOverride,
     getRuntimeModelForTest,
+    getTurnWaitInfo(sessionId, turnId) {
+      const turn = activeTurns.get(sessionId);
+      const done = lastTurnResults.get(sessionId);
+      const target = turn?.turnId === turnId ? turn : done?.turnId === turnId ? done : null;
+      if (!target) return null;
+      const stateFile = turnJournal.stateFile(turnId);
+      const seq = target.journalSeq || turnJournal.currentSeq(turnId);
+      return { stateFile, seq, waitCmd: `node ${shellQuote(path.join(SERVER_ROOT, 'scripts', 'acp-wait.mjs'))} --file ${shellQuote(stateFile)}${target.status === 'needs_permission' ? ` --after-seq ${seq}` : ''}` };
+    },
     close,
   };
 }

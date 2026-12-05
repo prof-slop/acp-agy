@@ -68,7 +68,7 @@ if (isMain) {
   const sessionStore = createSessionStore(dataDir);
   const agentRegistry = createAgentRegistry({ pluginRoot: PLUGIN_ROOT, dataDir });
   const eventBus = createEventBus();
-  const hub = createAcpHub({ prefsStore, workspaceStore, sessionStore, agentRegistry, eventBus });
+  const hub = createAcpHub({ prefsStore, workspaceStore, sessionStore, agentRegistry, eventBus, dataDir });
   const sseServer = createSseServer({ hub, eventBus });
   try {
     await sseServer.start();

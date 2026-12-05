@@ -44,6 +44,7 @@ async function setupServer() {
     dir,
     repo,
     hub,
+    eventBus,
     workspaceStore,
     sessionStore,
     client,
@@ -66,6 +67,7 @@ test('MCP server exposes 5 model-visible tools, 12 app-only tools, and single UI
       modelTools.map((t) => t.name).sort(),
       ['acp_delegate', 'acp_list_agents', 'acp_read_session', 'acp_wait', 'open_acp'],
     );
+    assert.match(tools.find((t) => t.name === 'acp_wait').inputSchema.properties.waitSec.description, /max 300/);
     assert.equal(appOnlyTools.length, 12);
 
     const uiTools = tools.filter((t) => t._meta?.ui?.resourceUri);
@@ -82,6 +84,17 @@ test('MCP server exposes 5 model-visible tools, 12 app-only tools, and single UI
   } finally {
     await ctx.cleanup();
   }
+});
+
+test('acp_delegate returns exact waiter command when headless permission blocks a turn', async () => {
+  const ctx = await setupServer();
+  try {
+    const result = await ctx.client.callTool({ name: 'acp_delegate', arguments: { prompt: '[ask]', waitSec: 5 } });
+    assert.equal(result.structuredContent.status, 'needs_permission');
+    assert.ok(result.structuredContent.stateFile.startsWith(path.join(ctx.dir, 'turns')));
+    assert.match(result.structuredContent.waitCmd, new RegExp(`--after-seq ${result.structuredContent.seq}`));
+    assert.match(result.content[0].text, /Waiter: node/);
+  } finally { await ctx.cleanup(); }
 });
 
 test('MCP server tools handle open_acp, delegation, file search, poll, and CoercingStdioServerTransport helper', async () => {
@@ -192,6 +205,10 @@ test('acp_delegate and acp_wait do not emit noisy progress notifications and sup
     assert.equal(fireRes.structuredContent.status, 'running');
     assert.ok(fireRes.structuredContent.sessionId);
     assert.ok(fireRes.structuredContent.turnId);
+    assert.ok(fireRes.structuredContent.stateFile.startsWith(path.join(ctx.dir, 'turns')));
+    assert.match(fireRes.structuredContent.waitCmd, /acp-wait\.mjs/);
+    assert.match(fireRes.content[0].text, new RegExp(fireRes.structuredContent.stateFile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(fireRes.content[0].text, /Waiter: node/);
     assert.ok(elapsed < 250, `Expected immediate return for waitSec: 0, took ${elapsed}ms`);
     assert.equal(delegateProgress.length, 0, 'acp_delegate must not emit noisy notifications/progress');
 
@@ -224,6 +241,35 @@ test('acp_delegate and acp_wait do not emit noisy progress notifications and sup
   } finally {
     await ctx.cleanup();
   }
+});
+
+test('acp_wait exposes exact waiter paths and after-seq command for pending permissions', async () => {
+  const ctx = await setupServer();
+  try {
+    ctx.eventBus.markPollerSeen('permission-wait-test');
+    const first = await ctx.client.callTool({ name: 'acp_delegate', arguments: { prompt: '[ask]', waitSec: 0 } });
+    assert.equal(first.structuredContent.status, 'running');
+    let permission;
+    for (let i = 0; i < 50 && !permission; i += 1) {
+      permission = ctx.eventBus.listPendingPermissions()[0];
+      if (!permission) await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(permission);
+    const pending = await ctx.client.callTool({
+      name: 'acp_wait',
+      arguments: { sessionId: first.structuredContent.sessionId, turnId: first.structuredContent.turnId, waitSec: 0 },
+    });
+    assert.equal(pending.structuredContent.status, 'needs_permission');
+    assert.ok(pending.structuredContent.stateFile.startsWith(path.join(ctx.dir, 'turns')));
+    assert.match(pending.structuredContent.waitCmd, new RegExp(`--after-seq ${pending.structuredContent.seq}`));
+    assert.match(pending.content[0].text, /Waiter: node/);
+    ctx.eventBus.respondPermission(permission.permissionId, { outcome: 'selected', optionId: 'allow_once' });
+    const resumed = await ctx.client.callTool({
+      name: 'acp_wait',
+      arguments: { sessionId: first.structuredContent.sessionId, turnId: first.structuredContent.turnId, waitSec: 5 },
+    });
+    assert.equal(resumed.structuredContent.status, 'completed');
+  } finally { await ctx.cleanup(); }
 });
 
 test('acp_list_agents reports Open tabs with sessionId, status, title, and Other workspace sessions (#65)', async () => {

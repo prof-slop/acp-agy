@@ -150,6 +150,8 @@ export class AcpConnection {
       policy: ctx.policy || 'ask',
       isDelegated: Boolean(ctx.isDelegated),
       onHeadlessPermissionBlocked: ctx.onHeadlessPermissionBlocked || null,
+      onPermissionRequested: ctx.onPermissionRequested || null,
+      onPermissionResolved: ctx.onPermissionResolved || null,
     };
   }
 
@@ -172,18 +174,22 @@ export class AcpConnection {
           });
           return false;
         }
-        const { promise } = this.eventBus.enqueuePermission({
+        const permissionTitle = 'Allow write outside workspace?';
+        const permissionKind = 'edit';
+        const { permissionId, promise } = this.eventBus.enqueuePermission({
           sessionId: ctx.sessionId,
           agentId: this.agent?.id,
-          title: `Allow write outside workspace?`,
-          kind: 'edit',
+          title: permissionTitle,
+          kind: permissionKind,
           detail: `Target: ${info.path}\nResolved: ${info.resolvedPath}`,
           options: [
             { optionId: 'allow_once', name: 'Allow write', kind: 'allow_once' },
             { optionId: 'reject_once', name: 'Deny', kind: 'reject_once' },
           ],
         });
+        if (typeof ctx.onPermissionRequested === 'function') ctx.onPermissionRequested({ id: permissionId, title: permissionTitle, kind: permissionKind });
         const decision = await promise;
+        if (typeof ctx.onPermissionResolved === 'function') ctx.onPermissionResolved(permissionId);
         return decision?.outcome === 'selected' && decision.optionId === 'allow_once';
       },
       onFileWritten: (evt) => {
@@ -249,7 +255,7 @@ export class AcpConnection {
           return { outcome: { outcome: 'cancelled' } };
         }
 
-        const { promise } = this.eventBus.enqueuePermission({
+        const { permissionId, promise } = this.eventBus.enqueuePermission({
           sessionId: ctx.sessionId,
           agentId: this.agent?.id,
           title,
@@ -261,7 +267,9 @@ export class AcpConnection {
             kind: o.kind || 'allow_once',
           })),
         });
+        if (typeof ctx.onPermissionRequested === 'function') ctx.onPermissionRequested({ id: permissionId, title, kind });
         const decision = await promise;
+        if (typeof ctx.onPermissionResolved === 'function') ctx.onPermissionResolved(permissionId);
         if (decision?.outcome === 'selected' && decision.optionId) {
           return { outcome: { outcome: 'selected', optionId: decision.optionId } };
         }

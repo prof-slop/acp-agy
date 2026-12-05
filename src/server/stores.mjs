@@ -230,7 +230,7 @@ export function createPrefsStore(dataDir, { onDiskRead } = {}) {
     return next;
   }
 
-  return { load, save };
+  return { load, save, dataDir };
 }
 
 export function createWorkspaceStore(
