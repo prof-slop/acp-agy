@@ -99,6 +99,7 @@ export function TopBar({
 }: TopBarProps) {
   const [openMenu, setOpenMenu] = useState<'sessions' | 'workspace' | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmTabDeleteId, setConfirmTabDeleteId] = useState<string | null>(null);
   const [manualPath, setManualPath] = useState(workspace.cwd);
   const barRef = useRef<HTMLElement | null>(null);
 
@@ -136,6 +137,25 @@ export function TopBar({
     return () => document.removeEventListener('mousedown', onDocClick);
   }, [openMenu]);
 
+  // Inline tab delete confirmation cancels on Escape or an outside click (#56).
+  useEffect(() => {
+    if (!confirmTabDeleteId) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (barRef.current && !barRef.current.contains(e.target as Node)) {
+        setConfirmTabDeleteId(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setConfirmTabDeleteId(null);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [confirmTabDeleteId]);
+
   const runningIds = new Set(backgroundRuns.map((r) => r.sessionId));
   const wsName = basename(workspace.cwd);
   const visibleTabs = selectVisibleTabs(sessions, activeSession, workspace.conversationId);
@@ -153,18 +173,53 @@ export function TopBar({
             const label = formatTabLabel(s, visibleTabs);
             const tooltip = [s.title, s.agentId, s.modelId].filter(Boolean).join(' · ');
             return (
-              <button
-                key={s.sessionId}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                className={`tab-pill${isActive ? ' active' : ''}`}
-                title={tooltip}
-                onClick={() => onSelectSession(s.sessionId)}
-              >
-                <span className={`dot ${isBusy ? 'busy' : s.agentId}`} />
-                <span className="tab-pill-label">{label}</span>
-              </button>
+              <div key={s.sessionId} className={`tab-pill-wrap${isActive ? ' active' : ''}`}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  className={`tab-pill${isActive ? ' active' : ''}`}
+                  title={tooltip}
+                  onClick={() => onSelectSession(s.sessionId)}
+                >
+                  <span className={`dot ${isBusy ? 'busy' : s.agentId}`} />
+                  <span className="tab-pill-label">{label}</span>
+                </button>
+                {confirmTabDeleteId === s.sessionId ? (
+                  <span className="tab-confirm-group">
+                    <button
+                      type="button"
+                      className="tab-delete-confirm"
+                      title="Confirm delete"
+                      onClick={() => {
+                        setConfirmTabDeleteId(null);
+                        onDeleteSession(s.sessionId);
+                      }}
+                    >
+                      Delete?
+                    </button>
+                    <button
+                      type="button"
+                      className="tab-delete-cancel"
+                      title="Cancel delete"
+                      aria-label="Cancel delete"
+                      onClick={() => setConfirmTabDeleteId(null)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    className="tab-close-btn"
+                    title="Delete session"
+                    aria-label={`Delete session ${s.title}`}
+                    onClick={() => setConfirmTabDeleteId(s.sessionId)}
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
             );
           })}
           <button
@@ -204,71 +259,73 @@ export function TopBar({
                     className={`popover-item popover-row ${activeSession?.sessionId === s.sessionId ? 'active' : ''}`}
                     role="none"
                   >
-                    {/* Activation button; the delete controls below are siblings, not descendants,
-                        so key presses on them can never bubble into row selection (#22). */}
-                    <button
-                      type="button"
-                      className="popover-item-hit"
-                      role="menuitem"
-                      tabIndex={-1}
-                      data-active={activeSession?.sessionId === s.sessionId ? 'true' : undefined}
-                      onClick={() => {
-                        onSelectSession(s.sessionId);
-                        setOpenMenu(null);
-                      }}
-                    >
-                      <span className="popover-item-main">
-                        <span className={`dot ${runningIds.has(s.sessionId) ? 'busy' : s.agentId}`} />
-                        <span className="popover-item-title">{s.title}</span>
-                      </span>
-                      <span className="popover-item-sub">{relativeTime(s.updatedAt)}</span>
-                    </button>
                     {confirmDeleteId === s.sessionId ? (
-                      <span className="popover-confirm-group">
-                        <button
-                          type="button"
-                          className="popover-delete-confirm"
-                          role="menuitem"
-                          tabIndex={-1}
-                          title="Confirm permanent delete"
-                          onClick={() => {
-                            setConfirmDeleteId(null);
-                            sessionsMenu.menuRef.current?.focus();
-                            onDeleteSession(s.sessionId);
-                          }}
-                        >
-                          Delete?
-                        </button>
-                        <button
-                          type="button"
-                          className="popover-delete-cancel"
-                          role="menuitem"
-                          tabIndex={-1}
-                          autoFocus
-                          title="Cancel delete"
-                          onClick={(e) => {
-                            e.currentTarget
-                              .closest<HTMLElement>('.popover-row')
-                              ?.querySelector<HTMLElement>('.popover-item-hit')
-                              ?.focus();
-                            setConfirmDeleteId(null);
-                          }}
-                        >
-                          Cancel
-                        </button>
-                      </span>
+                      <div className="popover-confirm-bar">
+                        <span className="popover-confirm-title">{s.title}</span>
+                        <span className="popover-confirm-group">
+                          <button
+                            type="button"
+                            className="popover-delete-confirm"
+                            role="menuitem"
+                            tabIndex={-1}
+                            title="Confirm permanent delete"
+                            onClick={() => {
+                              setConfirmDeleteId(null);
+                              sessionsMenu.menuRef.current?.focus();
+                              onDeleteSession(s.sessionId);
+                            }}
+                          >
+                            Delete?
+                          </button>
+                          <button
+                            type="button"
+                            className="popover-delete-cancel"
+                            role="menuitem"
+                            tabIndex={-1}
+                            autoFocus
+                            title="Cancel delete"
+                            onClick={() => {
+                              setConfirmDeleteId(null);
+                              sessionsMenu.menuRef.current?.focus();
+                            }}
+                          >
+                            Cancel
+                          </button>
+                        </span>
+                      </div>
                     ) : (
-                      <button
-                        type="button"
-                        className="popover-delete"
-                        role="menuitem"
-                        tabIndex={-1}
-                        title="Delete session"
-                        aria-label={`Delete session ${s.title}`}
-                        onClick={() => setConfirmDeleteId(s.sessionId)}
-                      >
-                        ×
-                      </button>
+                      <>
+                        {/* Activation button; the delete controls below are siblings, not descendants,
+                            so key presses on them can never bubble into row selection (#22). */}
+                        <button
+                          type="button"
+                          className="popover-item-hit"
+                          role="menuitem"
+                          tabIndex={-1}
+                          data-active={activeSession?.sessionId === s.sessionId ? 'true' : undefined}
+                          onClick={() => {
+                            onSelectSession(s.sessionId);
+                            setOpenMenu(null);
+                          }}
+                        >
+                          <span className="popover-item-main">
+                            <span className={`dot ${runningIds.has(s.sessionId) ? 'busy' : s.agentId}`} />
+                            <span className="popover-item-title">{s.title}</span>
+                          </span>
+                          <span className="popover-item-sub">{relativeTime(s.updatedAt)}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="popover-delete"
+                          role="menuitem"
+                          tabIndex={-1}
+                          title="Delete session"
+                          aria-label={`Delete session ${s.title}`}
+                          onClick={() => setConfirmDeleteId(s.sessionId)}
+                        >
+                          ×
+                        </button>
+                      </>
                     )}
                   </div>
                 ))
