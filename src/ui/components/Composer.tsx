@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useMenuKeyboard } from '../hooks/useMenuKeyboard';
-import type { AgentDescriptor, AgentMode, AgentModel, SlashCommand } from '../types';
+import type { AgentDescriptor, AgentMode, AgentModel, EffortConfig, SlashCommand } from '../types';
 
 interface ComposerProps {
   agents: AgentDescriptor[];
   selectedAgentId: string;
   models: AgentModel[];
   selectedModelId: string | null;
+  effort?: EffortConfig | null;
   modes: AgentMode[];
   selectedMode: string;
   commands: SlashCommand[];
@@ -15,6 +16,7 @@ interface ComposerProps {
   onStop: () => void;
   onSelectAgent: (agentId: string) => void;
   onSelectModel: (modelId: string) => void;
+  onSelectEffort?: (configId: string, value: string) => void;
   onSelectMode: (modeId: string) => void;
   onSearchFiles: (query: string) => Promise<string[]>;
   /** Increment to focus the textarea; 0 (initial) never focuses. */
@@ -32,6 +34,7 @@ export function Composer({
   selectedAgentId,
   models,
   selectedModelId,
+  effort = null,
   modes,
   selectedMode,
   commands,
@@ -40,13 +43,14 @@ export function Composer({
   onStop,
   onSelectAgent,
   onSelectModel,
+  onSelectEffort,
   onSelectMode,
   onSearchFiles,
   focusSeq = 0,
 }: ComposerProps) {
   const [text, setText] = useState('');
   const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
-  const [openMenu, setOpenMenu] = useState<'agent' | 'model' | 'mode' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'agent' | 'model' | 'effort' | 'mode' | null>(null);
   const [acKind, setAcKind] = useState<'file' | 'command' | null>(null);
   const [acQuery, setAcQuery] = useState('');
   const [acItems, setAcItems] = useState<Array<{ value: string; label: string; sub?: string }>>([]);
@@ -61,6 +65,7 @@ export function Composer({
   };
   const agentMenu = useMenuKeyboard({ open: openMenu === 'agent', onClose: closeMenu });
   const modelMenu = useMenuKeyboard({ open: openMenu === 'model', onClose: closeMenu });
+  const effortMenu = useMenuKeyboard({ open: openMenu === 'effort', onClose: closeMenu });
   const modeMenu = useMenuKeyboard({ open: openMenu === 'mode', onClose: closeMenu });
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -216,6 +221,12 @@ export function Composer({
 
   const activeAgent = agents.find((a) => a.id === selectedAgentId) || agents[0];
   const activeModel = models.find((m) => m.id === selectedModelId) || models[0] || null;
+  const effortOptions = effort?.options || [];
+  const hasEffort = Boolean(effort && effortOptions.length > 0);
+  const activeEffortOption = hasEffort
+    ? effortOptions.find((o) => o.id === effort?.currentValue) || effortOptions[0]
+    : null;
+  const activeEffortLabel = activeEffortOption?.name || effort?.currentValue || effort?.name || 'Effort';
   const showModelFilter = models.length > 8;
   const normalizedModelQuery = modelQuery.trim().toLowerCase();
   const filteredModels =
@@ -378,6 +389,34 @@ export function Composer({
           </div>
         )}
 
+        {openMenu === 'effort' && hasEffort && effort && (
+          <div className="popover up composer-popover" {...effortMenu.menuProps} aria-label={effort.name || 'Effort'}>
+            <div className="popover-heading">{effort.name || 'Effort'}</div>
+            {effortOptions.map((opt) => {
+              const checked = opt.id === (effort.currentValue || activeEffortOption?.id);
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={checked}
+                  tabIndex={-1}
+                  className={`popover-item ${checked ? 'active' : ''}`}
+                  title={opt.description || opt.name}
+                  onClick={() => {
+                    onSelectEffort?.(effort.configId, opt.id);
+                    effortMenu.triggerRef.current?.focus();
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span className="popover-item-title">{opt.name}</span>
+                  {opt.description && <span className="popover-item-sub">{opt.description}</span>}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {openMenu === 'mode' && (
           <div className="popover up composer-popover" {...modeMenu.menuProps} aria-label="Mode">
             <div className="popover-heading">Mode (persists globally)</div>
@@ -427,6 +466,20 @@ export function Composer({
                 onClick={() => setOpenMenu(openMenu === 'model' ? null : 'model')}
               >
                 <span className="ctrl-pill-label">{activeModel?.name || 'Default model'}</span>
+                <span className="chevron">▾</span>
+              </button>
+            )}
+
+            {/* Effort Picker */}
+            {hasEffort && effort && (
+              <button
+                type="button"
+                className="ctrl-pill effort"
+                title={`${effort.name || 'Effort'}: ${activeEffortLabel}`}
+                {...effortMenu.triggerProps}
+                onClick={() => setOpenMenu(openMenu === 'effort' ? null : 'effort')}
+              >
+                <span>{activeEffortLabel}</span>
                 <span className="chevron">▾</span>
               </button>
             )}

@@ -14,6 +14,7 @@ import type {
   AgentDescriptor,
   BackgroundRun,
   BootstrapPayload,
+  EffortConfig,
   PendingPermission,
   PrefsState,
   SessionRecord,
@@ -64,10 +65,12 @@ export function App() {
   });
   const [agents, setAgents] = useState<AgentDescriptor[]>([]);
   const [agentCaps, setAgentCaps] = useState<Record<string, AgentCapabilities>>({});
+  const [sessionEffortMap, setSessionEffortMap] = useState<Record<string, EffortConfig | null>>({});
   const [prefs, setPrefs] = useState<PrefsState>({
     agent: 'claude',
     mode: 'ask',
     modelsByAgent: {},
+    effortByKey: {},
     cwd: null,
     pinnedCwd: null,
   });
@@ -154,6 +157,8 @@ export function App() {
             models: res.models || [],
             modes: res.modes || [],
             commands: res.commands || [],
+            configOptions: res.configOptions || [],
+            effort: res.effort ?? null,
           },
         }));
       } catch {
@@ -201,6 +206,12 @@ export function App() {
           activeSessionRef.current = opened.session;
           setActiveSession(opened.session);
           setTranscript(opened.transcript || []);
+          if (opened.capabilities && opened.session) {
+            setAgentCaps((prev) => ({ ...prev, [opened.session.agentId]: opened.capabilities }));
+            if ('effort' in opened.capabilities) {
+              setSessionEffortMap((prev) => ({ ...prev, [opened.session.sessionId]: opened.capabilities.effort ?? null }));
+            }
+          }
           if (opened.agentError) setErrorBanner(opened.agentError);
           setBootstrapped(true);
           return;
@@ -216,6 +227,12 @@ export function App() {
       activeSessionRef.current = nextActive;
       setActiveSession(nextActive);
       setTranscript(nextActive ? data.transcript || [] : []);
+      if (nextActive && data.activeCapabilities) {
+        setAgentCaps((prev) => ({ ...prev, [nextActive.agentId]: data.activeCapabilities! }));
+        if ('effort' in data.activeCapabilities) {
+          setSessionEffortMap((prev) => ({ ...prev, [nextActive.sessionId]: data.activeCapabilities!.effort ?? null }));
+        }
+      }
       setBootstrapped(true);
 
       const targetAgent = init.agent || nextActive?.agentId || data.prefs.agent;
@@ -265,7 +282,14 @@ export function App() {
             setActiveSession(updated);
           }
         } else if (evt.type === 'session/deleted' && evt.payload?.sessionId) {
-          setSessions((prev) => prev.filter((s) => s.sessionId !== evt.payload.sessionId));
+          const deletedId = evt.payload.sessionId as string;
+          setSessions((prev) => prev.filter((s) => s.sessionId !== deletedId));
+          setSessionEffortMap((prev) => {
+            if (!(deletedId in prev)) return prev;
+            const next = { ...prev };
+            delete next[deletedId];
+            return next;
+          });
         } else if (evt.type === 'session/meta' && evt.payload?.agentId) {
           setAgentCaps((prev) => ({
             ...prev,
@@ -273,10 +297,18 @@ export function App() {
               ...(prev[evt.payload.agentId] || {}),
               ...(Array.isArray(evt.payload.models) ? { models: evt.payload.models } : {}),
               ...(Array.isArray(evt.payload.modes) ? { modes: evt.payload.modes } : {}),
+              ...(Array.isArray(evt.payload.configOptions) ? { configOptions: evt.payload.configOptions } : {}),
+              ...('effort' in evt.payload ? { effort: evt.payload.effort ?? null } : {}),
               ...(evt.payload.currentModeId ? { currentModeId: evt.payload.currentModeId } : {}),
               ...(evt.payload.currentModelId ? { currentModelId: evt.payload.currentModelId } : {}),
             },
           }));
+          if (evt.payload.sessionId && 'effort' in evt.payload) {
+            setSessionEffortMap((prev) => ({
+              ...prev,
+              [evt.payload.sessionId]: evt.payload.effort ?? null,
+            }));
+          }
         } else if (evt.type === 'agent/commands' && evt.payload?.agentId) {
           setAgentCaps((prev) => ({
             ...prev,
@@ -386,6 +418,9 @@ export function App() {
       if (opened.agentError) setErrorBanner(opened.agentError);
       if (opened.capabilities) {
         setAgentCaps((prev) => ({ ...prev, [opened.session.agentId]: opened.capabilities }));
+        if ('effort' in opened.capabilities) {
+          setSessionEffortMap((prev) => ({ ...prev, [opened.session.sessionId]: opened.capabilities.effort ?? null }));
+        }
       }
     } catch (err: any) {
       setErrorBanner(err?.message || 'Failed to open session');
@@ -406,6 +441,9 @@ export function App() {
       if (created.agentError) setErrorBanner(created.agentError);
       if (created.capabilities) {
         setAgentCaps((prev) => ({ ...prev, [created.session.agentId]: created.capabilities }));
+        if ('effort' in created.capabilities) {
+          setSessionEffortMap((prev) => ({ ...prev, [created.session.sessionId]: created.capabilities.effort ?? null }));
+        }
       }
     } catch (err: any) {
       setErrorBanner(err?.message || 'Failed to start session');
@@ -467,6 +505,9 @@ export function App() {
       setPrefs((p) => ({ ...p, agent: agentId }));
       if (created.capabilities) {
         setAgentCaps((prev) => ({ ...prev, [agentId]: created.capabilities }));
+        if ('effort' in created.capabilities) {
+          setSessionEffortMap((prev) => ({ ...prev, [created.session.sessionId]: created.capabilities.effort ?? null }));
+        }
       }
       if (created.agentError) setErrorBanner(created.agentError);
       requestComposerFocus();
@@ -483,15 +524,50 @@ export function App() {
 
   const handleSelectModel = async (modelId: string) => {
     try {
+      const targetAgent = activeSession?.agentId || prefs.agent;
       const res = await callTool<any>('acp_session_configure', {
         sessionId: activeSession?.sessionId,
-        agentId: activeSession?.agentId || prefs.agent,
+        agentId: targetAgent,
         modelId,
       });
       if (res.prefs) setPrefs(res.prefs);
       if (res.session) setActiveSession(res.session);
+      if (res.capabilities) {
+        setAgentCaps((prev) => ({ ...prev, [targetAgent]: res.capabilities }));
+        if (res.session?.sessionId && 'effort' in res.capabilities) {
+          setSessionEffortMap((prev) => ({
+            ...prev,
+            [res.session.sessionId]: res.capabilities.effort ?? null,
+          }));
+        }
+      }
     } catch (err: any) {
       setErrorBanner(err?.message || 'Failed to switch model');
+    }
+  };
+
+  const handleSelectEffort = async (configId: string, value: string) => {
+    try {
+      const targetAgent = activeSession?.agentId || selectedAgentId || prefs.agent;
+      const res = await callTool<any>('acp_session_configure', {
+        sessionId: activeSession?.sessionId,
+        agentId: targetAgent,
+        configId,
+        value,
+      });
+      if (res.prefs) setPrefs(res.prefs);
+      if (res.session) setActiveSession(res.session);
+      if (res.capabilities) {
+        setAgentCaps((prev) => ({ ...prev, [targetAgent]: res.capabilities }));
+        if (res.session?.sessionId && 'effort' in res.capabilities) {
+          setSessionEffortMap((prev) => ({
+            ...prev,
+            [res.session.sessionId]: res.capabilities.effort ?? null,
+          }));
+        }
+      }
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to update effort');
     }
   };
 
@@ -675,6 +751,11 @@ export function App() {
     : currentCaps.models || [];
   const composerModes = switchingAgentId ? switchingCaps?.modes || [] : currentCaps.modes || [];
   const composerCommands = switchingAgentId ? switchingCaps?.commands || [] : currentCaps.commands || [];
+  const composerEffort: EffortConfig | null = switchingAgentId
+    ? switchingCaps?.effort ?? null
+    : activeSession && activeSession.sessionId in sessionEffortMap
+      ? sessionEffortMap[activeSession.sessionId]
+      : currentCaps.effort ?? null;
   const selectedModelId =
     switchingAgentId && switchingAgentId !== activeSession?.agentId
       ? prefs.modelsByAgent[switchingAgentId] || null
@@ -749,6 +830,7 @@ export function App() {
         selectedAgentId={selectedAgentId}
         models={composerModels}
         selectedModelId={selectedModelId}
+        effort={composerEffort}
         modes={composerModes}
         selectedMode={prefs.mode}
         commands={composerCommands}
@@ -757,6 +839,7 @@ export function App() {
         onStop={handleStop}
         onSelectAgent={handleSelectAgent}
         onSelectModel={handleSelectModel}
+        onSelectEffort={handleSelectEffort}
         onSelectMode={handleSelectMode}
         onSearchFiles={handleSearchFiles}
         focusSeq={composerFocusSeq}

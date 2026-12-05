@@ -525,3 +525,81 @@ test('model popover shows filter input only when models.length > 8, filters by n
     h.cleanup();
   }
 });
+
+test('Composer hides Effort pill when effort is null or empty and renders popover when options exist (#43)', async () => {
+  const picked = [];
+  const baseProps = {
+    agents: [{ id: 'opencode', name: 'OpenCode', status: 'available' }],
+    selectedAgentId: 'opencode',
+    models: [{ id: 'm1', name: 'DeepSeek V4.1' }],
+    selectedModelId: 'm1',
+    modes: [],
+    selectedMode: 'auto',
+    commands: [],
+    isStreaming: false,
+    effort: null,
+    onSend: () => {},
+    onStop: () => {},
+    onSelectAgent: () => {},
+    onSelectModel: () => {},
+    onSelectEffort: (configId, value) => picked.push({ configId, value }),
+    onSelectMode: () => {},
+    onSearchFiles: async () => [],
+  };
+
+  const h = await mountComposerHarness(baseProps);
+  try {
+    h.render();
+    let effortPill = h.findOne(
+      (n) => n.type === 'button' && String(n.props?.className || '').includes('effort'),
+    );
+    assert.equal(effortPill, null, 'Effort pill must not render when effort is null');
+
+    h.render({
+      effort: {
+        configId: 'thought_level',
+        name: 'Effort',
+        currentValue: 'high',
+        options: [
+          { id: 'low', name: 'Low', description: 'Fast' },
+          { id: 'high', name: 'High', description: 'Deep reasoning' },
+        ],
+      },
+    });
+    effortPill = h.findOne(
+      (n) => n.type === 'button' && String(n.props?.className || '').includes('effort'),
+    );
+    assert.ok(effortPill, 'Effort pill must render when options exist');
+    const textOf = (node) =>
+      node == null || typeof node === 'boolean'
+        ? ''
+        : typeof node === 'string' || typeof node === 'number'
+          ? String(node)
+          : Array.isArray(node)
+            ? node.map(textOf).join('')
+            : textOf(node.props?.children);
+    assert.match(textOf(effortPill), /High/);
+
+    // Verify order: Effort pill sits directly after Model pill
+    const pills = h.findAll((n) => n.type === 'button' && String(n.props?.className || '').includes('ctrl-pill'));
+    assert.equal(pills.length, 4);
+    assert.ok(String(pills[2].props.className).includes('effort'), 'Effort pill should be 3rd pill (after Agent and Model)');
+
+    // Open effort menu, verify ARIA menuitemradio, click Low
+    effortPill.props.onClick();
+    h.render();
+    const effortMenu = h.findOne((n) => n.props?.['aria-label'] === 'Effort');
+    assert.ok(effortMenu, 'Effort popover must open on click');
+    const items = h.findAll((n) => n.props?.role === 'menuitemradio');
+    assert.equal(items.length, 2);
+    assert.equal(items[0].props['aria-checked'], false);
+    assert.equal(items[1].props['aria-checked'], true);
+
+    items[0].props.onClick();
+    h.render();
+    assert.deepEqual(picked, [{ configId: 'thought_level', value: 'low' }]);
+    assert.equal(h.findOne((n) => n.props?.['aria-label'] === 'Effort'), null, 'Effort popover closes on selection');
+  } finally {
+    h.cleanup();
+  }
+});

@@ -1056,6 +1056,12 @@ button:disabled {
   color: var(--fg);
 }
 
+.ctrl-pill.effort {
+  background: light-dark(rgba(124, 58, 237, 0.1), rgba(167, 139, 250, 0.13));
+  border-color: light-dark(rgba(124, 58, 237, 0.25), rgba(167, 139, 250, 0.28));
+  color: light-dark(#6d28d9, #c4b5fd);
+}
+
 .ctrl-pill.mode-auto {
   background: var(--success-bg);
   color: var(--success);
