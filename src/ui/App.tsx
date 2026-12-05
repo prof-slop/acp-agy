@@ -120,6 +120,12 @@ export function App() {
   const { app, isConnected, error: connectError } = useApp({
     appInfo: { name: 'acp-agy', version: '0.1.0' },
     capabilities: {},
+    // #70: the host sizes this iframe itself (side pane / global view) and
+    // ignores size-changed reports. ext-apps' autoResize rewrites
+    // documentElement.height to "max-content" on every resize frame, which
+    // clamps .transcript.scrollTop to 0 and jumps the transcript back to the
+    // start of the conversation while the pane is dragged.
+    autoResize: false,
     onAppCreated: (createdApp) => {
       createdApp.ontoolresult = (result: any) => {
         const sc = result?.structuredContent;

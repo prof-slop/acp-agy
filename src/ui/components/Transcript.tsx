@@ -541,11 +541,28 @@ export function Transcript({
   const stickyRef = useRef(true);
   const programmaticScrollRef = useRef(false);
   const rafRef = useRef<number | null>(null);
+  // #70: last known box size of the scroll container. A size change means the
+  // pane was resized, not that the user scrolled.
+  const sizeRef = useRef<{ width: number; height: number } | null>(null);
+  // #70: ResizeObserver bookkeeping for the transcript viewport.
+  const resizeObserverRef = useRef<ResizeObserver | null>(null);
+  const observedNodeRef = useRef<HTMLElement | null>(null);
+  const resizeRafRef = useRef<number | null>(null);
+  const itemsCountRef = useRef(items.length);
+  itemsCountRef.current = items.length;
   const [showJumpPill, setShowJumpPill] = useState(false);
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el || programmaticScrollRef.current) return;
+    // #70: dragging the pane resizes the transcript viewport, and the browser
+    // may emit a scroll event while it re-clamps scrollTop. That is not a user
+    // scroll, so it must not unpin the transcript: keep the current
+    // stickiness and let the ResizeObserver restore the bottom offset.
+    const size = { width: el.clientWidth, height: el.clientHeight };
+    const prevSize = sizeRef.current;
+    sizeRef.current = size;
+    if (prevSize && (prevSize.width !== size.width || prevSize.height !== size.height)) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     const atBottom = distance <= 36;
     stickyRef.current = atBottom;
@@ -633,6 +650,60 @@ export function Transcript({
       }
     };
   }, [items]);
+
+  // #70: dragging the side pane resizes the transcript viewport. While the
+  // transcript is pinned to the bottom, the content re-wraps (scrollHeight
+  // grows) and the browser re-clamps scrollTop, so the view would drift away
+  // from the bottom and falsely unpin. Keep the pinned offset on every resize.
+  const handleResize = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    // Remember the new box so a resize-induced scroll event is not mistaken
+    // for a user scroll (see handleScroll).
+    sizeRef.current = { width: el.clientWidth, height: el.clientHeight };
+    if (!stickyRef.current) return; // unpinned: keep the user's position
+    if (itemsCountRef.current === 0) return; // nothing to pin to yet
+    if (resizeRafRef.current !== null) {
+      cancelAnimationFrame(resizeRafRef.current);
+      resizeRafRef.current = null;
+    }
+    programmaticScrollRef.current = true;
+    el.scrollTop = el.scrollHeight;
+    resizeRafRef.current = requestAnimationFrame(() => {
+      resizeRafRef.current = null;
+      programmaticScrollRef.current = false;
+    });
+  }, []);
+
+  // #70: observe the transcript viewport. The observer is attached to the
+  // current scrollRef node and re-attached if the empty-state <main> is
+  // swapped for the populated one.
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return;
+    const node = scrollRef.current;
+    if (!node) return;
+    if (observedNodeRef.current === node && resizeObserverRef.current) return;
+    resizeObserverRef.current?.disconnect();
+    const observer = new ResizeObserver(handleResize);
+    observer.observe(node);
+    resizeObserverRef.current = observer;
+    observedNodeRef.current = node;
+    sizeRef.current = { width: node.clientWidth, height: node.clientHeight };
+  });
+
+  // #70: detach the observer and cancel a pending scroll frame on unmount.
+  useEffect(
+    () => () => {
+      resizeObserverRef.current?.disconnect();
+      resizeObserverRef.current = null;
+      observedNodeRef.current = null;
+      if (resizeRafRef.current !== null) {
+        cancelAnimationFrame(resizeRafRef.current);
+        resizeRafRef.current = null;
+      }
+    },
+    [],
+  );
 
   if (items.length === 0) {
     return (

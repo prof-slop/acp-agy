@@ -333,3 +333,17 @@ test('App.tsx wires session/draft events and staged drafts into the composer ins
   assert.match(appSrc, /applyStagedDraft\(nextActive\?\.sessionId \|\| null, data\.stagedDraft \|\| null\)/);
   assert.match(appSrc, /applyStagedDraft\(sessionId, opened\.stagedDraft/);
 });
+
+test('App.tsx disables ext-apps autoResize so dragging the pane does not reset the transcript scroll (#70)', () => {
+  const appSrc = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
+  // The host sizes the iframe itself and ignores size-changed reports, so the
+  // ext-apps autoResize ResizeObserver (which rewrites documentElement.height
+  // to "max-content") must stay off.
+  assert.match(
+    appSrc,
+    /useApp\(\{[\s\S]{0,600}?autoResize:\s*false/,
+    'useApp() must disable ext-apps autoResize',
+  );
+  assert.match(appSrc, /#70/, 'App.tsx must reference issue #70');
+  assert.doesNotMatch(appSrc, /autoResize:\s*true/, 'autoResize must never be enabled');
+});

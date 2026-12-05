@@ -9,6 +9,182 @@ function extractCssRuleBody(css, selector) {
   return match ? match[1] : null;
 }
 
+test('Transcript keeps a pinned scroll at the bottom across a pane resize and preserves an unpinned position (#70)', async () => {
+  const prevResizeObserver = globalThis.ResizeObserver;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+
+  const observers = [];
+  class FakeResizeObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = [];
+      this.disconnected = false;
+      observers.push(this);
+    }
+    observe(target) { this.targets.push(target); }
+    unobserve(target) { this.targets = this.targets.filter((t) => t !== target); }
+    disconnect() { this.disconnected = true; this.targets = []; }
+    trigger() { if (!this.disconnected) this.callback([], this); }
+  }
+
+  let nextRafId = 1;
+  const rafQueue = new Map();
+  globalThis.ResizeObserver = FakeResizeObserver;
+  globalThis.requestAnimationFrame = (cb) => {
+    const id = nextRafId++;
+    rafQueue.set(id, cb);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    rafQueue.delete(id);
+  };
+  const flushRaf = () => {
+    const entries = Array.from(rafQueue.entries());
+    rafQueue.clear();
+    for (const [, cb] of entries) cb();
+  };
+
+  // A scroll container that clamps scrollTop like a browser does.
+  function makeScrollEl({ scrollHeight, clientHeight, clientWidth }) {
+    let top = 0;
+    return {
+      get scrollTop() { return top; },
+      set scrollTop(value) {
+        const max = Math.max(0, this.scrollHeight - this.clientHeight);
+        top = Math.max(0, Math.min(value, max));
+      },
+      scrollHeight,
+      clientHeight,
+      clientWidth,
+    };
+  }
+
+  try {
+    const { render } = await mountTranscriptHarness();
+    const props = {
+      activeAgentName: 'Claude Code',
+      workspaceName: 'repo',
+      canSendToHost: false,
+      canAttachToHost: false,
+      canOpenFiles: false,
+      onSendToGemini: () => {},
+      onAttachToGemini: () => {},
+      onCopyText: () => {},
+      onOpenFile: () => {},
+      onOpenLink: () => {},
+      sessionKey: 's1',
+      items: [{ id: 'a1', kind: 'assistant', text: 'hello', streaming: false }],
+    };
+
+    const scrollEl = makeScrollEl({ scrollHeight: 1000, clientHeight: 200, clientWidth: 400 });
+    let view = render(props, scrollEl);
+    flushRaf();
+    flushRaf();
+    assert.equal(scrollEl.scrollTop, 800, 'transcript starts pinned at the bottom');
+    assert.equal(observers.length, 1, 'exactly one ResizeObserver is attached to the transcript');
+    assert.equal(observers[0].targets[0], scrollEl, 'the observer watches the transcript viewport');
+
+    // --- Pinned: dragging the pane narrower must not unpin or move the view ---
+    scrollEl.clientWidth = 320;
+    scrollEl.scrollHeight = 1400; // content re-wraps and grows
+    // The browser emits a scroll event while it re-clamps scrollTop, before
+    // the ResizeObserver callback runs.
+    view.main.props.onScroll();
+    view = render(props, scrollEl);
+    assert.ok(!view.pill, 'a resize must not show the Jump to latest pill');
+    observers[0].trigger();
+    flushRaf();
+    assert.equal(scrollEl.scrollTop, 1200, 'a pinned transcript stays pinned to the bottom after the resize');
+    // A late scroll event (delivered after the observer) must not unpin either.
+    view.main.props.onScroll();
+    view = render(props, scrollEl);
+    assert.ok(!view.pill, 'still no Jump to latest pill after the resize');
+    // Stickiness survived: the next streaming chunk still auto-scrolls.
+    render({ ...props, items: [{ id: 'a1', kind: 'assistant', text: 'hello', streaming: true }] }, scrollEl);
+    flushRaf();
+    flushRaf();
+    assert.equal(scrollEl.scrollTop, 1200, 'sticky auto-scroll still works after the resize');
+
+    // --- Unpinned: a resize must preserve the user's position ---
+    scrollEl.scrollTop = 400;
+    view.main.props.onScroll();
+    view = render(props, scrollEl);
+    assert.ok(view.pill, 'scrolling up shows the Jump to latest pill');
+
+    scrollEl.clientWidth = 280;
+    scrollEl.scrollHeight = 1600; // content re-wraps and grows again
+    scrollEl.scrollTop = 400;
+    view.main.props.onScroll(); // resize-induced scroll event
+    observers[0].trigger();
+    flushRaf();
+    assert.equal(scrollEl.scrollTop, 400, 'an unpinned transcript keeps the user position across a resize');
+    assert.notEqual(scrollEl.scrollTop, 0, 'an unpinned transcript must not snap to the top');
+    assert.notEqual(scrollEl.scrollTop, 1400, 'an unpinned transcript must not snap to the bottom');
+    view = render(props, scrollEl);
+    assert.ok(view.pill, 'the Jump to latest pill stays visible while unpinned');
+  } finally {
+    globalThis.ResizeObserver = prevResizeObserver;
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancelRaf;
+  }
+});
+
+test('Transcript re-attaches the resize observer when the empty-state <main> is swapped (#70)', async () => {
+  const prevResizeObserver = globalThis.ResizeObserver;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+  const observers = [];
+  class FakeResizeObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = [];
+      this.disconnected = false;
+      observers.push(this);
+    }
+    observe(target) { this.targets.push(target); }
+    unobserve(target) { this.targets = this.targets.filter((t) => t !== target); }
+    disconnect() { this.disconnected = true; this.targets = []; }
+    trigger() { if (!this.disconnected) this.callback([], this); }
+  }
+  globalThis.ResizeObserver = FakeResizeObserver;
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+
+  try {
+    const { render } = await mountTranscriptHarness();
+    const props = {
+      activeAgentName: 'Claude Code',
+      workspaceName: 'repo',
+      canSendToHost: false,
+      canAttachToHost: false,
+      canOpenFiles: false,
+      onSendToGemini: () => {},
+      onAttachToGemini: () => {},
+      onCopyText: () => {},
+      onOpenFile: () => {},
+      onOpenLink: () => {},
+      sessionKey: 's1',
+    };
+
+    // Empty state first, then the populated transcript.
+    const emptyEl = { scrollTop: 0, scrollHeight: 100, clientHeight: 100, clientWidth: 400 };
+    render({ ...props, items: [] }, emptyEl);
+    assert.equal(observers.length, 1, 'the observer is attached in the empty state');
+    assert.equal(observers[0].targets[0], emptyEl, 'the observer watches the empty-state viewport');
+
+    const populatedEl = { scrollTop: 0, scrollHeight: 500, clientHeight: 100, clientWidth: 400 };
+    render({ ...props, items: [{ id: 'a1', kind: 'assistant', text: 'hi', streaming: false }] }, populatedEl);
+    assert.equal(observers.length, 2, 'the observer is re-attached when the viewport node changes');
+    assert.equal(observers[0].disconnected, true, 'the stale observer is disconnected');
+    assert.equal(observers[1].targets[0], populatedEl, 'the new observer watches the populated viewport');
+  } finally {
+    globalThis.ResizeObserver = prevResizeObserver;
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancelRaf;
+  }
+});
+
 test('styles.css prevents flex collapse of .transcript children and .code-block (#27)', () => {
   const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
 
