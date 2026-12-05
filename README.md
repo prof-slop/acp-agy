@@ -66,6 +66,7 @@ Add additional ACP-compatible agents in `${PLUGIN_DATA}/agents.json` (typically 
 npm run build        # Compile React UI into single-file dist/app.html
 npx tsc --noEmit     # Type-check UI TypeScript
 npm test             # Run unit, mock-ACP, hook, MCP server, and bundle tests
+npm run dogfood:ui   # Launch local Antigravity-emulating MCP-App host on http://127.0.0.1:4317
 ```
 
 ## Architecture
