@@ -201,25 +201,73 @@ test('light-mode shadow polish and white-on-white surface separation (#51)', () 
   assert.doesNotMatch(css, /box-shadow: light-dark\(/, 'light-dark() must not wrap shadow offsets');
 });
 
-test('markdown tables get collapsed borders and horizontal scroll in narrow panes (#61)', () => {
+test('markdown tables use native table layout inside a .table-wrap scroll container (#61, #64)', () => {
   const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+
+  const wrapRule = css.match(/\.assistant-prose \.table-wrap \{[^}]*\}/)?.[0] || '';
+  assert.ok(wrapRule, '.assistant-prose .table-wrap rule must exist');
+  assert.match(wrapRule, /overflow-x: auto/, 'wide tables must scroll inside the wrapper');
+  assert.match(wrapRule, /max-width: 100%/);
+  assert.match(wrapRule, /border: 1px solid var\(--border-2\)/);
+  assert.match(wrapRule, /border-radius: 8px/);
 
   const tableRule = css.match(/\.assistant-prose table \{[^}]*\}/)?.[0] || '';
   assert.ok(tableRule, '.assistant-prose table rule must exist');
   assert.match(tableRule, /border-collapse: collapse/, 'cells must share collapsed borders');
-  assert.match(tableRule, /overflow-x: auto/, 'wide tables must scroll inside the pane');
-  assert.match(tableRule, /max-width: 100%/);
-  assert.match(tableRule, /width: max-content/);
+  assert.doesNotMatch(tableRule, /display: block/, 'block tables crush column min-widths and slice words mid-token (#64)');
+  assert.match(tableRule, /width: 100%/);
 
   const cellRule = css.match(/\.assistant-prose th, \.assistant-prose td \{[^}]*\}/)?.[0] || '';
   assert.ok(cellRule, '.assistant-prose th/td rule must exist');
-  assert.match(cellRule, /padding: 5px 9px/, 'cells need breathing room');
-  assert.match(cellRule, /border: 1px solid var\(--border-2\)/, 'cells need hairline borders');
+  assert.match(cellRule, /padding: 6px 10px/, 'cells need breathing room');
+  assert.match(cellRule, /border-bottom: 1px solid var\(--border-2\)/, 'cells need hairline borders');
+  assert.match(cellRule, /border-right: 1px solid var\(--border-2\)/);
+  assert.match(cellRule, /word-break: normal/, 'cells must restore native min-width computation (#64)');
+  assert.match(cellRule, /overflow-wrap: normal/);
+
+  assert.match(
+    css,
+    /\.assistant-prose tr:last-child td \{[^}]*border-bottom: none/,
+    'outer duplicate borders must be removed inside the rounded wrapper',
+  );
+  assert.match(
+    css,
+    /\.assistant-prose th:last-child, \.assistant-prose td:last-child \{[^}]*border-right: none/,
+  );
 
   const headerRule = css.match(/\.assistant-prose th \{[^}]*\}/)?.[0] || '';
   assert.ok(headerRule, '.assistant-prose th rule must exist');
   assert.match(headerRule, /background: var\(--surface-subtle\)/, 'header must use the subtle surface token');
   assert.match(headerRule, /font-weight: 600/);
+  assert.match(headerRule, /white-space: nowrap/, 'header labels must never wrap mid-token');
+
+  assert.match(css, /\.assistant-prose td code \{[^}]*white-space: nowrap/, 'inline code identifiers must never split mid-token (#64)');
+  const tdRule = css.match(/\.assistant-prose td \{[^}]*\}/)?.[0] || '';
+  assert.ok(!tdRule || !/white-space: nowrap/.test(tdRule), 'prose cells must still wrap at spaces');
+});
+
+test('renderSafeMarkdown wraps GFM tables in .table-wrap preserving alignment and escaping (#64)', async () => {
+  const { build } = await import('esbuild');
+  const out = await build({
+    entryPoints: [path.resolve('src/ui/markdown.ts')],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    write: false,
+  });
+  const mod = await import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
+
+  const html = mod.renderSafeMarkdown(
+    '| Left | Right |\n| --- | ---: |\n| `var(--fg-inv)` | <b>bold</b> |\n| more | cells |',
+  );
+
+  const wrap = html.match(/<div class="table-wrap"><table>[\s\S]*?<\/table>\s*<\/div>/)?.[0] || '';
+  assert.ok(wrap, 'table must be wrapped in <div class="table-wrap"><table>…</table></div>');
+  assert.match(wrap, /<th[^>]* align="right"[^>]*>Right<\/th>/, 'GFM alignment must be preserved');
+  assert.match(wrap, /<th[^>]*>Left<\/th>/);
+  assert.match(wrap, /<code>var\(--fg-inv\)<\/code>/, 'inline code in cells must survive');
+  assert.ok(wrap.includes('&lt;b&gt;bold&lt;/b&gt;'), 'raw HTML inside cells must be escaped');
+  assert.match(wrap, /<td>more<\/td>/, 'body rows must be preserved');
 });
 
 test('permission banner uses neutral monochrome tokens instead of amber/blue (#63)', () => {

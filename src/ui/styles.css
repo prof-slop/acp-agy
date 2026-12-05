@@ -976,29 +976,52 @@ button:disabled {
   border-radius: 4px;
 }
 
-/* #61: markdown tables must not collide in narrow side panes */
-.assistant-prose table {
-  display: block;
+/* #61/#64: markdown tables scroll horizontally in a wrapper instead of
+   collapsing to `display: block` (which crushes column min-widths and slices
+   words/inline code mid-identifier in narrow panes). */
+.assistant-prose .table-wrap {
   overflow-x: auto;
   max-width: 100%;
-  width: max-content;
-  border-collapse: collapse;
   margin: 8px 0;
+  border: 1px solid var(--border-2);
+  border-radius: 8px;
+}
+
+.assistant-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0;
   font-size: 12.5px;
-  line-height: 1.4;
+  line-height: 1.45;
 }
 
 .assistant-prose th, .assistant-prose td {
-  padding: 5px 9px;
-  border: 1px solid var(--border-2);
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-2);
+  border-right: 1px solid var(--border-2);
   text-align: left;
   vertical-align: top;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.assistant-prose tr:last-child td {
+  border-bottom: none;
+}
+
+.assistant-prose th:last-child, .assistant-prose td:last-child {
+  border-right: none;
 }
 
 .assistant-prose th {
   background: var(--surface-subtle);
   font-weight: 600;
   color: var(--fg);
+  white-space: nowrap;
+}
+
+.assistant-prose td code {
+  white-space: nowrap;
 }
 
 .code-block {

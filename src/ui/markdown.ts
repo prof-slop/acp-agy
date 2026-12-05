@@ -1,4 +1,4 @@
-import { Marked } from 'marked';
+import { Marked, Renderer } from 'marked';
 
 function escapeHtml(text: string): string {
   return text
@@ -32,6 +32,13 @@ marked.use({
       const label = this.parser.parseInline(tokens);
       const safeTitle = title ? ` title="${escapeHtml(title)}"` : '';
       return `<a href="${safeHref}" data-external-link="${safeHref}"${safeTitle}>${label}</a>`;
+    },
+    // #64: wrap GFM tables in a scroll container. Native `display: table` layout
+    // must be preserved — a `display: block` table crushes column min-widths to
+    // ~1 character and slices words/inline code mid-token in narrow panes.
+    table(token) {
+      const html = Renderer.prototype.table.call(this, token);
+      return `<div class="table-wrap">${html}</div>`;
     },
   },
 });
