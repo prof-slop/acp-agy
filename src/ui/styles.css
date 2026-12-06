@@ -837,6 +837,7 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -853,6 +854,13 @@ button:disabled {
 
 .tool-group-label {
   font-weight: 500;
+  /* #78: long collapsed summaries truncate with an ellipsis instead of
+     pushing the status indicator out of the toggle button. */
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tool-group-list {

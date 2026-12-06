@@ -2,7 +2,7 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from '
 import type { StarterChip } from '../starterChips';
 import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
 import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS, moreLines } from '../truncate';
-import { formatToolDuration, normalizeToolKind, splitToolTitle, toolKindGlyph, turnAttribution } from '../toolFormat';
+import { formatToolDuration, isToolRunning, normalizeToolKind, splitToolTitle, toolGroupSummary, toolKindGlyph, turnAttribution } from '../toolFormat';
 import type { AgentModel, PlanEntry, TranscriptItem } from '../types';
 
 interface TranscriptProps {
@@ -59,19 +59,6 @@ function fileBase(filePath: string): string {
   return parts[parts.length - 1] || filePath;
 }
 
-function isRunning(status?: string): boolean {
-  return status === 'in_progress' || status === 'pending';
-}
-
-function toolGroupSummary(items: TranscriptItem[]): string {
-  const running = items.filter((t) => isRunning(t.status)).length;
-  const failed = items.filter((t) => t.status === 'failed').length;
-  const parts = [`${items.length} tools`];
-  if (running > 0) parts.push(`${running} running`);
-  if (failed > 0) parts.push(`${failed} failed`);
-  return parts.join(' · ');
-}
-
 function ToolTitle({ tool }: { tool: TranscriptItem }) {
   const title = tool.title || 'Tool call';
   const parts = splitToolTitle(title, tool.files);
@@ -116,7 +103,7 @@ const ToolRow = memo(function ToolRow({
   const detailsRef = useRef<HTMLDetailsElement | null>(null);
   const autoOpenedRef = useRef(false);
   const failed = tool.status === 'failed';
-  const running = isRunning(tool.status);
+  const running = isToolRunning(tool.status);
   const [isOpen, setIsOpen] = useState(false);
   const [showAllDiff, setShowAllDiff] = useState(false);
   const [showAllOutput, setShowAllOutput] = useState(false);
@@ -224,8 +211,12 @@ export const ToolGroupBlock = memo(function ToolGroupBlock({
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const autoOpenedRef = useRef(false);
+  // #78: a manual click always wins over the auto-expand/auto-collapse cycle.
+  const userToggledRef = useRef(false);
+  // #78: tracks whether the group was running on the previous render.
+  const wasRunningRef = useRef(false);
   const hasFailed = items.some((t) => t.status === 'failed');
-  const hasRunning = items.some((t) => isRunning(t.status));
+  const hasRunning = items.some((t) => isToolRunning(t.status));
 
   useEffect(() => {
     if (hasFailed && !autoOpenedRef.current) {
@@ -234,17 +225,37 @@ export const ToolGroupBlock = memo(function ToolGroupBlock({
     }
   }, [hasFailed]);
 
+  // #78: auto-expand while a tool in the group runs, then collapse back once it
+  // settles. Manual clicks and failures keep the group open.
+  useEffect(() => {
+    if (hasRunning) {
+      wasRunningRef.current = true;
+      if (!userToggledRef.current) setIsOpen(true);
+      return;
+    }
+    if (!wasRunningRef.current) return;
+    wasRunningRef.current = false;
+    if (!userToggledRef.current && !hasFailed) setIsOpen(false);
+  }, [hasRunning, hasFailed]);
+
+  const summary = toolGroupSummary(items);
+
   return (
     <div className={`tool-group${hasFailed ? ' has-failed' : ''}`}>
       <button
         type="button"
         className="tool-group-toggle"
         aria-expanded={isOpen}
-        onClick={() => setIsOpen((open) => !open)}
+        onClick={() => {
+          userToggledRef.current = true;
+          setIsOpen((open) => !open);
+        }}
       >
         <span className="tool-group-toggle-left">
           <span className="tool-group-chev">{isOpen ? '▾' : '▸'}</span>
-          <span className="tool-group-label">{toolGroupSummary(items)}</span>
+          <span className="tool-group-label" title={summary}>
+            {summary}
+          </span>
         </span>
         <span className="tool-meta">
           {hasRunning ? (

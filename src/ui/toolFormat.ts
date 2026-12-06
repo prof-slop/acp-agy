@@ -110,3 +110,184 @@ export function turnAttribution(label: string, durationMs?: number | null, strea
   const dur = streaming ? '' : formatToolDuration(durationMs);
   return dur ? `${label} · ${dur}` : label;
 }
+
+// ---- Collapsed tool group summaries (#78) ----
+
+/** Minimal shape a tool row exposes to the summary helpers. */
+export interface ToolSummaryItem {
+  title?: string;
+  status?: string;
+  toolKind?: string;
+  files?: string[];
+}
+
+/** Statuses that mean a tool call is actively executing. */
+const RUNNING_STATUSES = new Set(['pending', 'in_progress', 'running']);
+
+/** True while a tool call is actively executing (#78). */
+export function isToolRunning(status?: string | null): boolean {
+  return RUNNING_STATUSES.has(String(status || '').toLowerCase());
+}
+
+/** Verb shown for each normalized tool kind when no better title word applies. */
+const KIND_VERBS: Record<ToolKindName, string> = {
+  read: 'Read',
+  edit: 'Edit',
+  execute: 'Run',
+  search: 'Search',
+  fetch: 'Fetch',
+  other: 'Tool',
+};
+
+/** Leading title words that map onto a verb, so `Bash npm test` reads as `npm test`. */
+const TITLE_VERBS: Record<string, string> = {
+  read: 'Read',
+  view: 'Read',
+  open: 'Read',
+  cat: 'Read',
+  edit: 'Edit',
+  write: 'Edit',
+  create: 'Edit',
+  update: 'Edit',
+  patch: 'Edit',
+  apply_patch: 'Edit',
+  multiedit: 'Edit',
+  bash: 'Run',
+  shell: 'Run',
+  run: 'Run',
+  execute: 'Run',
+  command: 'Run',
+  terminal: 'Run',
+  grep: 'Search',
+  glob: 'Search',
+  search: 'Search',
+  find: 'Search',
+  webfetch: 'Fetch',
+  fetch: 'Fetch',
+  websearch: 'Search',
+};
+
+/** Leading title words that introduce a shell command rather than a file target. */
+const COMMAND_VERBS = new Set(['bash', 'shell', 'run', 'execute', 'command', 'terminal', 'cmd']);
+
+/** How many chips the collapsed preview shows before switching to `+N`. */
+const GROUP_MAX_CHIPS = 2;
+/** Character cap for a single preview chip. */
+const GROUP_CHIP_MAX = 24;
+/** Character cap for the whole preview tail. */
+const GROUP_PREVIEW_MAX = 60;
+
+function flattenTitle(text?: string): string {
+  return String(text || '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function baseName(filePath: string): string {
+  const parts = filePath.split('/');
+  return parts[parts.length - 1] || filePath;
+}
+
+/** The first word of a title, lowercased and stripped of punctuation. */
+function leadingWord(title: string): string {
+  const word = title.split(/\s+/)[0] || '';
+  return word.replace(/[^A-Za-z0-9_.-]/g, '').toLowerCase();
+}
+
+/**
+ * The most specific target of a tool call: a touched file, a path inside the
+ * title, or a bare filename token. Returns '' when the title carries no target.
+ */
+export function toolTarget(item: ToolSummaryItem): string {
+  const file = (item.files || []).find((f) => typeof f === 'string' && f.trim());
+  if (file) return baseName(file.trim());
+  const title = flattenTitle(item.title);
+  if (!title) return '';
+  const parts = splitToolTitle(title, item.files || []);
+  if (parts.path) return parts.path.base;
+  for (const token of title.split(/\s+/)) {
+    const clean = token.replace(/^[`'"(]+|[`'"),:;]+$/g, '');
+    if (/^[A-Za-z0-9_.-]+\.[A-Za-z][A-Za-z0-9]*$/.test(clean)) return clean;
+  }
+  return '';
+}
+
+/** The command a tool call runs, e.g. `npm test` out of `Bash npm test`. */
+function commandTarget(title: string): string {
+  if (!title) return '';
+  if (!TITLE_VERBS[leadingWord(title)]) return title;
+  const idx = title.indexOf(' ');
+  if (idx < 0) return '';
+  return title.slice(idx + 1).trim();
+}
+
+/**
+ * Short, human label for a tool call: `Edit App.tsx` for file tools and
+ * `Running: npm test` for shell commands (#78).
+ */
+export function toolCallLabel(item: ToolSummaryItem): string {
+  const kind = normalizeToolKind(item.toolKind);
+  const title = flattenTitle(item.title);
+  const word = leadingWord(title);
+  if (kind === 'execute' || COMMAND_VERBS.has(word)) {
+    const cmd = commandTarget(title);
+    return cmd ? `Running: ${cmd}` : 'Running';
+  }
+  const target = toolTarget(item);
+  const verb = TITLE_VERBS[word] || KIND_VERBS[kind];
+  if (target) return `${verb} ${target}`;
+  if (!title) return verb;
+  if (title.split(/\s+/).length > 1) return middleEllipsize(title, 40);
+  return title.split(/\s+/)[0] || verb;
+}
+
+/** Short chip identifying a tool call: a filename when known, else a label. */
+export function toolCallChip(item: ToolSummaryItem): string {
+  const target = toolTarget(item);
+  if (target) return target;
+  const kind = normalizeToolKind(item.toolKind);
+  const title = flattenTitle(item.title);
+  const word = leadingWord(title);
+  if (kind === 'execute' || COMMAND_VERBS.has(word)) {
+    const cmd = commandTarget(title);
+    if (cmd) return cmd;
+  }
+  return toolCallLabel(item) || title || 'Tool';
+}
+
+/**
+ * Collapsed summary for a group of tool calls (#78).
+ *
+ * While a tool is running the summary names it (`4 tools · Edit App.tsx`), so
+ * the collapsed group still tells the user what is happening. When the group is
+ * idle the summary previews the touched files or tool labels
+ * (`4 tools · App.tsx, styles.css +2`), capped so long groups stay on one line.
+ */
+export function toolGroupSummary(items: ToolSummaryItem[]): string {
+  const list = Array.isArray(items) ? items.filter(Boolean) : [];
+  const count = list.length;
+  const base = `${count} ${count === 1 ? 'tool' : 'tools'}`;
+  if (count === 0) return base;
+
+  const running = list.find((item) => isToolRunning(item.status));
+  if (running) return `${base} · ${toolCallLabel(running)}`;
+
+  const chips: string[] = [];
+  const seen = new Set<string>();
+  for (const item of list) {
+    const chip = toolCallChip(item);
+    if (!chip) continue;
+    const key = chip.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    chips.push(chip);
+  }
+  if (chips.length === 0) return base;
+
+  const shown = chips.slice(0, GROUP_MAX_CHIPS).map((chip) => middleEllipsize(chip, GROUP_CHIP_MAX));
+  const hidden = count - shown.length;
+  let preview = shown.join(', ');
+  if (hidden > 0) preview += ` +${hidden}`;
+  if (preview.length > GROUP_PREVIEW_MAX) {
+    preview = `${preview.slice(0, GROUP_PREVIEW_MAX - 1).trimEnd()}…`;
+  }
+  return `${base} · ${preview}`;
+}
