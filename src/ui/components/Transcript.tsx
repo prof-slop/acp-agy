@@ -59,6 +59,45 @@ function groupItems(items: TranscriptItem[]): RenderBlock[] {
   return blocks;
 }
 
+/**
+ * #116: true when a nested scroller between the wheel target and the transcript
+ * can consume an upward wheel, so the transcript must stay pinned. Reading a
+ * long tool output (or a diff, thought box, markdown table) while a turn streams
+ * must not silently kill auto-follow.
+ */
+function nestedScrollerConsumesWheelUp(target: EventTarget | null, root: HTMLElement | null): boolean {
+  if (!root || !target) return false;
+  let node = target as HTMLElement | null;
+  while (node && node !== root) {
+    const scrollHeight = typeof node.scrollHeight === 'number' ? node.scrollHeight : 0;
+    const clientHeight = typeof node.clientHeight === 'number' ? node.clientHeight : 0;
+    if (scrollHeight > clientHeight + 1) {
+      const style = readScrollStyle(node);
+      const scrollable = style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'overlay';
+      if (scrollable) {
+        const scrollTop = typeof node.scrollTop === 'number' ? node.scrollTop : 0;
+        if (scrollTop > 0) return true;
+        // A contained scroller swallows the gesture even at its top edge.
+        if (style.overscrollBehaviorY === 'contain' || style.overscrollBehaviorY === 'none') return true;
+      }
+    }
+    node = node.parentElement ?? null;
+  }
+  return false;
+}
+
+function readScrollStyle(node: HTMLElement): { overflowY: string; overscrollBehaviorY: string } {
+  try {
+    const style = typeof getComputedStyle === 'function' ? getComputedStyle(node) : null;
+    return {
+      overflowY: style?.overflowY || '',
+      overscrollBehaviorY: style?.overscrollBehaviorY || '',
+    };
+  } catch {
+    return { overflowY: '', overscrollBehaviorY: '' };
+  }
+}
+
 function formatDuration(ms?: number): string {
   if (!ms || ms < 1000) return '1s';
   return `${Math.round(ms / 1000)}s`;
@@ -218,11 +257,17 @@ export const ToolGroupBlock = memo(function ToolGroupBlock({
   workspaceCwd,
   canOpenFiles,
   onOpenFile,
+  isStreaming = false,
+  isTrailing = false,
 }: {
   items: TranscriptItem[];
   workspaceCwd?: string | null;
   canOpenFiles: boolean;
   onOpenFile: (filePath: string) => void;
+  /** #116: a turn is running for this transcript. */
+  isStreaming?: boolean;
+  /** #116: no row follows this group yet. */
+  isTrailing?: boolean;
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const autoOpenedRef = useRef(false);
@@ -249,9 +294,14 @@ export const ToolGroupBlock = memo(function ToolGroupBlock({
       return;
     }
     if (!wasRunningRef.current) return;
+    // #116: the trailing group stays open for the whole turn. Sequential tools
+    // (and the 1-2s pauses between them) must never collapse and re-expand the
+    // list, which used to bounce the transcript off the bottom on every tool.
+    // It collapses once a later row appears or the turn ends.
+    if (isStreaming && isTrailing) return;
     wasRunningRef.current = false;
     if (!userToggledRef.current && !hasFailed) setIsOpen(false);
-  }, [hasRunning, hasFailed]);
+  }, [hasRunning, hasFailed, isStreaming, isTrailing]);
 
   const summary = toolGroupSummary(items);
 
@@ -768,14 +818,14 @@ export function Transcript({
 
   const handleWheel = useCallback(
     (e: React.WheelEvent<HTMLElement>) => {
-      if (e.deltaY < 0) unpinAutoScroll();
+      if (e.deltaY >= 0) return;
+      // #116: an upward wheel inside a nested scroller (tool output, diff, thought
+      // box, markdown table) belongs to that box — it must not unpin the transcript.
+      if (nestedScrollerConsumesWheelUp(e.target, scrollRef.current)) return;
+      unpinAutoScroll();
     },
     [unpinAutoScroll],
   );
-
-  const handleTouchStart = useCallback(() => {
-    unpinAutoScroll();
-  }, [unpinAutoScroll]);
 
   const jumpToLatest = useCallback(() => {
     stickyRef.current = true;
@@ -897,7 +947,6 @@ export function Transcript({
         ref={scrollRef}
         onScroll={handleScroll}
         onWheel={handleWheel}
-        onTouchStart={handleTouchStart}
       >
           <div className="empty-state">
             <h2 className="empty-title">{activeAgentName} in {workspaceName}</h2>
@@ -967,9 +1016,8 @@ export function Transcript({
         ref={scrollRef}
         onScroll={handleScroll}
         onWheel={handleWheel}
-        onTouchStart={handleTouchStart}
       >
-        {blocks.map((block) => {
+        {blocks.map((block, blockIndex) => {
           if (block.type === 'tool-group') {
             if (block.items.length === 1) {
               const only = block.items[0];
@@ -986,6 +1034,8 @@ export function Transcript({
                 workspaceCwd={workspaceCwd}
                 canOpenFiles={canOpenFiles}
                 onOpenFile={onOpenFile}
+                isStreaming={Boolean(isStreaming)}
+                isTrailing={blockIndex === blocks.length - 1}
               />
             );
           }

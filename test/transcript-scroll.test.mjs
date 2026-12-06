@@ -373,7 +373,7 @@ async function mountTranscriptHarness() {
   return { render };
 }
 
-test('Transcript unpins auto-scroll immediately on wheel up or touchStart mid-stream (#27)', async () => {
+test('Transcript unpins auto-scroll immediately on wheel up mid-stream, and a tap never unpins (#27, #116)', async () => {
   let nextRafId = 1;
   const rafQueue = new Map();
   const prevRaf = globalThis.requestAnimationFrame;
@@ -433,7 +433,11 @@ test('Transcript unpins auto-scroll immediately on wheel up or touchStart mid-st
 
     // User scrolls wheel UP while programmaticScrollRef is STILL true!
     assert.equal(typeof view.main.props.onWheel, 'function', 'main must attach onWheel');
-    assert.equal(typeof view.main.props.onTouchStart, 'function', 'main must attach onTouchStart');
+    assert.equal(
+      view.main.props.onTouchStart,
+      undefined,
+      '#116: main must not attach an unconditional onTouchStart unpin',
+    );
     view.main.props.onWheel({ deltaY: -40 });
     scrollEl.scrollTop = 800; // user moved 200px above bottom (distance = 1100 - 800 - 100 = 200 > 36)
     view.main.props.onScroll();
@@ -463,25 +467,221 @@ test('Transcript unpins auto-scroll immediately on wheel up or touchStart mid-st
     flushRaf();
     assert.equal(scrollEl.scrollTop, 1350, 'scrolling down keeps auto-scroll active');
 
-    // TouchStart while an outer rAF is pending cancels it and unpins
+    // #116: a touch tap that never scrolls must NOT unpin auto-follow.
     scrollEl.scrollHeight = 1450;
     view = render({
       ...baseProps,
       items: [{ id: 'a1', kind: 'assistant', text: 'chunk 1..5', streaming: true }],
     }, scrollEl);
     assert.equal(rafQueue.size, 1, 'auto-scroll rAF is pending');
-    view.main.props.onTouchStart();
-    assert.equal(rafQueue.size, 0, 'onTouchStart must cancel pending auto-scroll rAF');
-    scrollEl.scrollTop = 900;
-    view.main.props.onScroll();
     flushRaf();
-    assert.equal(scrollEl.scrollTop, 900, 'scrollTop must stay at user touch position');
+    flushRaf();
+    assert.equal(scrollEl.scrollTop, 1450, 'a tap must not stop auto-follow');
+    assert.ok(!view.pill, 'a tap must not show the Jump to latest pill');
+
+    // A genuine upward touch scroll still unpins through onScroll.
+    scrollEl.scrollTop = 700;
+    view.main.props.onScroll();
+    view = render({
+      ...baseProps,
+      items: [{ id: 'a1', kind: 'assistant', text: 'chunk 1..5 chunk 6', streaming: true }],
+    }, scrollEl);
+    flushRaf();
+    flushRaf();
+    assert.equal(scrollEl.scrollTop, 700, 'scrollTop must stay at the user touch position');
+    assert.ok(view.pill, 'an upward touch scroll still shows the Jump to latest pill');
   } finally {
     globalThis.requestAnimationFrame = prevRaf;
     globalThis.cancelAnimationFrame = prevCancelRaf;
   }
 });
 
+
+test('trailing tool group stays open for the whole turn and never bounces between sequential tools (#116)', async () => {
+  const props = { canOpenFiles: false, onOpenFile: () => {} };
+  const tool = (id, status) => ({ id, kind: 'tool', title: `step ${id}`, status });
+
+  // 1. Sequential tools during a live turn: exactly one open, zero re-collapses.
+  const h = await mountTranscriptExportHarness('ToolGroupBlock');
+  try {
+    const expanded = (tree) =>
+      h.findAll(tree, (n) => String(n.props?.className || '').includes('tool-group-toggle'))[0].props['aria-expanded'];
+
+    let tree = h.render({ ...props, items: [tool('t1', 'completed'), tool('t2', 'in_progress')], isStreaming: true, isTrailing: true });
+    assert.equal(expanded(tree), true, 'a running group auto-expands');
+
+    // The last tool settles while the turn keeps running and nothing follows the
+    // group: it must stay open (this is what used to bounce the transcript).
+    tree = h.render({ ...props, items: [tool('t1', 'completed'), tool('t2', 'completed')], isStreaming: true, isTrailing: true });
+    assert.equal(expanded(tree), true, 'trailing group stays open between sequential tools');
+
+    // Next tool starts and settles again: still open, no second collapse.
+    tree = h.render({
+      ...props,
+      items: [tool('t1', 'completed'), tool('t2', 'completed'), tool('t3', 'in_progress')],
+      isStreaming: true,
+      isTrailing: true,
+    });
+    assert.equal(expanded(tree), true, 'the next running tool keeps the group open');
+    tree = h.render({
+      ...props,
+      items: [tool('t1', 'completed'), tool('t2', 'completed'), tool('t3', 'completed')],
+      isStreaming: true,
+      isTrailing: true,
+    });
+    assert.equal(expanded(tree), true, 'a 1-2s pause between tools must not collapse the group');
+
+    // A later non-tool row appears -> collapse cleanly.
+    tree = h.render({
+      ...props,
+      items: [tool('t1', 'completed'), tool('t2', 'completed'), tool('t3', 'completed')],
+      isStreaming: true,
+      isTrailing: false,
+    });
+    assert.equal(expanded(tree), false, 'the group collapses once a later row follows it');
+  } finally {
+    h.cleanup();
+  }
+
+  // 2. The turn ends while the group is still trailing -> collapse.
+  const h2 = await mountTranscriptExportHarness('ToolGroupBlock');
+  try {
+    const expanded = (tree) =>
+      h2.findAll(tree, (n) => String(n.props?.className || '').includes('tool-group-toggle'))[0].props['aria-expanded'];
+    let tree = h2.render({ ...props, items: [tool('t1', 'completed'), tool('t2', 'in_progress')], isStreaming: true, isTrailing: true });
+    assert.equal(expanded(tree), true);
+    tree = h2.render({ ...props, items: [tool('t1', 'completed'), tool('t2', 'completed')], isStreaming: false, isTrailing: true });
+    assert.equal(expanded(tree), false, 'the group collapses when the turn ends');
+  } finally {
+    h2.cleanup();
+  }
+
+  // 3. Manual toggles still win over the auto cycle.
+  const h3 = await mountTranscriptExportHarness('ToolGroupBlock');
+  try {
+    const expanded = (tree) =>
+      h3.findAll(tree, (n) => String(n.props?.className || '').includes('tool-group-toggle'))[0].props['aria-expanded'];
+    const running = [tool('t1', 'completed'), tool('t2', 'in_progress')];
+    let tree = h3.render({ ...props, items: running, isStreaming: true, isTrailing: true });
+    const toggle = h3.findAll(tree, (n) => String(n.props?.className || '').includes('tool-group-toggle'))[0];
+    toggle.props.onClick(); // user collapses it mid-turn
+    tree = h3.render({ ...props, items: running, isStreaming: true, isTrailing: true });
+    assert.equal(expanded(tree), false, 'a manual collapse wins over the auto-expand cycle');
+
+    const settled = [tool('t1', 'completed'), tool('t2', 'completed')];
+    tree = h3.render({ ...props, items: settled, isStreaming: true, isTrailing: true });
+    assert.equal(expanded(tree), false, 'a manually collapsed group is not re-opened when tools settle');
+
+    const h4 = await mountTranscriptExportHarness('ToolGroupBlock');
+    try {
+      const expanded4 = (t) =>
+        h4.findAll(t, (n) => String(n.props?.className || '').includes('tool-group-toggle'))[0].props['aria-expanded'];
+      const failed = [tool('t1', 'completed'), tool('t2', 'failed')];
+      const tree4 = h4.render({ ...props, items: failed, isStreaming: false, isTrailing: false });
+      assert.equal(expanded4(tree4), true, 'a failed group still auto-expands once (#78)');
+    } finally {
+      h4.cleanup();
+    }
+  } finally {
+    h3.cleanup();
+  }
+});
+
+test('Transcript ignores a wheel-up that a nested scroller can consume (#116)', async () => {
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+  const prevGetComputedStyle = globalThis.getComputedStyle;
+  const rafQueue = new Map();
+  let nextRafId = 1;
+  globalThis.requestAnimationFrame = (cb) => { const id = nextRafId++; rafQueue.set(id, cb); return id; };
+  globalThis.cancelAnimationFrame = (id) => { rafQueue.delete(id); };
+  const flushRaf = () => {
+    const entries = Array.from(rafQueue.entries());
+    rafQueue.clear();
+    for (const [, cb] of entries) cb();
+  };
+
+  const styles = new Map();
+  globalThis.getComputedStyle = (node) => styles.get(node) || { overflowY: 'visible', overscrollBehaviorY: 'auto' };
+
+  try {
+    const { render } = await mountTranscriptHarness();
+    const scrollEl = { scrollTop: 900, scrollHeight: 1000, clientHeight: 100, clientWidth: 400 };
+    const baseProps = {
+      activeAgentName: 'Claude Code', workspaceName: 'repo',
+      canSendToHost: false, canAttachToHost: false, canOpenFiles: false,
+      onSendToGemini: () => {}, onAttachToGemini: () => {}, onCopyText: () => {},
+      onOpenFile: () => {}, onOpenLink: () => {},
+      sessionKey: 's1',
+    };
+    const chunk = (text) => ({ ...baseProps, items: [{ id: 'a1', kind: 'assistant', text, streaming: true }] });
+
+    // A nested tool-output box inside the transcript.
+    const inner = { scrollTop: 40, scrollHeight: 500, clientHeight: 200, parentElement: null };
+    const target = { parentElement: inner };
+    inner.parentElement = scrollEl;
+    styles.set(inner, { overflowY: 'auto', overscrollBehaviorY: 'auto' });
+
+    let view = render(chunk('one'), scrollEl);
+    flushRaf();
+    flushRaf();
+    assert.equal(scrollEl.scrollTop, 1000, 'starts pinned at the bottom');
+
+    // 1. The nested box is scrolled down, so it consumes the upward wheel.
+    scrollEl.scrollHeight = 1200;
+    view = render(chunk('one two'), scrollEl);
+    view.main.props.onWheel({ deltaY: -40, target });
+    scrollEl.scrollHeight = 1300;
+    view = render(chunk('one two three'), scrollEl);
+    flushRaf();
+    flushRaf();
+    assert.equal(scrollEl.scrollTop, 1300, 'a wheel-up consumed by a nested scroller must not unpin auto-follow');
+    assert.ok(!view.pill, 'no Jump to latest pill while the nested box owns the wheel');
+
+    // 2. The nested box is at its top edge but contains overscroll.
+    inner.scrollTop = 0;
+    styles.set(inner, { overflowY: 'auto', overscrollBehaviorY: 'contain' });
+    scrollEl.scrollHeight = 1400;
+    view = render(chunk('one two three four'), scrollEl);
+    view.main.props.onWheel({ deltaY: -40, target });
+    scrollEl.scrollHeight = 1500;
+    view = render(chunk('one two three four five'), scrollEl);
+    flushRaf();
+    flushRaf();
+    assert.equal(scrollEl.scrollTop, 1500, 'a contained nested scroller swallows the wheel even at its top');
+
+    // 3. At the top edge with no containment the wheel reaches the transcript.
+    styles.set(inner, { overflowY: 'auto', overscrollBehaviorY: 'auto' });
+    view.main.props.onWheel({ deltaY: -40, target });
+    scrollEl.scrollHeight = 1900;
+    view = render(chunk('six'), scrollEl);
+    flushRaf();
+    flushRaf();
+    assert.equal(scrollEl.scrollTop, 1500, 'a wheel that reaches the transcript still unpins auto-follow');
+    view = render(chunk('six again'), scrollEl); // re-render so the effect-set pill shows up
+    assert.ok(view.pill, 'the Jump to latest pill appears once the transcript is unpinned');
+
+    // 4. A non-scrolling ancestor offers no protection either.
+    scrollEl.scrollTop = scrollEl.scrollHeight;
+    view.main.props.onScroll();
+    view = render(chunk('seven'), scrollEl);
+    flushRaf();
+    flushRaf();
+    assert.ok(!view.pill, 're-pinned at the bottom');
+    view.main.props.onWheel({ deltaY: -40, target: { parentElement: scrollEl } });
+    scrollEl.scrollHeight = 2200;
+    view = render(chunk('eight'), scrollEl);
+    flushRaf();
+    flushRaf();
+    assert.equal(scrollEl.scrollTop, 1900, 'a wheel directly on the transcript unpins as before');
+    view = render(chunk('eight again'), scrollEl);
+    assert.ok(view.pill, 'pill visible');
+  } finally {
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancelRaf;
+    globalThis.getComputedStyle = prevGetComputedStyle;
+  }
+});
 
 test('multi-tool groups start collapsed, single tools stay ungrouped, and failed groups auto-expand once (#43)', async () => {
   // 1. Single tool renders directly without .tool-group-toggle

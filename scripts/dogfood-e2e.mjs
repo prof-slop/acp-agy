@@ -622,6 +622,153 @@ async function checkJumpPillClearance(appFrame) {
   log('  ok: pill inside transcript, clear of the composer, and bottom content clears its footprint');
 }
 
+/** #116: the trailing tool group must not bounce mid-turn, and a wheel-up inside a nested scroller must not kill auto-follow. */
+async function checkToolBurstAutoFollow(appFrame) {
+  log('check 4b/5: tool-burst auto-follow continuity and nested-scroller wheel (#116)');
+
+  // Sample after every painted frame while a sequential tool burst runs. Sampling
+  // inside rAF would race the app's own pin rAF; a `setTimeout` after the frame
+  // measures what the user actually saw. One off-bottom frame at a growth
+  // boundary is the inherent rAF pin lag — a sustained run is a real stall.
+  await appFrame.evaluate(() => {
+    const main = document.querySelector('main.transcript');
+    const probe = {
+      flips: 0,
+      midTurnCollapses: 0,
+      maxDistance: 0,
+      maxConsecutiveOff: 0,
+      run: 0,
+      last: document.querySelectorAll('.tool-group-list').length,
+      frames: 0,
+    };
+    window.__followProbe = probe;
+    const tick = () => {
+      const open = document.querySelectorAll('.tool-group-list').length;
+      const running = document.querySelectorAll('.tool-spinner').length > 0;
+      if (open !== probe.last) {
+        probe.flips += 1;
+        if (open < probe.last && running) probe.midTurnCollapses += 1;
+        probe.last = open;
+      }
+      const d = main.scrollHeight - main.scrollTop - main.clientHeight;
+      if (d > probe.maxDistance) probe.maxDistance = d;
+      if (d > 36) {
+        probe.run += 1;
+        if (probe.run > probe.maxConsecutiveOff) probe.maxConsecutiveOff = probe.run;
+      } else {
+        probe.run = 0;
+      }
+      probe.frames += 1;
+      window.__followRaf = requestAnimationFrame(() => setTimeout(tick, 0));
+    };
+    window.__followRaf = requestAnimationFrame(() => setTimeout(tick, 0));
+  });
+
+  await sendPrompt(appFrame, '[tools:24]');
+  await waitForReply(appFrame, 'Mock reply: [tools:24]', 40_000);
+  const burst = await appFrame.evaluate(() => {
+    const p = window.__followProbe;
+    cancelAnimationFrame(window.__followRaf);
+    delete window.__followProbe;
+    delete window.__followRaf;
+    const main = document.querySelector('main.transcript');
+    return {
+      flips: p.flips,
+      midTurnCollapses: p.midTurnCollapses,
+      maxDistance: Math.round(p.maxDistance),
+      maxConsecutiveOff: p.maxConsecutiveOff,
+      frames: p.frames,
+      endDistance: Math.round(main.scrollHeight - main.scrollTop - main.clientHeight),
+      endPill: Boolean(document.querySelector('.jump-latest-pill')),
+    };
+  });
+  ok(burst.frames > 30, `the burst probe must have sampled frames (${burst.frames})`);
+  ok(
+    burst.midTurnCollapses === 0,
+    `the trailing tool group must never collapse while a tool is running (saw ${burst.midTurnCollapses} mid-turn collapses, ${burst.flips} transitions)`,
+  );
+  ok(
+    burst.maxConsecutiveOff <= 1,
+    `the transcript must not stall off the bottom during a tool burst (${burst.maxConsecutiveOff} consecutive frames off, max ${burst.maxDistance}px)`,
+  );
+  ok(
+    burst.endDistance <= 36 && !burst.endPill,
+    `the transcript must end the burst pinned to the bottom (distance ${burst.endDistance}px, pill ${burst.endPill})`,
+  );
+
+  // A wheel-up inside the nested (capped, scrollable) tool-output box belongs to
+  // that box; auto-follow must survive it.
+  await sendPrompt(appFrame, '[longtool:600:60] [fail]');
+  await waitForReply(appFrame, 'long tool with 600 lines', 40_000);
+  const before = await appFrame.evaluate(() => {
+    const main = document.querySelector('main.transcript');
+    return {
+      distance: Math.round(main.scrollHeight - main.scrollTop - main.clientHeight),
+      pill: Boolean(document.querySelector('.jump-latest-pill')),
+    };
+  });
+  ok(
+    before.distance <= 36 && !before.pill,
+    `the transcript must be pinned before the nested wheel (distance ${before.distance}px, pill ${before.pill})`,
+  );
+
+  // Control: a plain follow-up turn must still auto-follow (proves the transcript
+  // is sticky, not merely sitting at the bottom).
+  await sendPrompt(appFrame, 'control follow-up');
+  await waitForReply(appFrame, 'Mock reply: control follow-up');
+  const control = await appFrame.evaluate(() => {
+    const main = document.querySelector('main.transcript');
+    return {
+      distance: Math.round(main.scrollHeight - main.scrollTop - main.clientHeight),
+      pill: Boolean(document.querySelector('.jump-latest-pill')),
+    };
+  });
+  ok(
+    control.distance <= 36 && !control.pill,
+    `the transcript must auto-follow a plain follow-up turn (distance ${control.distance}px, pill ${control.pill})`,
+  );
+
+  const inner = await appFrame.evaluate(() => {
+    const el = document.querySelector('.tool-output');
+    if (!el) return null;
+    el.scrollTop = 40; // the user has scrolled the inner box
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true, cancelable: true }));
+    return { scrollTop: Math.round(el.scrollTop), scrollable: Math.round(el.scrollHeight - el.clientHeight) };
+  });
+  ok(inner, 'the failed long tool must render a .tool-output box');
+  ok(
+    inner.scrollable > 40 && inner.scrollTop > 0,
+    `the nested tool output must actually consume the wheel (${JSON.stringify(inner)})`,
+  );
+
+  await sendPrompt(appFrame, 'follow-up after nested wheel');
+  await waitForReply(appFrame, 'Mock reply: follow-up after nested wheel');
+  // Scrolling a 600-line output box makes headless Chrome repaint slowly, so the
+  // app's pin can land a few frames late — wait for it instead of sampling once.
+  await appFrame
+    .waitForFunction(
+      () => {
+        const main = document.querySelector('main.transcript');
+        return Boolean(main && main.scrollHeight - main.scrollTop - main.clientHeight <= 36);
+      },
+      null,
+      { timeout: 5_000 },
+    )
+    .catch(() => fail('auto-follow must survive a wheel-up inside a nested scroller (never re-pinned)'));
+  const after = await appFrame.evaluate(() => {
+    const main = document.querySelector('main.transcript');
+    return {
+      distance: Math.round(main.scrollHeight - main.scrollTop - main.clientHeight),
+      pill: Boolean(document.querySelector('.jump-latest-pill')),
+    };
+  });
+  ok(
+    after.distance <= 36 && !after.pill,
+    `auto-follow must survive a wheel-up inside a nested scroller (distance ${after.distance}px, pill ${after.pill})`,
+  );
+  log('  ok: tool group opens once per turn, transcript stays pinned, nested-scroller wheel keeps auto-follow');
+}
+
 async function historyCount(appFrame) {
   const menu = appFrame.locator('.popover[aria-label="Sessions"]');
   if (!(await menu.count())) await appFrame.locator('.history-trigger').first().click();
@@ -710,6 +857,7 @@ async function main() {
     await checkCrashDedupAndRecovery(appFrame);
     await checkPermissionRecord(appFrame);
     await checkJumpPillClearance(appFrame);
+    await checkToolBurstAutoFollow(appFrame);
     await checkDraftTabLifecycle(appFrame);
 
     log('all dogfood E2E checks passed');

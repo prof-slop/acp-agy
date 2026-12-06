@@ -299,6 +299,64 @@ const app = agent({ name: 'mock-acp-agent' })
       return { stopReason: 'end_turn' };
     }
 
+    // [longtool:<lines>:<chunks>] — one very long tool call whose output grows in
+    // place over many `tool_call_update`s (the server REPLACES `output`, so every
+    // update carries the whole accumulated text). Add [fail] to end it failed, which
+    // is what makes the UI auto-open the row and render the whole output.
+    const longMatch = text.match(/\[longtool(?::(\d+))?(?::(\d+))?\]/);
+    if (longMatch) {
+      const totalLines = Math.min(Number(longMatch[1]) || 400, 5000);
+      const chunks = Math.min(Number(longMatch[2]) || 40, 400);
+      const longToolId = 'tc_long_1';
+      const lines = [];
+      for (let i = 0; i < totalLines; i += 1) {
+        lines.push(
+          `[${String(i + 1).padStart(4, '0')}] mock log line ${i + 1} — ${'x'.repeat(24)} payload for scroll dogfooding`,
+        );
+      }
+      await clientCtx.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: longToolId,
+          title: `Run shell command: long-output-${totalLines}-lines`,
+          kind: 'execute',
+          status: 'in_progress',
+        },
+      });
+      for (let i = 1; i <= chunks; i += 1) {
+        if (cancelledSessions.has(sessionId)) return { stopReason: 'cancelled' };
+        const upto = Math.max(1, Math.round((totalLines * i) / chunks));
+        await clientCtx.notify(CLIENT_METHODS.session_update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: longToolId,
+            status: i === chunks && text.includes('[fail]') ? 'failed' : 'in_progress',
+            content: [{ type: 'content', content: { type: 'text', text: lines.slice(0, upto).join('\n') } }],
+          },
+        });
+        await sleep(60);
+      }
+      await clientCtx.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: longToolId,
+          status: text.includes('[fail]') ? 'failed' : 'completed',
+          content: [{ type: 'content', content: { type: 'text', text: lines.join('\n') } }],
+        },
+      });
+      await clientCtx.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: `Mock reply: long tool with ${totalLines} lines` },
+        },
+      });
+      return { stopReason: 'end_turn' };
+    }
+
     const toolsMatch = text.match(/\[tools:(\d+)\]/);
     const wantsLongThought = text.includes('[think:long]');
     const wantsFail = text.includes('[fail]');

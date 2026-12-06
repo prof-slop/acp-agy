@@ -54,6 +54,33 @@ test('mock agent advertises and honours the effort thought_level option', async 
   }
 });
 
+test('[longtool:<lines>:<chunks>] streams one growing tool output and honours [fail]', async () => {
+  const m = await setup();
+  try {
+    await m.call('session/prompt', {
+      sessionId: m.sessionId,
+      prompt: [{ type: 'text', text: '[longtool:120:6] [fail]' }],
+    });
+    const calls = m.notes.filter((u) => u.sessionUpdate === 'tool_call' && u.toolCallId === 'tc_long_1');
+    const updates = m.notes.filter(
+      (u) => u.sessionUpdate === 'tool_call_update' && u.toolCallId === 'tc_long_1',
+    );
+    assert.equal(calls.length, 1, 'one long tool call');
+    assert.equal(updates.length, 7, '6 growing chunks plus the closing status update');
+
+    const textOf = (u) => u.content?.[0]?.content?.text || '';
+    const lineCounts = updates.map((u) => textOf(u).split('\n').length);
+    for (let i = 1; i < lineCounts.length; i += 1) {
+      assert.ok(lineCounts[i] >= lineCounts[i - 1], `output must only grow (chunk ${i}: ${lineCounts[i - 1]} -> ${lineCounts[i]})`);
+    }
+    assert.equal(lineCounts[lineCounts.length - 1], 120, 'the final update carries every line');
+    assert.equal(updates[updates.length - 1].status, 'failed', '[fail] ends the tool call failed');
+    assert.ok(m.notes.some((u) => u.sessionUpdate === 'agent_message_chunk'));
+  } finally {
+    m.child.kill();
+  }
+});
+
 test('[tools:N] [fail] emits N tool pairs with a failed one; [think:long] streams many chunks', async () => {
   const m = await setup();
   try {
