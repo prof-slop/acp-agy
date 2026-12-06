@@ -319,11 +319,10 @@ export function createAcpHub({
       onChildExit: ({ agentId: exitedAgentId, affectedSessions }) => {
         const targetAgent = exitedAgentId || agentId;
         if (isIsolated) {
-          if (connections.get(connectionKey) === conn) {
-            connections.delete(connectionKey);
-            isolatedConnections.delete(connectionKey);
-            if (isolatedConnections.size === 0) stopReaper();
-          }
+          if (connections.get(connectionKey) !== conn) return;
+          connections.delete(connectionKey);
+          isolatedConnections.delete(connectionKey);
+          if (isolatedConnections.size === 0) stopReaper();
           const toClean = new Set(affectedSessions || []);
           if (sessionId) toClean.add(sessionId);
           for (const sid of toClean) {

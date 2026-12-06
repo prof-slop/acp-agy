@@ -319,3 +319,30 @@ test('#102 deleting an isolated session closes its dedicated connection', async 
     await env.cleanup();
   }
 });
+
+test('#102 late onChildExit from a reaped isolated connection does not wipe respawned runtime', async () => {
+  const { factory, created } = makeTrackedFactory();
+  const env = makeEnv({ connectionFactory: factory, isolatedIdleMs: 40, reaperIntervalMs: 15 });
+  try {
+    const iso = await env.hub.createSession({ agentId: 'mock-a', cwd: env.repo, isolateProcess: true });
+    const oldConn = created[0];
+    await new Promise((r) => setTimeout(r, 90));
+    assert.equal(oldConn.closed, true);
+
+    // Respawn on a fresh isolated connection
+    const first = await env.hub.delegatePrompt({ sessionId: iso.session.sessionId, prompt: 'respawned' });
+    assert.equal(first.status, 'completed');
+    assert.equal(created.length, 2);
+
+    // Simulate a late exit event arriving from the already-reaped old connection
+    oldConn.crash('SIGTERM');
+
+    // Follow-up should stay on conn-2 without spawning conn-3
+    const second = await env.hub.delegatePrompt({ sessionId: iso.session.sessionId, prompt: 'still-conn-2' });
+    assert.equal(second.status, 'completed');
+    assert.equal(created.length, 2);
+    assert.equal(second.responseText, 'reply-from-conn-2:still-conn-2');
+  } finally {
+    await env.cleanup();
+  }
+});
