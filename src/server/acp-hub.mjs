@@ -13,6 +13,7 @@ import { createTurnJournal } from './turn-journal.mjs';
 import { createTurnStream } from './turn-stream.mjs';
 import { createSessionConfig } from './session-config.mjs';
 import { createDelegation } from './delegation.mjs';
+import { readCodexRateLimits } from './rate-limits.mjs';
 
 const shellQuote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;
 const SERVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -26,11 +27,13 @@ export function createAcpHub({
   connectionFactory,
   backgroundIdleMs,
   dataDir,
+  codexHome,
   turnJournalOptions,
 } = {}) {
   const turnJournal = createTurnJournal(dataDir || prefsStore?.dataDir || process.env.ACP_AGY_DATA_DIR || process.env.PLUGIN_DATA || path.join(process.cwd(), '.data'), turnJournalOptions);
   const connections = new Map();
   const agentMetaCache = new Map();
+  const agentRateLimits = new Map(); // #87: latest account-level rateLimits per agent ('claude' | 'codex')
   const activeTurns = new Map();
 
   // #77: persist resolved permission decisions as compact transcript items so they
@@ -71,6 +74,9 @@ export function createAcpHub({
     turnJournal,
     connections,
     agentMetaCache,
+    agentRateLimits,
+    codexHome,
+    hydrateSessionUsage,
     activeTurns,
     loadingSessions,
     backgroundStreams,
@@ -270,6 +276,31 @@ export function createAcpHub({
     }
   }
 
+  // #87: attach latest account-level rate limits for Claude/Codex tabs on bootstrap/open/create.
+  function hydrateSessionUsage(session, { codexSnapshot } = {}) {
+    if (!session) return session;
+    if (session.agentId !== 'claude' && session.agentId !== 'codex') return session;
+    let rateLimits = null;
+    if (session.agentId === 'codex') {
+      rateLimits =
+        codexSnapshot !== undefined
+          ? codexSnapshot
+          : readCodexRateLimits({ codexHome, acpSessionId: session.acpSessionId || null }) ||
+            agentRateLimits.get('codex') ||
+            null;
+      if (rateLimits) agentRateLimits.set('codex', rateLimits);
+    } else if (session.agentId === 'claude') {
+      rateLimits = agentRateLimits.get('claude') || null;
+    }
+    if (!rateLimits) return session;
+    const existing = session.usage?.rateLimits || null;
+    if (existing && (existing.updatedAt || 0) >= (rateLimits.updatedAt || 0) && existing.source === rateLimits.source) {
+      return session;
+    }
+    const baseUsage = session.usage || { used: null, size: null, costAmount: null, costCurrency: null };
+    return { ...session, usage: { ...baseUsage, rateLimits } };
+  }
+
   function bootstrap({ cwd } = {}) {
     const workspace = checkWorkspaceChanged();
     const effectiveCwd = typeof cwd === 'string' && cwd.trim() ? path.resolve(cwd.trim()) : workspace.cwd;
@@ -280,7 +311,13 @@ export function createAcpHub({
       ...a,
       capabilities: agentMetaCache.get(a.id) || null,
     }));
-    const sessions = sessionStore.list(effectiveCwd);
+    const rawSessions = sessionStore.list(effectiveCwd);
+    const hasCodex = rawSessions.some((s) => s.agentId === 'codex');
+    const codexSnapshot = hasCodex
+      ? readCodexRateLimits({ codexHome }) || agentRateLimits.get('codex') || null
+      : undefined;
+    if (codexSnapshot) agentRateLimits.set('codex', codexSnapshot);
+    const sessions = rawSessions.map((s) => hydrateSessionUsage(s, { codexSnapshot }));
     const activeConvoId = effectiveWorkspace.conversationId;
     const candidateSessions = activeConvoId
       ? sessions.filter((s) => s.conversationId === activeConvoId)

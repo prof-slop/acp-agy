@@ -5,9 +5,9 @@ import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 // Tight budget after stripping zod locales (#14); was ~833KB before.
-// #79/#81/#82/#83: UI polish, slidable/reorderable tabs, and optimistic tab switching
-// keep dist/app.html ~630–635 KB, still well under 1 MiB.
-const SIZE_BUDGET = 640_000;
+// #79/#81/#82/#83/#87: UI polish, slidable/reorderable tabs, optimistic tab switching,
+// and circular usage ring + popover keep dist/app.html ~640 KB, still well under 1 MiB.
+const SIZE_BUDGET = 650_000;
 
 test('build.mjs produces a CSP-clean self-contained dist/app.html under 1 MiB', () => {
   execFileSync(process.execPath, [path.resolve('build.mjs')], { stdio: 'pipe' });

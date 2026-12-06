@@ -898,70 +898,142 @@ const textOf76 = (node) =>
         ? node.map(textOf76).join('')
         : textOf76(node.props?.children);
 
-test('#76 composer renders a compact context meter after the model pill only with valid token counts', async () => {
-  const h = await mountComposerHarness({ ...baseProps46 });
+test('#76/#87 composer renders a compact circular usage ring (Claude/Codex usage, OpenCode context) with popover', async () => {
+  const h = await mountComposerHarness({ ...baseProps46, selectedAgentId: 'opencode' });
   try {
     const meters = () =>
       h.findAll((n) => String(n.props?.className || '').split(/\s+/).includes('usage-meter'));
 
-    assert.equal(meters().length, 0, 'no usage prop -> no meter');
-    const buttons = h.findAll((n) => n.type === 'button' && /ctrl-pill/.test(String(n.props.className || '')));
-    assert.equal(buttons.length, 3, 'the meter must not masquerade as a pill button');
+    assert.equal(meters().length, 0, 'no usage prop -> no ring');
+    const ctrlPillButtons = () =>
+      h.findAll((n) => n.type === 'button' && /ctrl-pill/.test(String(n.props.className || '')));
+    assert.equal(ctrlPillButtons().length, 3, 'the ring must not masquerade as a ctrl-pill button');
 
     for (const bad of [undefined, null, {}, { used: 5000 }, { size: 200000 }, { used: 100, size: 0 }, { used: -1, size: 100 }, { used: '12k', size: 200000 }]) {
       h.render({ usage: bad });
-      assert.equal(meters().length, 0, `usage ${JSON.stringify(bad)} must not render a meter`);
+      assert.equal(meters().length, 0, `usage ${JSON.stringify(bad)} must not render a ring`);
     }
 
-    h.render({ usage: { used: 12345, size: 200000, costAmount: 0.42, costCurrency: 'USD' } });
+    // OpenCode: compact circular ring tracks context window %.
+    h.render({
+      selectedAgentId: 'opencode',
+      usage: {
+        used: 12345,
+        size: 200000,
+        costAmount: 0.42,
+        costCurrency: 'USD',
+        rateLimits: {
+          source: 'claude',
+          status: 'allowed',
+          primaryId: 'five_hour',
+          windows: [{ id: 'five_hour', label: '5-hour', percent: 55 }],
+        },
+      },
+    });
     const meter = meters()[0];
-    assert.ok(meter, 'meter renders when usage has valid token counts');
-    assert.equal(meter.type, 'span', 'the meter is a passive span, never a button');
-    assert.match(textOf76(meter), /12k\/200k/);
+    assert.ok(meter, 'ring renders when usage has valid token counts');
+    assert.equal(meter.type, 'button', 'the ring is a clickable button opening the details popover');
+    assert.equal(meter.props['data-kind'], 'context', 'OpenCode always shows context in the ring');
+    assert.equal(meter.props['data-percent'], '6');
+    assert.equal(textOf76(meter), '', 'circular ring renders no horizontal text clutter inside the toolbar');
     assert.match(String(meter.props.title), /12,345 \/ 200,000 tokens/);
     assert.match(String(meter.props.title), /\(6%\)/);
     assert.match(String(meter.props.title), /0\.42 USD/);
     assert.doesNotMatch(String(meter.props.className), /usage-meter--warn/);
 
-    // DOM order right next to the model pill: agent, model, meter, mode.
+    // DOM order right next to the model pill: agent, model, ring, mode.
     const pillsWrap = h.findOne((n) => n.props?.className === 'composer-pills');
     const seq = h.findAll(
       pillsWrap,
       (n) =>
         (n.type === 'button' && /ctrl-pill/.test(String(n.props.className || ''))) ||
-        String(n.props.className || '').split(/\s+/).includes('usage-meter'),
+        String(n.props?.className || '').split(/\s+/).includes('usage-meter'),
     );
     const classes = seq.map((n) => String(n.props.className));
     assert.match(classes[0], /ctrl-pill--shrink\b/);
     assert.match(classes[1], /ctrl-pill--shrink-first/);
-    assert.match(classes[2], /usage-meter/, 'the meter sits immediately after the model pill');
+    assert.match(classes[2], /usage-meter/, 'the ring sits immediately after the model pill');
     assert.match(classes[3], /ctrl-pill/);
     assert.doesNotMatch(classes[3], /usage-meter/);
 
-    // The tiny progress bar mirrors the percentage.
-    const fill = h.findOne((n) => n.props?.className === 'usage-meter-fill');
-    assert.equal(fill.props.style.width, '6%');
+    // SVG ring arc reflects the percentage (strokeDashoffset shrinks as percent rises).
+    const ringFill = () => h.findOne((n) => n.props?.className === 'usage-ring-fill');
+    const offset6 = Number(ringFill().props.strokeDashoffset);
+    assert.ok(offset6 > 30 && offset6 < 41, `6% ring offset should be near full circumference, got ${offset6}`);
 
-    // Subtle warning tint at >= 80%.
-    h.render({ usage: { used: 184000, size: 200000 } });
+    // Warning tint at >= 80% context and clamp at 100%.
+    h.render({ selectedAgentId: 'opencode', usage: { used: 184000, size: 200000 } });
     assert.match(String(meters()[0].props.className), /usage-meter--warn/);
-    assert.equal(h.findOne((n) => n.props?.className === 'usage-meter-fill').props.style.width, '92%');
+    assert.equal(meters()[0].props['data-percent'], '92');
+    assert.ok(Number(ringFill().props.strokeDashoffset) < 5);
     assert.doesNotMatch(String(meters()[0].props.title), /Cost/, 'no cost segment without cost data');
 
-    // Over-budget rounds clamp at 100%.
-    h.render({ usage: { used: 300000, size: 200000 } });
-    assert.equal(h.findOne((n) => n.props?.className === 'usage-meter-fill').props.style.width, '100%');
+    h.render({ selectedAgentId: 'opencode', usage: { used: 300000, size: 200000 } });
+    assert.equal(meters()[0].props['data-percent'], '100');
+    assert.equal(Number(ringFill().props.strokeDashoffset), 0);
 
-    // Small windows render exact tokens, and a cost without currency still shows the amount.
-    h.render({ usage: { used: 842, size: 999, costAmount: 0.03 } });
-    assert.match(textOf76(meters()[0]), /842\/999/);
-    assert.match(String(meters()[0].props.title), /0\.03/);
+    // Claude Code: ring switches to subscription usage when rateLimits are present, and popover shows both.
+    h.render({
+      selectedAgentId: 'claude',
+      usage: {
+        used: 22902,
+        size: 1000000,
+        costAmount: 0.03,
+        rateLimits: {
+          source: 'claude',
+          status: 'allowed',
+          primaryId: 'five_hour',
+          windows: [
+            { id: 'five_hour', label: '5-hour', percent: 26, resetsAt: 1796572800, status: 'allowed' },
+            { id: 'seven_day', label: '7-day', percent: 20, resetsAt: 1796857200, status: 'allowed' },
+          ],
+        },
+      },
+    });
+    const claudeMeter = meters()[0];
+    assert.equal(claudeMeter.props['data-kind'], 'rate-limit');
+    assert.equal(claudeMeter.props['data-percent'], '26');
+    assert.match(String(claudeMeter.props.title), /Claude usage: 5-hour 26% · 7-day 20%/);
+    assert.match(String(claudeMeter.props.title), /Context: 23k\/1\.0M \(2%\)/);
+
+    // Click opens the details popover with 5-hour, 7-day, and context rows.
+    claudeMeter.props.onClick();
+    h.render();
+    const popover = h.findOne((n) => String(n.props?.className || '').includes('usage-popover'));
+    assert.ok(popover, 'clicking the ring opens the usage popover');
+    const popText = textOf76(popover);
+    assert.match(popText, /Claude usage/);
+    assert.match(popText, /5-hour26%/);
+    assert.match(popText, /7-day20%/);
+    assert.match(popText, /Context23k\/1\.0M \(2%\)/);
+
+    // Codex: ring shows Codex usage even without context token counts, and danger state when rejected/100%.
+    h.render({
+      selectedAgentId: 'codex',
+      usage: {
+        used: null,
+        size: null,
+        rateLimits: {
+          source: 'codex',
+          status: 'rejected',
+          primaryId: 'primary',
+          planType: 'free',
+          windows: [{ id: 'primary', label: '30-day', percent: 100, resetsAt: 1798204067, status: 'rejected' }],
+        },
+      },
+    });
+    const codexMeter = meters()[0];
+    assert.equal(codexMeter.props['data-kind'], 'rate-limit');
+    assert.equal(codexMeter.props['data-percent'], '100');
+    assert.match(String(codexMeter.props.className), /usage-meter--danger/);
+    assert.match(String(codexMeter.props.title), /Codex usage: 30-day 100%/);
   } finally {
     h.cleanup();
   }
 
   const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
-  assert.match(css, /\.usage-meter\s*\{[^}]*tabular-nums/);
+  assert.match(css, /\.usage-meter\s*\{[^}]*width:\s*22px/);
+  assert.match(css, /\.usage-ring-fill\s*\{[^}]*stroke:\s*currentColor/);
   assert.match(css, /\.usage-meter\.usage-meter--warn[^{]*\{[^}]*var\(--warning/);
-  assert.match(css, /\.usage-meter-fill\s*\{[^}]*background:/);
+  assert.match(css, /\.usage-meter\.usage-meter--danger[^{]*\{[^}]*var\(--danger/);
 });

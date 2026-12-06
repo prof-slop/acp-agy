@@ -2103,43 +2103,145 @@ button:disabled {
   margin-right: 0;
 }
 
-/* ---- #76 composer context-usage meter ---- */
+/* ---- #76/#87 composer circular usage ring + popover ---- */
 .usage-meter {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  justify-content: center;
   flex: 0 0 auto;
-  min-width: 0;
-  padding: 2px 8px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fg-3);
+  cursor: pointer;
+  user-select: none;
+}
+.usage-meter:hover,
+.usage-meter.active {
+  background: var(--bg-3);
+  border-color: var(--border-2);
+  color: var(--fg-2);
+}
+.usage-meter:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 1px;
+}
+.usage-ring {
+  display: block;
+  transform: rotate(-90deg);
+}
+.usage-ring-track,
+.usage-ring-fill {
+  fill: none;
+  stroke-width: 2.2;
+}
+.usage-ring-track {
+  stroke: var(--border-2);
+}
+.usage-ring-fill {
+  stroke: currentColor;
+  stroke-linecap: round;
+}
+.usage-meter.usage-meter--warn {
+  color: var(--warning);
+}
+.usage-meter.usage-meter--warn:hover,
+.usage-meter.usage-meter--warn.active {
+  border-color: var(--warning-border);
+  background: var(--warning-bg);
+}
+.usage-meter.usage-meter--danger {
+  color: var(--danger);
+}
+.usage-meter.usage-meter--danger:hover,
+.usage-meter.usage-meter--danger.active {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+}
+.usage-popover {
+  min-width: 210px;
+  max-width: 270px;
+  padding: 8px 10px;
+  font-variant-numeric: tabular-nums;
+}
+.usage-popover-section + .usage-popover-section--divided {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-1);
+}
+.usage-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.usage-popover-header .popover-heading {
+  padding: 0;
+  margin: 0;
+}
+.usage-popover-badge {
+  font-size: 10px;
+  text-transform: capitalize;
+  color: var(--fg-3);
+  padding: 1px 6px;
   border-radius: 999px;
   border: 1px solid var(--border-2);
   background: var(--bg-3);
-  color: var(--fg-3);
-  font-size: 10.5px;
-  line-height: 1.4;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  user-select: none;
 }
-.usage-meter-bar {
-  flex: 0 0 auto;
-  width: 26px;
-  height: 3px;
+.usage-popover-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.usage-popover-row + .usage-popover-row {
+  margin-top: 8px;
+}
+.usage-popover-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+}
+.usage-popover-label {
+  color: var(--fg-2);
+  font-weight: 500;
+}
+.usage-popover-value {
+  color: var(--fg-1);
+  font-weight: 600;
+}
+.usage-popover-value--warn {
+  color: var(--warning);
+}
+.usage-popover-value--danger {
+  color: var(--danger);
+}
+.usage-popover-bar {
+  display: block;
+  width: 100%;
+  height: 4px;
   border-radius: 999px;
   background: var(--border-2);
   overflow: hidden;
 }
-.usage-meter-fill {
+.usage-popover-bar-fill {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--fg-3);
+  background: var(--fg-2);
 }
-.usage-meter.usage-meter--warn {
-  border-color: var(--warning-border);
-  background: var(--warning-bg);
-  color: var(--warning);
-}
-.usage-meter.usage-meter--warn .usage-meter-fill {
+.usage-popover-bar-fill--warn {
   background: var(--warning);
+}
+.usage-popover-bar-fill--danger {
+  background: var(--danger);
+}
+.usage-popover-sub {
+  font-size: 10.5px;
+  color: var(--fg-3);
 }

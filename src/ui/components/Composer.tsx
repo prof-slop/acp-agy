@@ -43,21 +43,110 @@ function formatTokenCount(value: number): string {
   return String(Math.round(value));
 }
 
+const RING_RADIUS = 6.5;
+const RING_CIRCUMFERENCE = Number((2 * Math.PI * RING_RADIUS).toFixed(2));
+
+function ringStrokeOffset(percent: number): number {
+  const clamped = Math.min(100, Math.max(0, percent));
+  return Number((RING_CIRCUMFERENCE * (1 - clamped / 100)).toFixed(2));
+}
+
+function formatResetTime(resetsAt?: number | null): string {
+  if (typeof resetsAt !== 'number' || !Number.isFinite(resetsAt) || resetsAt <= 0) return '';
+  const date = new Date(resetsAt * 1000);
+  if (Number.isNaN(date.getTime())) return '';
+  const diffMs = date.getTime() - Date.now();
+  const sameDay = diffMs > -3_600_000 && diffMs < 20 * 3_600_000;
+  try {
+    const formatted = new Intl.DateTimeFormat(
+      undefined,
+      sameDay
+        ? { hour: 'numeric', minute: '2-digit' }
+        : { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' },
+    ).format(date);
+    return `Resets ${formatted}`;
+  } catch {
+    return '';
+  }
+}
+
 /**
- * #76: derive the compact context meter. Rendered only when the agent reported valid
- * token counts (`used >= 0` finite and `size > 0` finite); otherwise returns null.
+ * #76/#87: derive the compact circular ring meter.
+ * - Claude Code & Codex show subscription rate-limit utilization when reported.
+ * - OpenCode (and Claude/Codex before any rate limit arrives) falls back to context %.
  */
-function buildUsageMeter(usage?: SessionUsage | null) {
+function buildUsageMeter(usage?: SessionUsage | null, agentId?: string | null) {
   const used = typeof usage?.used === 'number' && Number.isFinite(usage.used) && usage.used >= 0 ? usage.used : null;
   const size = typeof usage?.size === 'number' && Number.isFinite(usage.size) && usage.size > 0 ? usage.size : null;
-  if (used === null || size === null) return null;
-  const percent = Math.min(100, Math.max(0, Math.round((used / size) * 100)));
-  const parts = [`Context: ${used.toLocaleString('en-US')} / ${size.toLocaleString('en-US')} tokens (${percent}%)`];
-  if (typeof usage?.costAmount === 'number' && Number.isFinite(usage.costAmount)) {
-    const currency = typeof usage.costCurrency === 'string' && usage.costCurrency ? ` ${usage.costCurrency}` : '';
-    parts.push(`Cost: ${usage.costAmount}${currency}`);
+  const costText =
+    typeof usage?.costAmount === 'number' && Number.isFinite(usage.costAmount)
+      ? `${usage.costAmount}${typeof usage.costCurrency === 'string' && usage.costCurrency ? ` ${usage.costCurrency}` : ''}`
+      : null;
+
+  const context =
+    used !== null && size !== null
+      ? (() => {
+          const percent = Math.min(100, Math.max(0, Math.round((used / size) * 100)));
+          const shortText = `${formatTokenCount(used)}/${formatTokenCount(size)}`;
+          const detail = `${used.toLocaleString('en-US')} / ${size.toLocaleString('en-US')} tokens (${percent}%)`;
+          return { used, size, percent, shortText, detail, costText };
+        })()
+      : null;
+
+  const isSubscriptionAgent = agentId === 'claude' || agentId === 'codex';
+  const rawWindows = Array.isArray(usage?.rateLimits?.windows)
+    ? usage!.rateLimits!.windows.filter((w) => w && typeof w.percent === 'number' && Number.isFinite(w.percent) && w.percent >= 0)
+    : [];
+
+  if (isSubscriptionAgent && rawWindows.length > 0 && usage?.rateLimits) {
+    const windows = rawWindows.map((w) => ({
+      ...w,
+      percent: Math.min(100, Math.max(0, Math.round(w.percent))),
+    }));
+    let primary = windows.find((w) => w.id === usage.rateLimits?.primaryId) || windows[0];
+    for (const w of windows) {
+      if (w.percent > primary.percent) primary = w;
+    }
+    const percent = primary.percent;
+    const rlStatus = usage.rateLimits.status || primary.status || null;
+    const severity: 'normal' | 'warn' | 'danger' =
+      rlStatus === 'rejected' || percent >= 100
+        ? 'danger'
+        : rlStatus === 'allowed_warning' || percent >= 80
+          ? 'warn'
+          : 'normal';
+    const sourceLabel = agentId === 'codex' || usage.rateLimits.source === 'codex' ? 'Codex usage' : 'Claude usage';
+    const summaryWindows = windows.map((w) => `${w.label} ${w.percent}%`).join(' · ');
+    const parts = [`${sourceLabel}: ${summaryWindows}`];
+    if (context) parts.push(`Context: ${context.shortText} (${context.percent}%)`);
+    if (costText) parts.push(`Cost: ${costText}`);
+    return {
+      kind: 'rate-limit' as const,
+      percent,
+      severity,
+      warn: severity !== 'normal',
+      sourceLabel,
+      planType: usage.rateLimits.planType || null,
+      windows,
+      context,
+      title: parts.join(' · '),
+    };
   }
-  return { text: `${formatTokenCount(used)}/${formatTokenCount(size)}`, percent, warn: percent >= 80, title: parts.join(' · ') };
+
+  if (!context) return null;
+  const parts = [`Context: ${context.detail}`];
+  if (costText) parts.push(`Cost: ${costText}`);
+  return {
+    kind: 'context' as const,
+    percent: context.percent,
+    severity: context.percent >= 80 ? ('warn' as const) : ('normal' as const),
+    warn: context.percent >= 80,
+    sourceLabel: 'Context',
+    planType: null,
+    windows: [] as NonNullable<SessionUsage['rateLimits']>['windows'],
+    context,
+    title: parts.join(' · '),
+  };
 }
 
 export function Composer({
@@ -84,7 +173,7 @@ export function Composer({
 }: ComposerProps) {
   const [text, setText] = useState('');
   const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
-  const [openMenu, setOpenMenu] = useState<'agent' | 'model' | 'effort' | 'mode' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'agent' | 'model' | 'effort' | 'mode' | 'usage' | null>(null);
   const [acKind, setAcKind] = useState<'file' | 'command' | null>(null);
   const [acQuery, setAcQuery] = useState('');
   const [acItems, setAcItems] = useState<Array<{ value: string; label: string; sub?: string; dir?: boolean }>>([]);
@@ -101,6 +190,7 @@ export function Composer({
   const modelMenu = useMenuKeyboard({ open: openMenu === 'model', onClose: closeMenu });
   const effortMenu = useMenuKeyboard({ open: openMenu === 'effort', onClose: closeMenu });
   const modeMenu = useMenuKeyboard({ open: openMenu === 'mode', onClose: closeMenu });
+  const usageMenu = useMenuKeyboard({ open: openMenu === 'usage', onClose: closeMenu });
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -302,7 +392,7 @@ export function Composer({
       : selectedMode.toLowerCase().includes('plan')
         ? 'mode-plan'
         : '';
-  const usageMeter = buildUsageMeter(usage);
+  const usageMeter = buildUsageMeter(usage, selectedAgentId);
 
   return (
     <div className="composer-wrap" ref={wrapRef}>
@@ -536,6 +626,80 @@ export function Composer({
           </div>
         )}
 
+        {openMenu === 'usage' && usageMeter && (
+          <div
+            className="popover up composer-popover usage-popover"
+            role="dialog"
+            aria-label={usageMeter.sourceLabel}
+            ref={usageMenu.menuRef as React.RefObject<HTMLDivElement>}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setOpenMenu(null);
+                usageMenu.triggerRef.current?.focus();
+              }
+            }}
+          >
+            {usageMeter.windows.length > 0 && (
+              <div className="usage-popover-section">
+                <div className="usage-popover-header">
+                  <span className="popover-heading">{usageMeter.sourceLabel}</span>
+                  {usageMeter.planType && <span className="usage-popover-badge">{usageMeter.planType}</span>}
+                </div>
+                {usageMeter.windows.map((w) => {
+                  const sev =
+                    w.status === 'rejected' || w.percent >= 100
+                      ? 'danger'
+                      : w.status === 'allowed_warning' || w.percent >= 80
+                        ? 'warn'
+                        : '';
+                  const resetText = formatResetTime(w.resetsAt);
+                  return (
+                    <div key={w.id} className="usage-popover-row">
+                      <div className="usage-popover-row-head">
+                        <span className="usage-popover-label">{w.label}</span>
+                        <span className={`usage-popover-value${sev ? ` usage-popover-value--${sev}` : ''}`}>
+                          {w.percent}%
+                        </span>
+                      </div>
+                      <span className="usage-popover-bar" aria-hidden="true">
+                        <span
+                          className={`usage-popover-bar-fill${sev ? ` usage-popover-bar-fill--${sev}` : ''}`}
+                          style={{ width: `${w.percent}%` }}
+                        />
+                      </span>
+                      {resetText && <span className="usage-popover-sub">{resetText}</span>}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {usageMeter.context && (
+              <div className={`usage-popover-section${usageMeter.windows.length > 0 ? ' usage-popover-section--divided' : ''}`}>
+                <div className="usage-popover-row">
+                  <div className="usage-popover-row-head">
+                    <span className="usage-popover-label">Context</span>
+                    <span
+                      className={`usage-popover-value${usageMeter.context.percent >= 80 ? ' usage-popover-value--warn' : ''}`}
+                    >
+                      {usageMeter.context.shortText} ({usageMeter.context.percent}%)
+                    </span>
+                  </div>
+                  <span className="usage-popover-bar" aria-hidden="true">
+                    <span
+                      className={`usage-popover-bar-fill${usageMeter.context.percent >= 80 ? ' usage-popover-bar-fill--warn' : ''}`}
+                      style={{ width: `${usageMeter.context.percent}%` }}
+                    />
+                  </span>
+                  {usageMeter.context.costText && (
+                    <span className="usage-popover-sub">Cost: {usageMeter.context.costText}</span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="composer-bar">
           <div className="composer-pills">
             {/* Agent Picker */}
@@ -565,18 +729,32 @@ export function Composer({
               </button>
             )}
 
-            {/* #76: compact context meter, rendered only once usage_update reports token counts. */}
+            {/* #76/#87: compact circular usage ring (Claude/Codex quota; OpenCode context). */}
             {usageMeter && (
-              <span
-                className={`usage-meter${usageMeter.warn ? ' usage-meter--warn' : ''}`}
+              <button
+                type="button"
+                className={`usage-meter usage-meter--${usageMeter.kind}${usageMeter.severity === 'warn' ? ' usage-meter--warn' : ''}${usageMeter.severity === 'danger' ? ' usage-meter--danger' : ''}${openMenu === 'usage' ? ' active' : ''}`}
                 title={usageMeter.title}
                 aria-label={usageMeter.title}
+                aria-expanded={openMenu === 'usage'}
+                aria-haspopup="dialog"
+                data-kind={usageMeter.kind}
+                data-percent={String(usageMeter.percent)}
+                ref={usageMenu.triggerRef}
+                onClick={() => setOpenMenu(openMenu === 'usage' ? null : 'usage')}
               >
-                <span className="usage-meter-bar" aria-hidden="true">
-                  <span className="usage-meter-fill" style={{ width: `${usageMeter.percent}%` }} />
-                </span>
-                <span className="usage-meter-label">{usageMeter.text}</span>
-              </span>
+                <svg className="usage-ring" viewBox="0 0 18 18" width="16" height="16" aria-hidden="true">
+                  <circle className="usage-ring-track" cx="9" cy="9" r={RING_RADIUS} />
+                  <circle
+                    className="usage-ring-fill"
+                    cx="9"
+                    cy="9"
+                    r={RING_RADIUS}
+                    strokeDasharray={RING_CIRCUMFERENCE}
+                    strokeDashoffset={ringStrokeOffset(usageMeter.percent)}
+                  />
+                </svg>
+              </button>
             )}
 
             {/* Effort Picker */}

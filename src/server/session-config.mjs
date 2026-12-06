@@ -368,8 +368,9 @@ export function createSessionConfig(ctx) {
           });
         });
       if (focus) shared.focusedSessionId = session.sessionId;
-      eventBus.push('session/created', { session });
-      return { session, capabilities, ...(agentError ? { agentError } : {}) };
+      const hydrated = ctx.hydrateSessionUsage ? ctx.hydrateSessionUsage(session) : session;
+      eventBus.push('session/created', { session: hydrated });
+      return { session: hydrated, capabilities, ...(agentError ? { agentError } : {}) };
     }
 
     let agentError = null;
@@ -389,7 +390,8 @@ export function createSessionConfig(ctx) {
     }
 
     if (focus) shared.focusedSessionId = session.sessionId;
-    const updated = sessionStore.get(session.sessionId) || session;
+    const rawUpdated = sessionStore.get(session.sessionId) || session;
+    const updated = ctx.hydrateSessionUsage ? ctx.hydrateSessionUsage(rawUpdated) : rawUpdated;
     eventBus.push('session/created', { session: updated });
     return {
       session: updated,
@@ -422,8 +424,9 @@ export function createSessionConfig(ctx) {
           error: msg,
         });
       });
+      const hydrated = ctx.hydrateSessionUsage ? ctx.hydrateSessionUsage(session) : session;
       return {
-        session,
+        session: hydrated,
         transcript,
         capabilities,
         contextReset: false,
@@ -442,8 +445,10 @@ export function createSessionConfig(ctx) {
       agentError = err?.message || String(err);
     }
     const capabilities = buildSessionCapabilities(session.sessionId, session.agentId);
+    const rawSession = sessionStore.get(session.sessionId) || session;
+    const hydrated = ctx.hydrateSessionUsage ? ctx.hydrateSessionUsage(rawSession) : rawSession;
     return {
-      session: sessionStore.get(session.sessionId) || session,
+      session: hydrated,
       transcript,
       capabilities,
       contextReset,

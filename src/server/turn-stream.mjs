@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { extractSessionMeta } from './acp-connection.mjs';
 import { computeUnifiedDiff } from './fs-terminal.mjs';
+import { normalizeClaudeRateLimit, readCodexRateLimits } from './rate-limits.mjs';
 
 function extractToolText(content) {
   if (!Array.isArray(content)) return '';
@@ -81,13 +82,17 @@ function normalizeUsage(update) {
     }
   }
   if (used === null && size === null && costAmount === null && costCurrency === null) return null;
-  return { used, size, costAmount, costCurrency };
+  const rawClaudeRateLimit = update._meta?.['_claude/rateLimit'] ?? update._meta?.rateLimit ?? null;
+  const rateLimits = normalizeClaudeRateLimit(rawClaudeRateLimit);
+  return { used, size, costAmount, costCurrency, ...(rateLimits ? { rateLimits } : {}) };
 }
 
 export function createTurnStream({
   sessionStore,
   eventBus,
   agentMetaCache,
+  agentRateLimits,
+  codexHome,
   activeTurns,
   loadingSessions,
   backgroundStreams,
@@ -304,9 +309,36 @@ export function createTurnStream({
       const usage = normalizeUsage(update);
       if (!usage) return;
       const rt = sessionRuntime.get(localSessionId);
-      if (rt) rt.usage = usage;
-      sessionStore.update(localSessionId, { usage });
-      eventBus.push('session/meta', { sessionId: localSessionId, usage });
+      const prevRecord = sessionStore.get(localSessionId);
+      const resolvedAgentId = agentId || rt?.agentId || prevRecord?.agentId || null;
+
+      // #87: capture Claude _claude/rateLimit (preserving it across turn-end cost-only
+      // usage_updates that omit _meta._claude/rateLimit) and refresh Codex rollout rate_limits.
+      let rateLimits = usage.rateLimits || null;
+      if (rateLimits && resolvedAgentId && agentRateLimits) {
+        agentRateLimits.set(resolvedAgentId, rateLimits);
+      } else if (!rateLimits && resolvedAgentId === 'codex') {
+        const freshCodex = readCodexRateLimits({
+          codexHome,
+          acpSessionId: rt?.acpSessionId || prevRecord?.acpSessionId || null,
+        });
+        if (freshCodex) {
+          rateLimits = freshCodex;
+          agentRateLimits?.set('codex', freshCodex);
+        }
+      }
+      if (!rateLimits && (resolvedAgentId === 'claude' || resolvedAgentId === 'codex')) {
+        rateLimits =
+          rt?.usage?.rateLimits ||
+          prevRecord?.usage?.rateLimits ||
+          agentRateLimits?.get(resolvedAgentId) ||
+          null;
+      }
+      const nextUsage = rateLimits ? { ...usage, rateLimits } : usage;
+
+      if (rt) rt.usage = nextUsage;
+      sessionStore.update(localSessionId, { usage: nextUsage });
+      eventBus.push('session/meta', { sessionId: localSessionId, usage: nextUsage });
       return;
     }
 

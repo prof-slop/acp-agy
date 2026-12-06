@@ -68,12 +68,32 @@ export interface PrefsState {
   pinnedCwd: string | null;
 }
 
-/** #76: normalized `usage_update` metadata; nulls mean "not reported by the agent". */
+/** #87: one subscription rate-limit window reported by Claude Code or Codex. */
+export interface RateLimitWindow {
+  id: string;
+  label: string;
+  percent: number;
+  resetsAt?: number | null;
+  status?: string | null;
+}
+
+/** #87: normalized subscription rate limits for Claude Code and Codex. */
+export interface SessionRateLimits {
+  source: 'claude' | 'codex';
+  status?: string | null;
+  primaryId?: string | null;
+  planType?: string | null;
+  updatedAt?: number | null;
+  windows: RateLimitWindow[];
+}
+
+/** #76/#87: normalized `usage_update` metadata; nulls mean "not reported by the agent". */
 export interface SessionUsage {
   used?: number | null;
   size?: number | null;
   costAmount?: number | null;
   costCurrency?: string | null;
+  rateLimits?: SessionRateLimits | null;
 }
 
 export interface SessionRecord {

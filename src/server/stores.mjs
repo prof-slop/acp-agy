@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { isEphemeralWorktreePath } from './ephemeral-workspace.mjs';
+import { sanitizeRateLimits } from './rate-limits.mjs';
 
 const IGNORED_DIRS = new Set([
   '.git',
@@ -591,12 +592,21 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
       modeId: patch.modeId !== undefined ? (normalizeNonEmpty(patch.modeId) || current.modeId) : current.modeId,
       effortConfigId: patch.effortConfigId !== undefined ? normalizeNonEmpty(patch.effortConfigId) : (current.effortConfigId ?? null),
       effortValue: patch.effortValue !== undefined ? normalizeNonEmpty(patch.effortValue) : (current.effortValue ?? null),
-      // #76: usage lives on the record so bootstrap/tab switches restore it; unrelated
-      // updates must carry it forward instead of dropping it.
+      // #76/#87: usage (including optional subscription rateLimits) lives on the record so
+      // bootstrap/tab switches restore it; unrelated updates must carry it forward.
       usage:
         patch.usage !== undefined
           ? patch.usage && typeof patch.usage === 'object'
-            ? { used: patch.usage.used ?? null, size: patch.usage.size ?? null, costAmount: patch.usage.costAmount ?? null, costCurrency: patch.usage.costCurrency ?? null }
+            ? (() => {
+                const rl = sanitizeRateLimits(patch.usage.rateLimits);
+                return {
+                  used: patch.usage.used ?? null,
+                  size: patch.usage.size ?? null,
+                  costAmount: patch.usage.costAmount ?? null,
+                  costCurrency: patch.usage.costCurrency ?? null,
+                  ...(rl ? { rateLimits: rl } : {}),
+                };
+              })()
             : null
           : current.usage,
       lastSource: patch.lastSource !== undefined ? (normalizeNonEmpty(patch.lastSource) || current.lastSource) : current.lastSource,
