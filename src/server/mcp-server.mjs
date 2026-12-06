@@ -501,7 +501,8 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       }
 
       if (name === 'acp_session_create') {
-        const data = await hub.createSession({ ...args, focus: true, persistPrefs: true });
+        // #85: return the new tab immediately; the agent binds in the background.
+        const data = await hub.createSession({ ...args, focus: true, persistPrefs: true, backgroundBind: true });
         return {
           content: [{ type: 'text', text: `Created session ${data.session.sessionId}.` }],
           structuredContent: data,

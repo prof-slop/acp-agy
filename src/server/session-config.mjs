@@ -307,7 +307,16 @@ export function createSessionConfig(ctx) {
     return bindPromise;
   }
 
-  async function createSession({ agentId, cwd, modelId, mode, title, focus = true, persistPrefs = false } = {}) {
+  async function createSession({
+    agentId,
+    cwd,
+    modelId,
+    mode,
+    title,
+    focus = true,
+    persistPrefs = false,
+    backgroundBind = false,
+  } = {}) {
     const prefs = prefsStore.load();
     const ws = workspaceStore.getActiveState();
     const resolvedAgent = agentId || prefs.agent;
@@ -335,6 +344,34 @@ export function createSessionConfig(ctx) {
     }
 
     let capabilities = buildSessionCapabilities(null, resolvedAgent);
+
+    // #85: the UI "+" button must show the new tab immediately instead of waiting seconds
+    // for the agent to spawn and answer session/new. Bind in the background with no
+    // overrides (the session already stores the resolved mode/model), so the promise is
+    // registered in bindingPromises and a prompt sent before it settles reuses it.
+    if (backgroundBind) {
+      const existingStatus = connections.get(resolvedAgent)?.getStatus?.();
+      const agentError =
+        existingStatus?.state === 'error' && existingStatus.lastError ? existingStatus.lastError : null;
+      void ensureAcpSessionBound(session)
+        .then((bound) => {
+          if (bound?.modelWarning && bound.modelId !== session.modelId) {
+            sessionStore.update(session.sessionId, { modelId: bound.modelId });
+          }
+        })
+        .catch((err) => {
+          if (shared.closed) return;
+          eventBus.push('agent/status', {
+            agentId: resolvedAgent,
+            state: 'error',
+            error: err?.message || String(err),
+          });
+        });
+      if (focus) shared.focusedSessionId = session.sessionId;
+      eventBus.push('session/created', { session });
+      return { session, capabilities, ...(agentError ? { agentError } : {}) };
+    }
+
     let agentError = null;
     let modelWarning = null;
     try {

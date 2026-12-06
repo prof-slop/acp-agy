@@ -52,6 +52,7 @@ export function App() {
   const bootstrapSeqRef = useRef(0);
   const agentSwitchSeqRef = useRef(0);
   const selectSeqRef = useRef(0);
+  const creatingSessionRef = useRef(false);
   const activeSessionRef = useRef<SessionRecord | null>(null);
   const transcriptCacheRef = useRef<Record<string, TranscriptItem[]>>({});
   const isStreamingRef = useRef(false);
@@ -496,14 +497,23 @@ export function App() {
   };
 
   const handleNewSession = async () => {
+    // #85: a double-click on "+" must not create two tabs.
+    if (creatingSessionRef.current) return;
+    creatingSessionRef.current = true;
     // #73: starting a fresh session discards stale error banners.
     setErrorBanner(null);
+    // #85: a tab-open still in flight must not overwrite the new tab when it resolves.
+    const seq = ++selectSeqRef.current;
+    const prevId = activeSessionRef.current?.sessionId;
+    if (prevId) transcriptCacheRef.current[prevId] = transcript;
     try {
       const created = await callTool<any>('acp_session_create', {
         agentId: activeSession?.agentId || prefs.agent,
         cwd: workspace.cwd,
         mode: prefs.mode,
       });
+      if (seq !== selectSeqRef.current) return;
+      activeSessionRef.current = created.session;
       setActiveSession(created.session);
       setTranscript([]);
       setSessions((prev) => [created.session, ...prev.filter((s) => s.sessionId !== created.session.sessionId)]);
@@ -514,8 +524,9 @@ export function App() {
         rememberSessionEffort(created.session, created.capabilities, created.agentError);
       }
     } catch (err: any) {
-      setErrorBanner(err?.message || 'Failed to start session');
+      if (seq === selectSeqRef.current) setErrorBanner(err?.message || 'Failed to start session');
     } finally {
+      creatingSessionRef.current = false;
       bootstrapSeqRef.current += 1;
     }
   };
