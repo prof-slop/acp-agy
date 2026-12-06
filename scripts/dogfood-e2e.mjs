@@ -177,6 +177,9 @@ async function checkActiveTabVisibleAt360(appFrame) {
     const before2 = await appFrame.evaluate(() =>
       Array.from(document.querySelectorAll('.tab-strip .tab-pill-wrap')).map((w) => w.getAttribute('data-session-id')),
     );
+    const beforeLabels = await appFrame.evaluate(() =>
+      Array.from(document.querySelectorAll('.tab-strip .tab-pill-label')).map((l) => l.textContent),
+    );
     const pill0 = await appFrame.locator('.tab-strip .tab-pill').nth(0).boundingBox();
     const box1 = await appFrame.locator('.tab-strip .tab-pill-wrap').nth(1).boundingBox();
     const y = pill0.y + pill0.height / 2;
@@ -187,9 +190,16 @@ async function checkActiveTabVisibleAt360(appFrame) {
     const after2 = await appFrame.evaluate(() =>
       Array.from(document.querySelectorAll('.tab-strip .tab-pill-wrap')).map((w) => w.getAttribute('data-session-id')),
     );
+    const afterLabels = await appFrame.evaluate(() =>
+      Array.from(document.querySelectorAll('.tab-strip .tab-pill-label')).map((l) => l.textContent),
+    );
     ok(
       after2[0] === before2[1] && after2[1] === before2[0],
       `2-tab drag-to-reorder must swap [model 1, model 2] -> [model 2, model 1] (before ${JSON.stringify(before2)}, after ${JSON.stringify(after2)})`,
+    );
+    ok(
+      afterLabels[0] === beforeLabels[1] && afterLabels[1] === beforeLabels[0],
+      `same-model tab labels must move with their tabs (#84: before ${JSON.stringify(beforeLabels)}, after ${JSON.stringify(afterLabels)})`,
     );
   }
 

@@ -262,6 +262,7 @@ export function selectVisibleTabs(
 /** Minimal session shape a tab label needs; `title` is optional so untitled tabs work too. */
 export type TabLabelSource = Pick<SessionRecord, 'sessionId' | 'agentId' | 'modelId'> & {
   title?: string | null;
+  createdAt?: number;
 };
 
 /** The session's own title when it carries information, otherwise an empty string (#71). */
@@ -285,8 +286,15 @@ export function formatTabLabel(
   const title = meaningfulTabTitle(session);
   if (title) return truncateTabTitle(title);
   const base = baseTabLabel(session);
+  // #84: number duplicate same-model tabs by stable creation order rather than visual slot
+  // order, so dragging [DeepSeek, DeepSeek · 2] visibly reorders to [DeepSeek · 2, DeepSeek].
+  const ordered = visibleTabs.some((t) => typeof t.createdAt === 'number')
+    ? visibleTabs
+        .slice()
+        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || a.sessionId.localeCompare(b.sessionId))
+    : visibleTabs;
   let occurrence = 0;
-  for (const tab of visibleTabs) {
+  for (const tab of ordered) {
     // Titled tabs never share the compact model-label counter.
     if (meaningfulTabTitle(tab)) continue;
     if (baseTabLabel(tab) === base) {

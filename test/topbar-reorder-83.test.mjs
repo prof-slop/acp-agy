@@ -228,3 +228,17 @@ test('TopBar pointer drag on a 2-tab strip swaps [Model 1, Model 2] -> [Model 2,
   wraps = findAll(tree, (n) => String(n.props?.className || '').includes('tab-pill-wrap'));
   assert.deepEqual(wraps.map((w) => w.props['data-session-id']), ['s2', 's1']);
 });
+
+test('dragging two tabs of the same model preserves their stable labels so [DeepSeek, DeepSeek · 2] becomes [DeepSeek · 2, DeepSeek] (#84)', async () => {
+  const mod = await loadTopBarModule();
+  const ds1 = { sessionId: 's1', conversationId: 'c1', createdAt: 100, updatedAt: 100, agentId: 'opencode', modelId: 'opencode-go/deepseek-v4.1-flash', title: 'New session' };
+  const ds2 = { sessionId: 's2', conversationId: 'c1', createdAt: 200, updatedAt: 200, agentId: 'opencode', modelId: 'opencode-go/deepseek-v4.1-flash', title: 'New session' };
+
+  // Before reorder: [ds1, ds2] -> ['DeepSeek', 'DeepSeek · 2']
+  const before = [ds1, ds2];
+  assert.deepEqual(before.map((s) => mod.formatTabLabel(s, before)), ['DeepSeek', 'DeepSeek · 2']);
+
+  // After drag-reorder: [ds2, ds1] -> labels must follow each session: ['DeepSeek · 2', 'DeepSeek']
+  const after = [ds2, ds1];
+  assert.deepEqual(after.map((s) => mod.formatTabLabel(s, after)), ['DeepSeek · 2', 'DeepSeek']);
+});
