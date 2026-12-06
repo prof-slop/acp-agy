@@ -1,13 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useMenuKeyboard } from '../hooks/useMenuKeyboard';
 import { sessionMetaLabel } from '../toolFormat';
-import type { BackgroundRun, SessionRecord, WorkspaceState } from '../types';
+import type { BackgroundRun, SessionRecord, TabAttention, WorkspaceState } from '../types';
+
+/** #100: quiet monochrome glyphs for unseen outcomes on inactive tabs. */
+const ATTENTION_MARKERS: Record<TabAttention, { glyph: string; label: string }> = {
+  done: { glyph: '✓', label: 'Finished' },
+  failed: { glyph: '✕', label: 'Failed' },
+  permission: { glyph: '!', label: 'Needs permission' },
+};
 
 interface TopBarProps {
   sessions: SessionRecord[];
   activeSession: SessionRecord | null;
   workspace: WorkspaceState;
   backgroundRuns: BackgroundRun[];
+  /** #100: unseen outcomes keyed by sessionId; only inactive, idle tabs render a marker. */
+  attention?: Record<string, TabAttention>;
   onSelectSession: (sessionId: string, options?: { focusComposer?: boolean }) => void;
   onNewSession: () => void;
   onDeleteSession: (sessionId: string) => void;
@@ -416,6 +425,7 @@ export function TopBar({
   activeSession,
   workspace,
   backgroundRuns,
+  attention,
   onSelectSession,
   onNewSession,
   onDeleteSession,
@@ -888,7 +898,8 @@ export function TopBar({
             const isDragging = dragView?.sessionId === s.sessionId;
             const isSettling = settle?.sessionId === s.sessionId;
             const label = formatTabLabel(s, visibleTabs);
-            const tooltip = [s.title, s.agentId, s.modelId].filter(Boolean).join(' · ');
+            const marker = !isActive && !isBusy && attention?.[s.sessionId] ? ATTENTION_MARKERS[attention[s.sessionId]] : null;
+            const tooltip = [s.title, s.agentId, s.modelId, marker?.label].filter(Boolean).join(' · ');
             // #86: dragged tab follows the pointer; siblings slide aside to show the drop gap.
             const tx = isDragging
               ? dragView!.offset
@@ -921,6 +932,11 @@ export function TopBar({
                 >
                   <span className={`dot ${isBusy ? 'busy' : s.agentId}`} />
                   <span className="tab-pill-label">{label}</span>
+                  {marker && (
+                    <span className={`tab-attention ${attention![s.sessionId]}`} role="img" aria-label={marker.label} title={marker.label}>
+                      {marker.glyph}
+                    </span>
+                  )}
                 </button>
                 <button
                   type="button"

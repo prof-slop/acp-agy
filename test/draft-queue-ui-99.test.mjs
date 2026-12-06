@@ -22,7 +22,7 @@ test('reducer mirrors session/queue events (count, paused, previews) and drops e
   const state = {
     sessions: [{ sessionId: 's1' }], activeSession: { sessionId: 's1' }, transcript: [], agentCaps: {}, sessionEffortMap: {},
     prefs: {}, workspace: { cwd: '/w' }, workspaceCwd: '/w', deferredWorkspaceCwd: null, ephemeralCwd: null,
-    composerInsert: { seq: 0, text: '' }, drafts: {}, queues: {}, errorBanner: null, crashAgentId: null, agents: [], isStreaming: false,
+    composerInsert: { seq: 0, text: '' }, drafts: {}, queues: {}, attention: {}, errorBanner: null, crashAgentId: null, agents: [], isStreaming: false,
   };
   const ev = (type, payload) => ({ type, payload });
   const r1 = reduceEventBatch(state, { events: [ev('session/queue', { sessionId: 's1', count: 2, paused: true, previews: ['a', 'b'] })] });

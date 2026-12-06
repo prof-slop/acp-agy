@@ -54,6 +54,7 @@ function baseState(overrides = {}) {
     composerInsert: { seq: 0, text: '' },
     drafts: {},
     queues: {},
+    attention: {},
     errorBanner: null,
     crashAgentId: null,
     agents: [{ id: 'mock', name: 'Mock ACP', builtIn: false, status: 'available' }],

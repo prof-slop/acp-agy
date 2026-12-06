@@ -21,6 +21,7 @@ import type {
   PrefsState,
   QueueState,
   SessionRecord,
+  TabAttention,
   TranscriptItem,
   WorkspaceState,
 } from './types';
@@ -115,6 +116,8 @@ export function App() {
   // #99: persisted composer drafts (from bootstrap) and queued prompts per tab.
   const [drafts, setDrafts] = useState<Record<string, ComposerDraft>>({});
   const [queues, setQueues] = useState<Record<string, QueueState>>({});
+  // #100: unseen done/failed/permission outcomes on inactive tabs (cleared on focus).
+  const [attention, setAttention] = useState<Record<string, TabAttention>>({});
   const [composerInsert, setComposerInsert] = useState<{ seq: number; text: string }>({ seq: 0, text: '' });
 
   const pendingInitRef = useRef<{ cwd?: string | null; agent?: string | null; sessionId?: string | null }>({});
@@ -196,6 +199,7 @@ export function App() {
     ephemeralCwd,
     composerInsert,
     queues,
+    attention,
     drafts: stagedDraftsRef.current,
     errorBanner,
     crashAgentId: crashBannerAgentId,
@@ -290,6 +294,14 @@ export function App() {
       setSessions(data.sessions || []);
       setDrafts(data.drafts || {});
       setQueues(data.queues || {});
+      // #100: a reload still flags inactive tabs that are waiting on a permission.
+      setAttention(() => {
+        const seeded: Record<string, TabAttention> = {};
+        for (const p of data.pendingPermissions || []) {
+          if (p.sessionId && p.sessionId !== data.activeSession?.sessionId) seeded[p.sessionId] = 'permission';
+        }
+        return seeded;
+      });
       setPendingPermissions(data.pendingPermissions || []);
       setBackgroundRuns(data.backgroundRuns || []);
       setDeferredWorkspaceCwd(null);
@@ -353,6 +365,23 @@ export function App() {
     }
   }, [callTool, probeAgentCaps, applyStagedDraft, rememberSessionEffort]);
 
+  // #100: focusing a tab acknowledges its outcome. Pending permissions stay flagged
+  // until they are actually answered, regardless of focus history.
+  const activeSessionId = activeSession?.sessionId || null;
+  useEffect(() => {
+    if (!activeSessionId) return;
+    setAttention((prev) => {
+      if (!(activeSessionId in prev)) return prev;
+      const next = { ...prev };
+      delete next[activeSessionId];
+      return next;
+    });
+  }, [activeSessionId]);
+  const tabAttention: Record<string, TabAttention> = { ...attention };
+  for (const p of pendingPermissions) {
+    if (p.sessionId && p.sessionId !== activeSessionId) tabAttention[p.sessionId] = 'permission';
+  }
+
   useEffect(() => {
     if (isConnected && app) {
       refreshBootstrap();
@@ -387,6 +416,7 @@ export function App() {
       setEphemeralCwd(next.ephemeralCwd);
       setComposerInsert(next.composerInsert);
       setQueues(next.queues);
+      setAttention(next.attention);
       stagedDraftsRef.current = next.drafts;
       setErrorBanner(next.errorBanner, next.crashAgentId);
       // #55: the host workspace moved while no turn was streaming — re-sync from
@@ -953,6 +983,7 @@ export function App() {
         activeSession={activeSession}
         workspace={workspace}
         backgroundRuns={backgroundRuns}
+        attention={tabAttention}
         onSelectSession={handleSelectSession}
         onNewSession={handleNewSession}
         onDeleteSession={handleDeleteSession}

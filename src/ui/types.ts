@@ -180,6 +180,9 @@ export interface BackgroundRun {
   conversationId?: string | null;
 }
 
+/** #100: unseen outcome on an inactive tab; cleared when the tab is focused. */
+export type TabAttention = 'done' | 'failed' | 'permission';
+
 /** #99: a tab's persisted composer draft. */
 export interface ComposerDraft {
   text: string;

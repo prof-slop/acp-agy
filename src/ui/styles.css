@@ -2360,3 +2360,19 @@ button:disabled {
 .queue-chip-btn:hover {
   background: var(--bg-3);
 }
+
+/* #100: quiet monochrome outcome markers on inactive tabs. Static glyphs only:
+   no toast, banner or color accent (#45). */
+.tab-attention {
+  flex: 0 0 auto;
+  margin-left: 4px;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--fg-2);
+}
+
+.tab-attention.failed,
+.tab-attention.permission {
+  color: var(--fg);
+  font-weight: 700;
+}

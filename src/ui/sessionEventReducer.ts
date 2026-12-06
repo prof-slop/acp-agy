@@ -16,6 +16,7 @@ import type {
   PrefsState,
   SessionRecord,
   SessionUsage,
+  TabAttention,
   TranscriptItem,
   WorkspaceState,
 } from './types';
@@ -43,6 +44,8 @@ export interface EventBatchState {
   drafts: Record<string, string>;
   /** #99: queued follow-up prompts per tab, from bootstrap and `session/queue` events. */
   queues: Record<string, QueueState>;
+  /** #100: unseen done/failed/permission outcomes keyed by inactive sessionId. */
+  attention: Record<string, TabAttention>;
   errorBanner: string | null;
   /** #73: agent id when the current banner came from an `agent/status` crash. */
   crashAgentId: string | null;
@@ -62,6 +65,17 @@ export interface EventBatchResult {
    * refreshBootstrap() so the host workspace switch is applied server-side.
    */
   resyncs: number;
+}
+
+/** #100: copy-on-write helpers so unchanged maps keep their reference. */
+function withAttention(map: Record<string, TabAttention>, sessionId: string, kind: TabAttention) {
+  return map[sessionId] === kind ? map : { ...map, [sessionId]: kind };
+}
+function withoutAttention(map: Record<string, TabAttention>, sessionId: string) {
+  if (!(sessionId in map)) return map;
+  const next = { ...map };
+  delete next[sessionId];
+  return next;
 }
 
 /**
@@ -104,6 +118,7 @@ export function reduceEventBatch(state: EventBatchState, batch: EventBatch): Eve
     } else if (evt.type === 'session/deleted' && evt.payload?.sessionId) {
       const deletedId = evt.payload.sessionId as string;
       st.sessions = st.sessions.filter((s) => s.sessionId !== deletedId);
+      st.attention = withoutAttention(st.attention, deletedId);
       if (deletedId in st.queues) {
         const nextQueues = { ...st.queues };
         delete nextQueues[deletedId];
@@ -158,6 +173,28 @@ export function reduceEventBatch(state: EventBatchState, batch: EventBatch): Eve
         st.drafts = nextDrafts;
       } else {
         st.drafts = { ...st.drafts, [draftSessionId]: draftText };
+      }
+    } else if (evt.type === 'turn/started' && typeof evt.payload?.sessionId === 'string') {
+      // #100: a new turn supersedes the previous unseen outcome.
+      st.attention = withoutAttention(st.attention, evt.payload.sessionId);
+    } else if (evt.type === 'turn/completed' && typeof evt.payload?.sessionId === 'string') {
+      // #100: record how a background tab ended; the focused tab already shows its transcript.
+      const sid = evt.payload.sessionId as string;
+      const status = evt.payload.status as string | undefined;
+      const kind: TabAttention | null =
+        status === 'completed'
+          ? 'done'
+          : status === 'error' || status === 'server_exited'
+            ? 'failed'
+            : status === 'needs_permission'
+              ? 'permission'
+              : null; // a user Stop (cancelled) is not news
+      st.attention = kind ? withAttention(st.attention, sid, kind) : withoutAttention(st.attention, sid);
+    } else if (evt.type === 'permission/requested' && typeof evt.payload?.sessionId === 'string') {
+      st.attention = withAttention(st.attention, evt.payload.sessionId, 'permission');
+    } else if (evt.type === 'permission/resolved' && typeof evt.payload?.sessionId === 'string') {
+      if (st.attention[evt.payload.sessionId] === 'permission') {
+        st.attention = withoutAttention(st.attention, evt.payload.sessionId);
       }
     } else if (evt.type === 'session/queue' && typeof evt.payload?.sessionId === 'string') {
       // #99: the server owns queue state; mirror count/paused/previews per tab.
@@ -214,6 +251,8 @@ export function reduceEventBatch(state: EventBatchState, batch: EventBatch): Eve
       }
     }
   }
+  // #100: the focused tab never carries a marker (events racing a tab switch included).
+  if (st.activeSession) st.attention = withoutAttention(st.attention, st.activeSession.sessionId);
   // #73: an inline terminal error for the active session supersedes a crash
   // banner raised moments earlier (same batch or a previous one).
   if (batchErrorItem && st.crashAgentId) {
