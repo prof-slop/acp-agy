@@ -21,6 +21,10 @@ export function createSessionConfig(ctx) {
     lastTurnResults,
     promptQueue,
     shared,
+    getConnectionKey,
+    resolveConnectionKey,
+    touchConnectionActivity,
+    closeIsolatedConnection,
     getOrCreateConnection,
     finalizeBackgroundStream,
   } = ctx;
@@ -121,7 +125,13 @@ export function createSessionConfig(ctx) {
   const bindingPromises = new Map();
 
   async function ensureAcpSessionBound(session, { modeOverride, modelOverride } = {}) {
-    const conn = getOrCreateConnection(session.agentId);
+    const isolateProcess = Boolean(session.isolateProcess);
+    const connectionKey = getConnectionKey(session.agentId, session.sessionId, isolateProcess);
+    const conn = getOrCreateConnection(session.agentId, {
+      sessionId: session.sessionId,
+      isolateProcess,
+    });
+    touchConnectionActivity(connectionKey);
     const rt = sessionRuntime.get(session.sessionId);
     if (rt && rt.acpSessionId && conn.getStatus().state === 'ready') {
       const targetMode = modeOverride || session.modeId || prefsStore.load().mode;
@@ -250,6 +260,8 @@ export function createSessionConfig(ctx) {
       sessionRuntime.set(session.sessionId, {
         acpSessionId: bound.acpSessionId,
         agentId: session.agentId,
+        connectionKey,
+        isolateProcess,
         cwd: session.cwd,
         mode: effectiveMode,
         modelId: actualModelId,
@@ -313,6 +325,7 @@ export function createSessionConfig(ctx) {
     modelId,
     mode,
     title,
+    isolateProcess = false,
     focus = true,
     persistPrefs = false,
     backgroundBind = false,
@@ -333,6 +346,7 @@ export function createSessionConfig(ctx) {
       title: title || 'New session',
       modelId: resolvedModel,
       modeId: resolvedMode,
+      ...(isolateProcess ? { isolateProcess: true } : {}),
     });
 
     if (persistPrefs) {
@@ -350,7 +364,8 @@ export function createSessionConfig(ctx) {
     // overrides (the session already stores the resolved mode/model), so the promise is
     // registered in bindingPromises and a prompt sent before it settles reuses it.
     if (backgroundBind) {
-      const existingStatus = connections.get(resolvedAgent)?.getStatus?.();
+      const connKey = resolveConnectionKey(resolvedAgent, session);
+      const existingStatus = connections.get(connKey)?.getStatus?.();
       const agentError =
         existingStatus?.state === 'error' && existingStatus.lastError ? existingStatus.lastError : null;
       void ensureAcpSessionBound(session)
@@ -411,7 +426,7 @@ export function createSessionConfig(ctx) {
     // instead of stalling for seconds while the agent spawns or replays session/load.
     if (backgroundBind) {
       const capabilities = buildSessionCapabilities(session.sessionId, session.agentId);
-      const existingConn = connections.get(session.agentId);
+      const existingConn = connections.get(resolveConnectionKey(session.agentId, session));
       const existingStatus = existingConn?.getStatus?.();
       const agentError =
         existingStatus?.state === 'error' && existingStatus.lastError ? existingStatus.lastError : null;
@@ -462,6 +477,8 @@ export function createSessionConfig(ctx) {
     const rt = sessionRuntime.get(sessionId);
     const acpSessionId = rt?.acpSessionId || session?.acpSessionId || null;
     const agentId = rt?.agentId || session?.agentId || null;
+    const isolateProcess = Boolean(rt?.isolateProcess || session?.isolateProcess);
+    const connKey = agentId ? (rt?.connectionKey || getConnectionKey(agentId, sessionId, isolateProcess)) : null;
 
     if (activeTurns.has(sessionId)) {
       const turn = activeTurns.get(sessionId);
@@ -473,8 +490,8 @@ export function createSessionConfig(ctx) {
     finalizeBackgroundStream(sessionId);
 
     eventBus.cancelSessionPermissions(sessionId, 'session deleted');
-    if (agentId) {
-      connections.get(agentId)?.terminalManager?.killAllForSession?.(sessionId);
+    if (connKey) {
+      connections.get(connKey)?.terminalManager?.killAllForSession?.(sessionId);
     }
     sessionRuntime.delete(sessionId);
     bindingPromises.delete(sessionId);
@@ -488,11 +505,11 @@ export function createSessionConfig(ctx) {
     let warning;
 
     if (!localOnly && acpSessionId && agentId) {
-      let conn = connections.get(agentId) || null;
+      let conn = connections.get(connKey) || null;
       let startErr = null;
       if (!conn || conn.getStatus().state !== 'ready') {
         try {
-          conn = getOrCreateConnection(agentId);
+          conn = getOrCreateConnection(agentId, { sessionId, isolateProcess });
           await conn.ensureStarted();
         } catch (err) {
           startErr = err?.message || String(err);
@@ -518,6 +535,10 @@ export function createSessionConfig(ctx) {
       } else if (startErr) {
         warning = `Could not connect to agent "${agentId}" to remove remote session (${startErr}); removed local history only.`;
       }
+    }
+
+    if (isolateProcess && connKey) {
+      closeIsolatedConnection(connKey, sessionId);
     }
 
     const res = sessionStore.delete(sessionId);
@@ -550,8 +571,10 @@ export function createSessionConfig(ctx) {
         ...(modelId !== undefined ? { modelId } : {}),
       });
       const rt = sessionRuntime.get(targetSession.sessionId);
-      const conn = connections.get(targetSession.agentId);
+      const connKey = rt?.connectionKey || resolveConnectionKey(targetSession.agentId, targetSession);
+      const conn = connections.get(connKey);
       if (rt && conn && conn.getStatus().state === 'ready') {
+        touchConnectionActivity(connKey);
         if (mode) {
           const meta = agentMetaCache.get(targetSession.agentId);
           const resolved = agentRegistry.resolveModeForAgent(mode, meta?.modes || []);

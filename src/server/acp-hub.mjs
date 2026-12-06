@@ -32,10 +32,14 @@ export function createAcpHub({
   codexHome,
   turnJournalOptions,
   draftStore: injectedDraftStore,
+  isolatedIdleMs = 10 * 60 * 1000,
+  reaperIntervalMs = 60 * 1000,
 } = {}) {
   const resolvedDataDir = dataDir || prefsStore?.dataDir || process.env.ACP_AGY_DATA_DIR || process.env.PLUGIN_DATA || path.join(process.cwd(), '.data');
   const turnJournal = createTurnJournal(resolvedDataDir, turnJournalOptions);
   const connections = new Map();
+  const isolatedConnections = new Map(); // connectionKey -> { agentId, sessionId, lastActivityAt }
+  let reaperTimer = null;
   const agentMetaCache = new Map();
   const agentRateLimits = new Map(); // #87: latest account-level rateLimits per agent ('claude' | 'codex')
   const activeTurns = new Map();
@@ -90,6 +94,10 @@ export function createAcpHub({
     draftStore,
     promptQueue,
     shared,
+    getConnectionKey,
+    resolveConnectionKey,
+    touchConnectionActivity,
+    closeIsolatedConnection,
     getOrCreateConnection,
   };
   Object.assign(ctx, createTurnStream({ ...ctx, backgroundIdleMs }));
@@ -166,9 +174,89 @@ export function createAcpHub({
     return Array.from(activeTurns.keys());
   }
 
-  function getOrCreateConnection(agentId) {
-    const existing = connections.get(agentId);
-    if (existing) return existing;
+  function getConnectionKey(agentId, sessionId = null, isolateProcess = false) {
+    if (isolateProcess && sessionId) return `${agentId}:${sessionId}`;
+    return agentId;
+  }
+
+  function resolveConnectionKey(agentId, sessionOrId = null) {
+    const sess = typeof sessionOrId === 'string' ? sessionStore.get(sessionOrId) : sessionOrId;
+    const sid = sess?.sessionId || (typeof sessionOrId === 'string' ? sessionOrId : null);
+    const rt = sid ? sessionRuntime.get(sid) : null;
+    if (rt?.connectionKey) return rt.connectionKey;
+    const isolate = Boolean(sess?.isolateProcess || rt?.isolateProcess);
+    return getConnectionKey(agentId, sid, isolate);
+  }
+
+  function touchConnectionActivity(connectionKey) {
+    const meta = isolatedConnections.get(connectionKey);
+    if (meta) {
+      meta.lastActivityAt = Date.now();
+    }
+  }
+
+  function stopReaper() {
+    if (reaperTimer) {
+      clearInterval(reaperTimer);
+      reaperTimer = null;
+    }
+  }
+
+  function closeIsolatedConnection(connectionKey, sessionId = null) {
+    const meta = isolatedConnections.get(connectionKey);
+    if (!meta && !connectionKey?.includes(':')) return false;
+    const sid = sessionId || meta?.sessionId || null;
+    isolatedConnections.delete(connectionKey);
+    const conn = connections.get(connectionKey);
+    connections.delete(connectionKey);
+    if (sid) {
+      ctx.finalizeBackgroundStream(sid);
+      sessionRuntime.delete(sid);
+    }
+    if (conn) {
+      try {
+        conn.close();
+      } catch {
+        // Best-effort teardown of isolated agent process.
+      }
+    }
+    if (isolatedConnections.size === 0) {
+      stopReaper();
+    }
+    return Boolean(conn || meta);
+  }
+
+  function reapIdleIsolatedConnections(now = Date.now()) {
+    if (shared.closed || isolatedConnections.size === 0) {
+      stopReaper();
+      return;
+    }
+    const maxIdle = Number.isFinite(isolatedIdleMs) && isolatedIdleMs > 0 ? isolatedIdleMs : 10 * 60 * 1000;
+    for (const [connKey, meta] of Array.from(isolatedConnections.entries())) {
+      if (activeTurns.has(meta.sessionId)) continue;
+      if (now - meta.lastActivityAt >= maxIdle) {
+        closeIsolatedConnection(connKey, meta.sessionId);
+      }
+    }
+  }
+
+  function ensureReaperRunning() {
+    if (reaperTimer || shared.closed || isolatedConnections.size === 0) return;
+    const interval = Number.isFinite(reaperIntervalMs) && reaperIntervalMs > 0 ? Math.max(10, reaperIntervalMs) : 60 * 1000;
+    reaperTimer = setInterval(() => {
+      reapIdleIsolatedConnections();
+    }, interval);
+    reaperTimer.unref?.();
+  }
+
+  function getOrCreateConnection(agentId, { sessionId = null, isolateProcess = false } = {}) {
+    const isIsolated = Boolean(isolateProcess && sessionId);
+    const connectionKey = getConnectionKey(agentId, sessionId, isIsolated);
+    const existing = connections.get(connectionKey);
+    if (existing) {
+      if (isIsolated) touchConnectionActivity(connectionKey);
+      return existing;
+    }
     const agent = agentRegistry.getAgent(agentId);
     if (!agent) throw new Error(`Unknown agent: ${agentId}`);
     if (agent.status !== 'available') {
@@ -183,6 +271,7 @@ export function createAcpHub({
       agent,
       env,
       eventBus,
+      connectionKey,
       resolveSessionContext: ({ localSessionId }) => {
         const rt = sessionRuntime.get(localSessionId);
         const turn = activeTurns.get(localSessionId);
@@ -223,14 +312,37 @@ export function createAcpHub({
       onSessionUpdate: ctx.handleSessionUpdate,
       onFileWritten: ctx.handleFileWritten,
       onChildExit: ({ agentId: exitedAgentId, affectedSessions }) => {
-        agentMetaCache.delete(exitedAgentId || agentId);
-        for (const sid of affectedSessions) {
-          ctx.finalizeBackgroundStream(sid);
-          sessionRuntime.delete(sid);
+        const targetAgent = exitedAgentId || agentId;
+        if (isIsolated) {
+          if (connections.get(connectionKey) === conn) {
+            connections.delete(connectionKey);
+            isolatedConnections.delete(connectionKey);
+            if (isolatedConnections.size === 0) stopReaper();
+          }
+          const toClean = new Set(affectedSessions || []);
+          if (sessionId) toClean.add(sessionId);
+          for (const sid of toClean) {
+            ctx.finalizeBackgroundStream(sid);
+            sessionRuntime.delete(sid);
+          }
+        } else {
+          agentMetaCache.delete(targetAgent);
+          for (const sid of affectedSessions) {
+            ctx.finalizeBackgroundStream(sid);
+            sessionRuntime.delete(sid);
+          }
         }
       },
     });
-    connections.set(agentId, conn);
+    connections.set(connectionKey, conn);
+    if (isIsolated) {
+      isolatedConnections.set(connectionKey, {
+        agentId,
+        sessionId,
+        lastActivityAt: Date.now(),
+      });
+      ensureReaperRunning();
+    }
     return conn;
   }
 
@@ -427,6 +539,7 @@ export function createAcpHub({
 
   function close() {
     shared.closed = true;
+    stopReaper();
     turnJournal.markServerExited();
     draftStore.flush();
     promptQueue.releaseAll();
@@ -435,8 +548,9 @@ export function createAcpHub({
     }
     sessionStore.flushAll?.();
     const closePromises = [];
-    for (const rt of sessionRuntime.values()) {
-      const conn = connections.get(rt.agentId);
+    for (const [sessionId, rt] of sessionRuntime.entries()) {
+      const connKey = rt.connectionKey || resolveConnectionKey(rt.agentId, sessionId);
+      const conn = connections.get(connKey);
       if (
         rt.acpSessionId &&
         conn &&
@@ -455,6 +569,7 @@ export function createAcpHub({
         conn.close();
       }
       connections.clear();
+      isolatedConnections.clear();
     };
 
     if (closePromises.length === 0) {

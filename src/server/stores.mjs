@@ -565,6 +565,7 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
       modeId: normalizeNonEmpty(input.modeId) || 'ask',
       effortConfigId: normalizeNonEmpty(input.effortConfigId),
       effortValue: normalizeNonEmpty(input.effortValue),
+      ...(input.isolateProcess ? { isolateProcess: true } : {}),
       createdAt: now,
       updatedAt: now,
       lastSource: normalizeNonEmpty(input.lastSource) || 'user',

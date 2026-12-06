@@ -28,6 +28,8 @@ export function createDelegation(ctx) {
     promptQueue,
     connections,
     shared,
+    resolveConnectionKey,
+    touchConnectionActivity,
     ensureAcpSessionBound,
     createSession,
     updateTranscriptItem,
@@ -225,6 +227,7 @@ export function createDelegation(ctx) {
         turn.pendingPermission = null;
         turnJournal.writeTerminal(turn, turn.status);
         activeTurns.delete(session.sessionId);
+        touchConnectionActivity(resolveConnectionKey(session.agentId, session));
         const result = buildTurnResult(turn);
         lastTurnResults.set(session.sessionId, result);
         eventBus.push('turn/completed', {
@@ -318,7 +321,8 @@ export function createDelegation(ctx) {
   async function cancelTurn(sessionId) {
     const rt = sessionRuntime.get(sessionId);
     if (!rt) return { ok: false };
-    const conn = connections.get(rt.agentId);
+    const connKey = rt.connectionKey || resolveConnectionKey(rt.agentId, sessionId);
+    const conn = connections.get(connKey);
     if (!conn) return { ok: false };
     await conn.cancel(rt.acpSessionId);
     return { ok: true };
@@ -387,6 +391,7 @@ export function createDelegation(ctx) {
     cwd,
     sessionId,
     newSession = false,
+    isolateProcess = false,
     waitSec = 45,
     stageOnly = false,
     queueIfBusy = false,
@@ -437,13 +442,15 @@ export function createDelegation(ctx) {
       const focusedBusy = focused ? activeTurns.has(focused.sessionId) : false;
       // #66: stageOnly/queueIfBusy may target the busy focused tab instead of forking.
       const allowsBusy = stageOnly || queueIfBusy;
+      const isolationMatches = !isolateProcess || Boolean(focused?.isolateProcess);
       if (
         focused &&
         (!focusedBusy || allowsBusy) &&
         focused.agentId === targetAgent &&
         path.resolve(focused.cwd) === targetCwd &&
         modelMatches &&
-        convoMatches
+        convoMatches &&
+        isolationMatches
       ) {
         session = focused;
         if (focusedBusy && !stageOnly && queueIfBusy) {
@@ -462,6 +469,7 @@ export function createDelegation(ctx) {
         cwd: targetCwd,
         modelId: targetModel,
         mode: targetMode,
+        isolateProcess: Boolean(isolateProcess),
         focus: !shared.focusedSessionId,
         persistPrefs: false,
       });
