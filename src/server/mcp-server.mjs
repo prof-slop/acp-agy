@@ -179,6 +179,19 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         _meta: APP_ONLY,
       },
       {
+        name: 'acp_session_changeset',
+        title: 'Get Session Git Changeset',
+        description: 'App-only: lazily compute the Git-derived change set (branch, changed/untracked files, line stats, and bounded unified diff) for a session workspace.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string' },
+            cwd: { type: 'string' },
+          },
+        },
+        _meta: APP_ONLY,
+      },
+      {
         name: 'acp_draft_save',
         title: 'Save ACP Composer Draft',
         description: 'App-only: persist a tab\'s composer draft (text + @file attachments) so it survives tab switches, reloads and restarts. Empty text and files clear it.',
@@ -554,6 +567,17 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         const data = await hub.openSession(args.sessionId, { focus: true, backgroundBind: true });
         return {
           content: [{ type: 'text', text: `Opened session ${data.session.sessionId}.` }],
+          structuredContent: data,
+        };
+      }
+
+      if (name === 'acp_session_changeset') {
+        const data = hub.getSessionChangeset({ sessionId: args.sessionId, cwd: args.cwd });
+        const text = data.isGitRepo
+          ? `${data.files.length} changed file${data.files.length === 1 ? '' : 's'} (+${data.totalAdded} -${data.totalRemoved})${data.branch ? ` on ${data.branch}` : ''}.`
+          : 'Workspace is not a Git repository.';
+        return {
+          content: [{ type: 'text', text }],
           structuredContent: data,
         };
       }

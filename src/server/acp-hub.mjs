@@ -15,6 +15,7 @@ import { createPromptQueue } from './prompt-queue.mjs';
 import { createTurnStream } from './turn-stream.mjs';
 import { createSessionConfig } from './session-config.mjs';
 import { createDelegation } from './delegation.mjs';
+import { getGitChangeset } from './git-changeset.mjs';
 import { readCodexRateLimits } from './rate-limits.mjs';
 import { buildResumeCommand } from './resume-command.mjs';
 
@@ -614,6 +615,11 @@ export function createAcpHub({
     clearQueue: ctx.clearQueue,
     getQueueState: (sessionId) => promptQueue.state(sessionId),
     readSession: ctx.readSession,
+    getSessionChangeset({ sessionId, cwd } = {}) {
+      const session = sessionId ? sessionStore.get(sessionId) : null;
+      const targetCwd = session?.cwd || cwd || workspaceStore.getActiveState().cwd;
+      return getGitChangeset(targetCwd);
+    },
     poll,
     setWorkspaceOverride,
     getRuntimeModelForTest,

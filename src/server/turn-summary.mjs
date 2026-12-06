@@ -20,7 +20,7 @@ export function excerptTail(text, maxChars = MAX_EXCERPT_CHARS) {
   return `…${s.slice(s.length - (maxChars - 1))}`;
 }
 
-export function buildTurnSummary(turn) {
+export function buildTurnSummary(turn, { gitChangeset } = {}) {
   const files = Array.from(turn.touchedFiles?.values?.() || []);
   const filesTouched = files.slice(0, MAX_FILES).map((f) => ({
     path: String(f.path || '').slice(0, MAX_PATH_CHARS),
@@ -31,6 +31,25 @@ export function buildTurnSummary(turn) {
   const summary = {
     filesTouched,
     ...(files.length > MAX_FILES ? { filesTouchedTruncated: files.length - MAX_FILES } : {}),
+    ...(gitChangeset?.isGitRepo
+      ? {
+          gitChangeset: {
+            branch: gitChangeset.branch ?? null,
+            files: (gitChangeset.files || []).slice(0, MAX_FILES).map((f) => ({
+              path: String(f.path || '').slice(0, MAX_PATH_CHARS),
+              status: f.status || 'modified',
+              added: Number(f.added) || 0,
+              removed: Number(f.removed) || 0,
+              untracked: Boolean(f.untracked),
+              ...(f.binary ? { binary: true } : {}),
+              ...(f.oldPath ? { oldPath: String(f.oldPath).slice(0, MAX_PATH_CHARS) } : {}),
+            })),
+            ...(gitChangeset.filesTruncated ? { filesTruncated: gitChangeset.filesTruncated } : {}),
+            totalAdded: Number(gitChangeset.totalAdded) || 0,
+            totalRemoved: Number(gitChangeset.totalRemoved) || 0,
+          },
+        }
+      : {}),
     lastAssistantExcerpt: excerptTail(turn.responseText),
     toolFailures: {
       count: failed.length,

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { buildTurnSummary } from './turn-summary.mjs';
 import { buildResumeCommand } from './resume-command.mjs';
+import { getGitChangesetSummary } from './git-changeset.mjs';
 
 function makeTitleFromText(text) {
   const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
@@ -267,6 +268,8 @@ export function createDelegation(ctx) {
   }
 
   function buildTurnResult(turn) {
+    const cwd = sessionStore.get(turn.sessionId)?.cwd || null;
+    const gitChangeset = cwd ? getGitChangesetSummary(cwd) : null;
     return {
       status: turn.status,
       sessionId: turn.sessionId,
@@ -281,7 +284,7 @@ export function createDelegation(ctx) {
         additions: f.additions || 0,
         deletions: f.deletions || 0,
       })),
-      summary: buildTurnSummary(turn),
+      summary: buildTurnSummary(turn, { gitChangeset }),
       ...(turn.modelWarning ? { modelWarning: turn.modelWarning } : {}),
       ...(turn.error ? { error: turn.error } : {}),
     };
@@ -613,6 +616,7 @@ export function createDelegation(ctx) {
       status: activeTurns.has(targetId) ? 'running' : 'idle',
       turns: trimmed,
       touchedFiles,
+      gitChangeset: getGitChangesetSummary(session.cwd),
     };
   }
 

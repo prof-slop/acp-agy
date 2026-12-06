@@ -199,6 +199,28 @@ export interface QueueState {
   previews: string[];
 }
 
+/** #103: one changed or untracked file in a Git-derived session change set. */
+export interface GitChangesetFile {
+  path: string;
+  oldPath?: string;
+  status: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | string;
+  added: number;
+  removed: number;
+  untracked?: boolean;
+  binary?: boolean;
+}
+
+/** #103: full bounded Git change set returned by `acp_session_changeset`. */
+export interface GitChangeset {
+  isGitRepo: boolean;
+  branch: string | null;
+  files: GitChangesetFile[];
+  totalAdded: number;
+  totalRemoved: number;
+  patch: string;
+  truncated: boolean;
+}
+
 export interface BootstrapPayload {
   workspace: WorkspaceState;
   agents: AgentDescriptor[];

@@ -3,7 +3,7 @@ import type { StarterChip } from '../starterChips';
 import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
 import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS, moreLines } from '../truncate';
 import { clampToolTitle, formatToolDuration, isToolRunning, liveTurnAttribution, normalizeToolKind, sessionMetaLabel, splitToolTitle, toolGroupSummary, thoughtPreview, toolKindGlyph, turnAttribution } from '../toolFormat';
-import type { AgentModel, PlanEntry, SessionRecord, TranscriptItem } from '../types';
+import type { AgentModel, GitChangeset, PlanEntry, SessionRecord, TranscriptItem } from '../types';
 
 interface TranscriptProps {
   items: TranscriptItem[];
@@ -31,6 +31,10 @@ interface TranscriptProps {
   /** #79: most recently updated sessions, shown on the empty tab. */
   recentSessions?: SessionRecord[];
   onSelectSession?: (sessionId: string) => void;
+  /** #103: lazy Git-derived change-set fetcher and sibling tabs for review handoff. */
+  onFetchChangeset?: () => Promise<GitChangeset>;
+  siblingSessions?: SessionRecord[];
+  onStageReviewToTab?: (sessionId: string, prompt: string) => void;
 }
 
 type RenderBlock =
@@ -639,6 +643,235 @@ const AssistantRow = memo(function AssistantRow({
   );
 });
 
+const CHANGES_STATUS_TAG: Record<string, string> = {
+  modified: 'M',
+  added: 'A',
+  deleted: 'D',
+  renamed: 'R',
+  untracked: '?',
+};
+
+export function buildReviewPrompt(cs: GitChangeset): string {
+  const header = `Please review the current workspace changes (${cs.branch ? `branch ${cs.branch}, ` : ''}${cs.files.length} file${cs.files.length === 1 ? '' : 's'}, +${cs.totalAdded} -${cs.totalRemoved}):`;
+  const list = cs.files
+    .map((f) => {
+      const label = f.oldPath ? `${f.oldPath} -> ${f.path}` : f.path;
+      const stat = f.binary ? 'binary' : `+${f.added} -${f.removed}`;
+      return `- [${f.status}] ${label} (${stat})`;
+    })
+    .join('\n');
+  const diffBlock = cs.patch
+    ? `\n\n\`\`\`diff\n${cs.patch}\n\`\`\`${cs.truncated ? '\n(diff truncated)' : ''}`
+    : '';
+  return `${header}\n${list}${diffBlock}`;
+}
+
+export const ChangesCard = memo(function ChangesCard({
+  sessionKey,
+  canSendToHost,
+  canOpenFiles,
+  siblingSessions,
+  onFetchChangeset,
+  onSendToGemini,
+  onStageReviewToTab,
+  onCopyText,
+  onOpenFile,
+}: {
+  sessionKey?: string | null;
+  canSendToHost: boolean;
+  canOpenFiles: boolean;
+  siblingSessions?: SessionRecord[];
+  onFetchChangeset: () => Promise<GitChangeset>;
+  onSendToGemini: (text: string) => void;
+  onStageReviewToTab?: (sessionId: string, prompt: string) => void;
+  onCopyText: (text: string) => void;
+  onOpenFile: (filePath: string) => void;
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [data, setData] = useState<GitChangeset | null>(null);
+  const [showAllDiff, setShowAllDiff] = useState(false);
+  const [targetId, setTargetId] = useState<string>(canSendToHost ? 'gemini' : '');
+
+  useEffect(() => {
+    setIsOpen(false);
+    setData(null);
+    setError(null);
+    setShowAllDiff(false);
+  }, [sessionKey]);
+
+  const targets = useMemo(() => {
+    const out: Array<{ id: string; label: string }> = [];
+    if (canSendToHost) out.push({ id: 'gemini', label: 'Gemini' });
+    if (onStageReviewToTab && siblingSessions) {
+      for (const s of siblingSessions) {
+        out.push({ id: s.sessionId, label: s.title || s.agentId });
+      }
+    }
+    return out;
+  }, [canSendToHost, onStageReviewToTab, siblingSessions]);
+
+  const effectiveTargetId = targets.some((t) => t.id === targetId) ? targetId : targets[0]?.id || '';
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await onFetchChangeset();
+      setData(res);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to load changes');
+    } finally {
+      setLoading(false);
+    }
+  }, [onFetchChangeset]);
+
+  const handleToggle = useCallback(
+    (e: React.SyntheticEvent<HTMLDetailsElement>) => {
+      const nextOpen = e.currentTarget.open;
+      setIsOpen(nextOpen);
+      if (nextOpen && !data && !loading) {
+        void load();
+      }
+    },
+    [data, loading, load],
+  );
+
+  const diffLines = useMemo(() => (isOpen && data?.patch ? parseDiffLines(data.patch) : []), [isOpen, data?.patch]);
+  const diffCap = useMemo(
+    () => (!isOpen || showAllDiff ? { shown: diffLines, hidden: 0 } : capLines(diffLines, MAX_DIFF_LINES)),
+    [diffLines, showAllDiff, isOpen],
+  );
+
+  const handleReview = useCallback(() => {
+    if (!data || data.files.length === 0) return;
+    const prompt = buildReviewPrompt(data);
+    if (effectiveTargetId === 'gemini') {
+      onSendToGemini(prompt);
+    } else if (effectiveTargetId && onStageReviewToTab) {
+      onStageReviewToTab(effectiveTargetId, prompt);
+    } else {
+      onCopyText(prompt);
+    }
+  }, [data, effectiveTargetId, onSendToGemini, onStageReviewToTab, onCopyText]);
+
+  return (
+    <details className="changes-card" open={isOpen} onToggle={handleToggle}>
+      <summary className="changes-summary">
+        <span className="changes-title">Changes</span>
+        <span className="changes-meta">
+          {data?.branch && <span className="changes-branch">{data.branch}</span>}
+          {data?.isGitRepo && (
+            <>
+              <span className="changes-count">
+                {data.files.length} file{data.files.length === 1 ? '' : 's'}
+              </span>
+              {data.totalAdded > 0 && <span className="stat-add">+{data.totalAdded}</span>}
+              {data.totalRemoved > 0 && <span className="stat-del">-{data.totalRemoved}</span>}
+            </>
+          )}
+        </span>
+      </summary>
+      {isOpen && (
+        <div className="changes-body">
+          <div className="changes-toolbar">
+            <button
+              type="button"
+              className="changes-action-btn"
+              disabled={loading}
+              onClick={() => void load()}
+            >
+              {loading ? 'Loading…' : 'Refresh'}
+            </button>
+            {data?.isGitRepo && data.files.length > 0 && (
+              <span className="changes-review-group">
+                {targets.length > 1 && (
+                  <select
+                    className="changes-target-select"
+                    aria-label="Review target"
+                    value={effectiveTargetId}
+                    onChange={(e) => setTargetId(e.currentTarget.value)}
+                  >
+                    {targets.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  className="changes-action-btn primary"
+                  onClick={handleReview}
+                >
+                  {targets.length > 0 ? 'Send for review' : 'Copy review prompt'}
+                </button>
+              </span>
+            )}
+          </div>
+          {error && <div className="changes-empty">{error}</div>}
+          {!error && !loading && data && !data.isGitRepo && (
+            <div className="changes-empty">Not a Git repository.</div>
+          )}
+          {!error && !loading && data?.isGitRepo && data.files.length === 0 && (
+            <div className="changes-empty">Working tree clean.</div>
+          )}
+          {!error && data?.isGitRepo && data.files.length > 0 && (
+            <>
+              <div className="changes-files">
+                {data.files.map((f) => (
+                  <div key={f.path} className="changes-file-row">
+                    <span className={`changes-status status-${f.status}`} title={f.status}>
+                      {CHANGES_STATUS_TAG[f.status] || 'M'}
+                    </span>
+                    <button
+                      type="button"
+                      className="changes-file-path"
+                      disabled={!canOpenFiles || f.status === 'deleted'}
+                      title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}
+                      onClick={() => onOpenFile(f.path)}
+                    >
+                      {f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}
+                    </button>
+                    <span className="changes-file-stat">
+                      {f.binary ? (
+                        <span className="changes-binary">bin</span>
+                      ) : (
+                        <>
+                          {f.added > 0 && <span className="stat-add">+{f.added}</span>}
+                          {f.removed > 0 && <span className="stat-del">-{f.removed}</span>}
+                        </>
+                      )}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              {diffLines.length > 0 && (
+                <div className="diff-view">
+                  {diffCap.shown.map((line, idx) => (
+                    <div key={idx} className={`diff-line ${line.kind}`}>
+                      {line.text}
+                    </div>
+                  ))}
+                  {diffCap.hidden > 0 && (
+                    <button type="button" className="show-more-btn" onClick={() => setShowAllDiff(true)}>
+                      {`Show ${moreLines(diffCap.hidden)}`}
+                    </button>
+                  )}
+                  {data.truncated && (
+                    <div className="changes-truncated">Diff truncated to keep the pane responsive.</div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </details>
+  );
+});
+
 export function Transcript({
   items,
   activeAgentName,
@@ -661,6 +894,9 @@ export function Transcript({
   activeTurnStartedAt,
   recentSessions,
   onSelectSession,
+  onFetchChangeset,
+  siblingSessions,
+  onStageReviewToTab,
 }: TranscriptProps) {
   const scrollRef = useRef<HTMLElement | null>(null);
   const stickyRef = useRef(true);
@@ -894,6 +1130,19 @@ export function Transcript({
               </div>
             )}
           </div>
+          {onFetchChangeset && (
+            <ChangesCard
+              sessionKey={sessionKey}
+              canSendToHost={canSendToHost}
+              canOpenFiles={canOpenFiles}
+              siblingSessions={siblingSessions}
+              onFetchChangeset={onFetchChangeset}
+              onSendToGemini={onSendToGemini}
+              onStageReviewToTab={onStageReviewToTab}
+              onCopyText={onCopyText}
+              onOpenFile={onOpenFile}
+            />
+          )}
         </main>
       </div>
     );
@@ -992,6 +1241,19 @@ export function Transcript({
             />
           );
         })}
+        {onFetchChangeset && (
+          <ChangesCard
+            sessionKey={sessionKey}
+            canSendToHost={canSendToHost}
+            canOpenFiles={canOpenFiles}
+            siblingSessions={siblingSessions}
+            onFetchChangeset={onFetchChangeset}
+            onSendToGemini={onSendToGemini}
+            onStageReviewToTab={onStageReviewToTab}
+            onCopyText={onCopyText}
+            onOpenFile={onOpenFile}
+          />
+        )}
       </main>
       {showJumpPill && (
         <button type="button" className="jump-latest-pill" onClick={jumpToLatest}>

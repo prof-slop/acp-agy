@@ -746,6 +746,34 @@ export function App() {
     [callTool],
   );
 
+  // #103: lazy Git-derived change-set fetch (only invoked when user expands Changes card).
+  const handleFetchChangeset = useCallback(
+    () =>
+      callTool<any>('acp_session_changeset', {
+        sessionId: activeSessionRef.current?.sessionId,
+        cwd: workspace.cwd,
+      }),
+    [callTool, workspace.cwd],
+  );
+
+  // #103: stage a concise review prompt into a sibling ACP tab's composer draft.
+  const handleStageReviewToTab = useCallback(
+    async (targetSessionId: string, prompt: string) => {
+      try {
+        const existing = drafts[targetSessionId];
+        const existingText = existing?.text?.trim() ? existing.text.trimEnd() : '';
+        const nextText = existingText ? `${existingText}\n\n${prompt}` : prompt;
+        const nextFiles = existing?.files ? [...existing.files] : [];
+        await callTool('acp_draft_save', { sessionId: targetSessionId, text: nextText, files: nextFiles });
+        setDrafts((prev) => ({ ...prev, [targetSessionId]: { text: nextText, files: nextFiles } }));
+        showToast('Staged review prompt in tab');
+      } catch (err: any) {
+        setErrorBanner(err?.message || 'Failed to stage review prompt');
+      }
+    },
+    [callTool, drafts, setDrafts, showToast, setErrorBanner],
+  );
+
   const handleClearQueue = useCallback(async () => {
     const sid = activeSessionRef.current?.sessionId;
     if (!sid) return;
@@ -1047,6 +1075,9 @@ export function App() {
         activeTurnStartedAt={activeTurnStartedAt}
         recentSessions={recentSessions}
         onSelectSession={handleSelectSession}
+        onFetchChangeset={workspace.cwd ? handleFetchChangeset : undefined}
+        siblingSessions={sessions.filter((s) => s.sessionId !== activeSession?.sessionId)}
+        onStageReviewToTab={handleStageReviewToTab}
       />
 
       <PermissionBanner

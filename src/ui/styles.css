@@ -2421,3 +2421,164 @@ button:disabled {
   color: var(--fg);
   font-weight: 700;
 }
+
+/* #103: collapsible Git Changes review card */
+.changes-card {
+  margin-top: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  font-size: 12px;
+}
+
+.changes-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--fg);
+  font-weight: 500;
+}
+
+.changes-summary::-webkit-details-marker {
+  display: none;
+}
+
+.changes-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg-3);
+  font-weight: 400;
+  font-size: 11px;
+}
+
+.changes-branch {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg);
+  color: var(--fg-2);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.changes-body {
+  border-top: 1px solid var(--border-subtle);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.changes-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.changes-review-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.changes-target-select {
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border-card);
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 11px;
+  max-width: 150px;
+}
+
+.changes-action-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-card);
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.changes-action-btn:hover:not(:disabled) {
+  background: var(--bg-3);
+}
+
+.changes-action-btn.primary {
+  background: var(--fg);
+  color: var(--fg-inv);
+  border-color: transparent;
+}
+
+.changes-action-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.changes-files {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.changes-file-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.changes-status {
+  flex: 0 0 16px;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--fg-2);
+}
+
+.changes-file-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.changes-file-path:disabled {
+  cursor: default;
+  color: var(--fg-2);
+}
+
+.changes-file-stat {
+  flex: 0 0 auto;
+  display: inline-flex;
+  gap: 4px;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.changes-binary,
+.changes-empty,
+.changes-truncated {
+  color: var(--fg-3);
+  font-size: 11px;
+}
