@@ -1310,17 +1310,17 @@ button:disabled {
   opacity: 1;
 }
 
-/* #110: the chips overlay the gap below a reply (~19px tall vs the 7px transcript gap).
+/* #110: the chips overlay the gap below a reply (~23px tall vs the 7px transcript gap).
    When another row follows (tool calls, thought, next reply) reserve room for them so they
    never sit on top of that row's text. A user row has its own 12px top margin; the last
    reply keeps the compact layout from #96. */
 .assistant-block:has(+ :not(.user-row)) {
-  margin-bottom: 14px;
+  margin-bottom: 18px;
 }
 
 .action-chip {
   font-size: 11px;
-  padding: 2px 7px;
+  padding: 4px 10px;
   border-radius: 6px;
   color: var(--fg-2);
   background: var(--bg-2);
