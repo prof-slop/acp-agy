@@ -336,13 +336,20 @@ export function createTurnStream({
           agentRateLimits?.get(resolvedAgentId) ||
           null;
       }
-      const prevUsage = rt?.usage || prevRecord?.usage || null;
-      const mergedUsage = {
-        used: usage.used ?? prevUsage?.used ?? null,
-        size: usage.size ?? prevUsage?.size ?? null,
-        costAmount: usage.costAmount ?? prevUsage?.costAmount ?? null,
-        costCurrency: usage.costCurrency ?? prevUsage?.costCurrency ?? null,
-      };
+      const isRateLimitOnly =
+        usage.used === null &&
+        usage.size === null &&
+        usage.costAmount === null &&
+        usage.costCurrency === null;
+      const prevUsage = isRateLimitOnly ? rt?.usage || prevRecord?.usage || null : null;
+      const mergedUsage = prevUsage
+        ? {
+            used: prevUsage.used ?? null,
+            size: prevUsage.size ?? null,
+            costAmount: prevUsage.costAmount ?? null,
+            costCurrency: prevUsage.costCurrency ?? null,
+          }
+        : usage;
       const nextUsage = rateLimits ? { ...mergedUsage, rateLimits } : mergedUsage;
 
       if (rt) rt.usage = nextUsage;
