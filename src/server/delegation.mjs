@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { buildTurnSummary } from './turn-summary.mjs';
 import { buildResumeCommand } from './resume-command.mjs';
 import { getGitChangesetSummary } from './git-changeset.mjs';
+import { createSessionWorktree, isSamePath } from './worktrees.mjs';
 
 function makeTitleFromText(text) {
   const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
@@ -23,6 +24,7 @@ export function createDelegation(ctx) {
     sessionStore,
     eventBus,
     turnJournal,
+    dataDir,
     activeTurns,
     lastTurnResults,
     sessionRuntime,
@@ -39,7 +41,7 @@ export function createDelegation(ctx) {
     finalizeBackgroundStream,
   } = ctx;
 
-  function startTurn({ session, text, files = [], source = 'user', mode, modelId }) {
+  function startTurn({ session, text, files = [], source = 'user', mode, modelId, preserveTitle = false }) {
     if (activeTurns.has(session.sessionId)) {
       throw new Error(`Session "${session.sessionId}" is currently busy`);
     }
@@ -49,7 +51,7 @@ export function createDelegation(ctx) {
     const turnId = `turn_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
     const existingTranscript = sessionStore.readTranscript(session.sessionId);
     let refreshedSession;
-    if (existingTranscript.length === 0 || session.title === 'New session') {
+    if (!preserveTitle && (existingTranscript.length === 0 || session.title === 'New session')) {
       refreshedSession = sessionStore.update(session.sessionId, { title: makeTitleFromText(text), lastSource: source });
     } else {
       refreshedSession = sessionStore.update(session.sessionId, { lastSource: source });
@@ -268,7 +270,8 @@ export function createDelegation(ctx) {
   }
 
   function buildTurnResult(turn) {
-    const cwd = turn.source !== 'user' ? sessionStore.get(turn.sessionId)?.cwd || null : null;
+    const sess = sessionStore.get(turn.sessionId);
+    const cwd = turn.source !== 'user' ? sess?.cwd || null : null;
     const gitChangeset = cwd ? getGitChangesetSummary(cwd) : null;
     return {
       status: turn.status,
@@ -279,6 +282,8 @@ export function createDelegation(ctx) {
       mode: turn.mode,
       responseText: turn.responseText,
       ...(turn.status === 'running' ? { partialOutput: turn.responseText } : {}),
+      ...(sess?.worktreePath ? { worktreePath: sess.worktreePath } : {}),
+      ...(sess?.worktreeBranch ? { branch: sess.worktreeBranch } : {}),
       touchedFiles: Array.from(turn.touchedFiles.values()).map((f) => ({
         path: f.path,
         additions: f.additions || 0,
@@ -396,6 +401,10 @@ export function createDelegation(ctx) {
     sessionId,
     newSession = false,
     isolateProcess = false,
+    isolate = null,
+    baseRef = null,
+    title = null,
+    batchId = null,
     waitSec = 45,
     stageOnly = false,
     queueIfBusy = false,
@@ -406,6 +415,16 @@ export function createDelegation(ctx) {
       return { status: 'error', error: 'Prompt is required', responseText: '', touchedFiles: [] };
     }
 
+    const normalizedIsolate = typeof isolate === 'string' && isolate.trim() ? isolate.trim() : null;
+    if (normalizedIsolate && normalizedIsolate !== 'worktree') {
+      return {
+        status: 'error',
+        error: `Unsupported isolate mode: "${normalizedIsolate}". Supported values: "worktree".`,
+        responseText: '',
+        touchedFiles: [],
+      };
+    }
+
     const prefs = prefsStore.load();
     const ws = workspaceStore.getActiveState();
     const targetAgent = agent || prefs.agent;
@@ -413,10 +432,51 @@ export function createDelegation(ctx) {
     const targetMode = mode || prefs.mode;
     const explicitModel = typeof model === 'string' && model.trim() ? model.trim() : null;
     const targetModel = explicitModel || prefs.modelsByAgent[targetAgent] || null;
+    const explicitTitle = typeof title === 'string' && title.trim() ? title.trim() : null;
 
     let session = null;
 
-    if (sessionId) {
+    if (normalizedIsolate === 'worktree') {
+      const wtSessionId = `sess_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+      let wt;
+      try {
+        wt = createSessionWorktree({
+          repoCwd: targetCwd,
+          dataDir: dataDir || prefsStore?.dataDir,
+          sessionId: wtSessionId,
+          baseRef: baseRef || 'HEAD',
+        });
+      } catch (err) {
+        return {
+          status: 'error',
+          error: err?.message || String(err),
+          responseText: '',
+          touchedFiles: [],
+        };
+      }
+      const sameWorkspace = isSamePath(targetCwd, ws.cwd) || isSamePath(wt.repoRoot, ws.cwd);
+      const resolvedConversationId = sameWorkspace ? (ws.conversationId || null) : null;
+      session = sessionStore.create({
+        sessionId: wtSessionId,
+        agentId: targetAgent,
+        cwd: wt.worktreePath,
+        conversationId: resolvedConversationId,
+        title: explicitTitle || makeTitleFromText(cleaned),
+        modelId: targetModel,
+        modeId: targetMode,
+        isolateProcess: true,
+        worktreePath: wt.worktreePath,
+        worktreeBranch: wt.branch,
+        worktreeRepoRoot: wt.repoRoot,
+        ...(batchId ? { batchId } : {}),
+        lastSource: 'gemini',
+      });
+      if (!shared.focusedSessionId) {
+        shared.focusedSessionId = session.sessionId;
+      }
+      const hydrated = ctx.hydrateSessionUsage ? ctx.hydrateSessionUsage(session) : session;
+      eventBus.push('session/created', { session: hydrated });
+    } else if (sessionId) {
       session = sessionStore.get(sessionId);
       if (!session) {
         return { status: 'error', error: `Session not found: ${sessionId}`, responseText: '', touchedFiles: [] };
@@ -493,6 +553,8 @@ export function createDelegation(ctx) {
         sessionId: session.sessionId,
         agent: session.agentId,
         model: session.modelId || targetModel,
+        ...(session.worktreePath ? { worktreePath: session.worktreePath } : {}),
+        ...(session.worktreeBranch ? { branch: session.worktreeBranch } : {}),
         stagedText: cleaned,
         responseText: '',
         touchedFiles: [],
@@ -505,6 +567,7 @@ export function createDelegation(ctx) {
       source: 'gemini',
       mode: targetMode,
       modelId: targetModel,
+      preserveTitle: Boolean(explicitTitle),
     });
 
     return waitOnTurn(turn, waitSec, onProgress);

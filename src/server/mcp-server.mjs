@@ -88,6 +88,8 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             sessionId: { type: 'string', description: 'Optional existing session ID to continue.' },
             newSession: { type: 'boolean', description: 'Force starting a fresh session instead of reusing the active idle pane session.' },
             isolateProcess: { type: 'boolean', description: 'Run this session in its own dedicated agent CLI process instead of sharing the default process for that agent.' },
+            isolate: { type: 'string', enum: ['worktree'], description: 'Optional isolation mode. Pass "worktree" to run in a fresh isolated git worktree (branch acp/<sessionId>) with a dedicated agent process.' },
+            baseRef: { type: 'string', description: 'Optional git ref (branch, tag, or commit) to base the isolated worktree on when isolate is "worktree" (defaults to HEAD).' },
             waitSec: { type: 'number', description: 'Bounded wait window in seconds (default 45, max 300; pass 0 for immediate fire-and-return with status "running"). Use the returned waitCmd for a zero-token background wakeup.' },
             stageOnly: { type: 'boolean', description: 'Stage the text into the target tab composer without starting a turn.' },
             queueIfBusy: { type: 'boolean', description: 'If the target tab is currently busy, queue this prompt to run automatically when the active turn finishes.' },

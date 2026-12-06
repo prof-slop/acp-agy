@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { isEphemeralWorktreePath } from './ephemeral-workspace.mjs';
+import { isSamePath } from './worktrees.mjs';
 import { sanitizeRateLimits } from './rate-limits.mjs';
 import { readPendingHeadlessDrops } from './headless-runs.mjs';
 
@@ -543,7 +544,13 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
   function list(cwd = null) {
     const all = loadIndex();
     const target = normalizeNonEmpty(cwd) ? path.resolve(cwd) : null;
-    const filtered = target ? all.filter((s) => path.resolve(s.cwd || '') === target) : all.slice();
+    const filtered = target
+      ? all.filter(
+          (s) =>
+            path.resolve(s.cwd || '') === target ||
+            Boolean(s.worktreeRepoRoot && isSamePath(s.worktreeRepoRoot, target)),
+        )
+      : all.slice();
     return filtered.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   }
 
@@ -567,6 +574,10 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
       effortConfigId: normalizeNonEmpty(input.effortConfigId),
       effortValue: normalizeNonEmpty(input.effortValue),
       ...(input.isolateProcess ? { isolateProcess: true } : {}),
+      ...(normalizeNonEmpty(input.worktreePath) ? { worktreePath: path.resolve(input.worktreePath) } : {}),
+      ...(normalizeNonEmpty(input.worktreeBranch) ? { worktreeBranch: normalizeNonEmpty(input.worktreeBranch) } : {}),
+      ...(normalizeNonEmpty(input.worktreeRepoRoot) ? { worktreeRepoRoot: path.resolve(input.worktreeRepoRoot) } : {}),
+      ...(normalizeNonEmpty(input.batchId) ? { batchId: normalizeNonEmpty(input.batchId) } : {}),
       createdAt: now,
       updatedAt: now,
       ...(normalizeNonEmpty(input.source) ? { source: normalizeNonEmpty(input.source) } : {}),
@@ -615,6 +626,18 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
       ...(patch.source !== undefined
         ? (normalizeNonEmpty(patch.source) ? { source: normalizeNonEmpty(patch.source) } : {})
         : (current.source ? { source: current.source } : {})),
+      ...(patch.worktreePath !== undefined
+        ? (normalizeNonEmpty(patch.worktreePath) ? { worktreePath: path.resolve(patch.worktreePath) } : {})
+        : {}),
+      ...(patch.worktreeBranch !== undefined
+        ? (normalizeNonEmpty(patch.worktreeBranch) ? { worktreeBranch: normalizeNonEmpty(patch.worktreeBranch) } : {})
+        : {}),
+      ...(patch.worktreeRepoRoot !== undefined
+        ? (normalizeNonEmpty(patch.worktreeRepoRoot) ? { worktreeRepoRoot: path.resolve(patch.worktreeRepoRoot) } : {})
+        : {}),
+      ...(patch.batchId !== undefined
+        ? (normalizeNonEmpty(patch.batchId) ? { batchId: normalizeNonEmpty(patch.batchId) } : {})
+        : {}),
       lastSource: patch.lastSource !== undefined ? (normalizeNonEmpty(patch.lastSource) || current.lastSource) : current.lastSource,
       updatedAt: Date.now(),
     };

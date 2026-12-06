@@ -18,6 +18,7 @@ import { createDelegation } from './delegation.mjs';
 import { getGitChangeset } from './git-changeset.mjs';
 import { readCodexRateLimits } from './rate-limits.mjs';
 import { buildResumeCommand } from './resume-command.mjs';
+import { isSamePath, pruneStaleWorktrees, removeSessionWorktree } from './worktrees.mjs';
 
 const shellQuote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;
 const SERVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -48,6 +49,15 @@ export function createAcpHub({
 
   // #101: ingest any headless runs dropped while the hub was offline.
   sessionStore?.ingestHeadlessRuns?.();
+
+  // #25: prune orphaned worktrees left behind by deleted sessions (non-fatal).
+  try {
+    pruneStaleWorktrees(resolvedDataDir, {
+      activeSessionIds: () => new Set((sessionStore?.list?.() || []).map((s) => s.sessionId)),
+    });
+  } catch {
+    // Startup worktree pruning is strictly non-fatal.
+  }
 
   // #77: persist resolved permission decisions as compact transcript items so they
   // survive reloads/tab switches, and emit them live as `session/item`.
@@ -86,6 +96,7 @@ export function createAcpHub({
     agentRegistry,
     eventBus,
     turnJournal,
+    dataDir: resolvedDataDir,
     connections,
     agentMetaCache,
     agentRateLimits,
@@ -160,7 +171,7 @@ export function createAcpHub({
       const sess = sessionStore.get(turn.sessionId);
       if (!sess) continue;
       const runCwd = path.resolve(sess.cwd || scopeCwd);
-      if (runCwd !== scopeCwd) continue;
+      if (runCwd !== scopeCwd && !(sess.worktreeRepoRoot && isSamePath(sess.worktreeRepoRoot, scopeCwd))) continue;
       const runConversationId = sess.conversationId || null;
       out.push({
         sessionId: turn.sessionId,
@@ -607,7 +618,19 @@ export function createAcpHub({
     probeAgent,
     createSession: ctx.createSession,
     openSession: ctx.openSession,
-    deleteSession: ctx.deleteSession,
+    deleteSession: async (sessionId, opts) => {
+      const existing = sessionStore.get(sessionId);
+      const res = await ctx.deleteSession(sessionId, opts);
+      if (existing?.worktreePath) {
+        removeSessionWorktree(existing.worktreePath, existing.worktreeRepoRoot, {
+          dataDir: resolvedDataDir,
+          sessionId,
+          deleteBranch: false,
+          branch: existing.worktreeBranch,
+        });
+      }
+      return res;
+    },
     configureSession: ctx.configureSession,
     sendUserPrompt: ctx.sendUserPrompt,
     cancelTurn: ctx.cancelTurn,
