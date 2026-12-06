@@ -1,4 +1,4 @@
-import { build } from 'esbuild';
+import { build, transform } from 'esbuild';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,7 +34,9 @@ const result = await build({
 });
 
 const js = result.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
-const css = readFileSync(path.join(__dirname, 'src', 'ui', 'styles.css'), 'utf8').replace(/<\/style/gi, '<\\/style');
+const rawCss = readFileSync(path.join(__dirname, 'src', 'ui', 'styles.css'), 'utf8');
+const minifiedCss = await transform(rawCss, { loader: 'css', minify: true });
+const css = minifiedCss.code.replace(/<\/style/gi, '<\\/style');
 
 const html = `<!DOCTYPE html>
 <html lang="en">
