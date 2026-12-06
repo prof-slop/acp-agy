@@ -83,6 +83,8 @@ export function App() {
   });
   const [agents, setAgents] = useState<AgentDescriptor[]>([]);
   const [agentCaps, setAgentCaps] = useState<Record<string, AgentCapabilities>>({});
+  // #108: agents whose capability probe failed, so the model-slot placeholder stops waiting.
+  const [capsProbeFailed, setCapsProbeFailed] = useState<Record<string, boolean>>({});
   const [sessionEffortMap, setSessionEffortMap] = useState<Record<string, EffortConfig | null>>({});
   const [prefs, setPrefs] = useState<PrefsState>({
     agent: 'claude',
@@ -235,6 +237,7 @@ export function App() {
           'acp_agent_probe',
           force ? { agentId, cwd, force: true } : { agentId, cwd },
         );
+        setCapsProbeFailed((prev) => (prev[agentId] ? { ...prev, [agentId]: false } : prev));
         setAgentCaps((prev) => ({
           ...prev,
           [agentId]: {
@@ -246,6 +249,7 @@ export function App() {
           },
         }));
       } catch (err: any) {
+        setCapsProbeFailed((prev) => ({ ...prev, [agentId]: true }));
         if (force) {
           setErrorBanner(err?.message || `Failed to restart agent "${agentId}".`, agentId);
         }
@@ -950,6 +954,7 @@ export function App() {
       ? switchingCaps.models
       : []
     : currentCaps.models || [];
+  const modelsLoading = !capsProbeFailed[selectedAgentId] && (switchingAgentId ? !switchingCaps : !agentCaps[selectedAgentId]);
   const composerModes = switchingAgentId ? switchingCaps?.modes || [] : currentCaps.modes || [];
   const composerCommands = switchingAgentId ? switchingCaps?.commands || [] : currentCaps.commands || [];
   const rawFallbackEffort = currentCaps.effort ?? null;
@@ -1073,6 +1078,7 @@ export function App() {
         onRetry={canRetryLastPrompt ? handleRetryLastPrompt : undefined}
         onRestart={handleRestartAgent}
         activeTurnStartedAt={activeTurnStartedAt}
+        isStreaming={isStreaming}
         recentSessions={recentSessions}
         onSelectSession={handleSelectSession}
       />
@@ -1090,6 +1096,7 @@ export function App() {
         agents={agents}
         selectedAgentId={selectedAgentId}
         models={composerModels}
+        modelsLoading={modelsLoading}
         selectedModelId={selectedModelId}
         effort={composerEffort}
         modes={composerModes}

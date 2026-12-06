@@ -2,7 +2,7 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from '
 import type { StarterChip } from '../starterChips';
 import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
 import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS, moreLines } from '../truncate';
-import { clampToolTitle, formatToolDuration, isToolRunning, liveTurnAttribution, normalizeToolKind, sessionMetaLabel, splitToolTitle, toolGroupSummary, thoughtPreview, toolKindGlyph, turnAttribution } from '../toolFormat';
+import { clampToolTitle, toolDisplayTitle, formatToolDuration, isToolRunning, liveTurnAttribution, normalizeToolKind, sessionMetaLabel, splitToolTitle, toolGroupSummary, thoughtPreview, toolKindGlyph, turnAttribution } from '../toolFormat';
 import type { AgentModel, GitChangeset, PlanEntry, SessionRecord, TranscriptItem } from '../types';
 
 interface TranscriptProps {
@@ -28,6 +28,8 @@ interface TranscriptProps {
   onRestart?: () => void;
   /** #79: start time of the active turn, used for the live elapsed timer. */
   activeTurnStartedAt?: number | null;
+  /** #108: a turn is running; drives the working indicator before the first output arrives. */
+  isStreaming?: boolean;
   /** #79: most recently updated sessions, shown on the empty tab. */
   recentSessions?: SessionRecord[];
   onSelectSession?: (sessionId: string) => void;
@@ -67,7 +69,7 @@ function fileBase(filePath: string): string {
 }
 
 function ToolTitle({ tool }: { tool: TranscriptItem }) {
-  const title = tool.title || 'Tool call';
+  const title = toolDisplayTitle(tool) || 'Tool call';
   const parts = splitToolTitle(title, tool.files);
   const kind = normalizeToolKind(tool.toolKind);
   // Title segments use `white-space: pre`, so line breaks must be flattened to keep one row (#57).
@@ -684,6 +686,7 @@ export function Transcript({
   onRetry,
   onRestart,
   activeTurnStartedAt,
+  isStreaming,
   recentSessions,
   onSelectSession,
 
@@ -702,6 +705,7 @@ export function Transcript({
   const itemsCountRef = useRef(items.length);
   itemsCountRef.current = items.length;
   const [showJumpPill, setShowJumpPill] = useState(false);
+  const lastScrollTopRef = useRef(0);
 
   // #79: tick once a second while a reply streams so its header keeps a live timer.
   const hasStreamingTurn = items.some((it) => it.kind === 'assistant' && it.streaming);
@@ -720,7 +724,10 @@ export function Transcript({
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
-    if (!el || programmaticScrollRef.current) return;
+    if (!el) return;
+    const prevTop = lastScrollTopRef.current;
+    lastScrollTopRef.current = el.scrollTop;
+    if (programmaticScrollRef.current) return;
     // #70: dragging the pane resizes the transcript viewport, and the browser
     // may emit a scroll event while it re-clamps scrollTop. That is not a user
     // scroll, so it must not unpin the transcript: keep the current
@@ -729,6 +736,11 @@ export function Transcript({
     const prevSize = sizeRef.current;
     sizeRef.current = size;
     if (prevSize && (prevSize.width !== size.width || prevSize.height !== size.height)) return;
+    // #108: streamed content that grows the transcript can emit a scroll event
+    // while scrollTop has not moved up. That is not the user leaving the bottom,
+    // so a pinned transcript stays pinned (the auto-scroll effect catches up).
+    const movedUp = el.scrollTop < prevTop - 1;
+    if (stickyRef.current && !movedUp) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     const atBottom = distance <= 36;
     stickyRef.current = atBottom;
@@ -1018,6 +1030,12 @@ export function Transcript({
             />
           );
         })}
+        {isStreaming && items.length > 0 && items[items.length - 1].kind === 'user' && (
+          <div className="working-row" role="status" aria-live="polite">
+            <span className="dot busy" aria-hidden="true" />
+            <span>Working…</span>
+          </div>
+        )}
       </main>
       {showJumpPill && (
         <button type="button" className="jump-latest-pill" onClick={jumpToLatest}>

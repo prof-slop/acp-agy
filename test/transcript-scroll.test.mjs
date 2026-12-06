@@ -724,3 +724,85 @@ test('ThoughtRow wheel handler ignores non-overflowing thoughts and stops propag
     globalThis.cancelAnimationFrame = prevCancelRaf;
   }
 });
+
+test('Transcript stays pinned and hides the Jump pill when streamed content grows without a user scroll (#108)', async () => {
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+  const rafQueue = new Map();
+  let nextRafId = 1;
+  globalThis.requestAnimationFrame = (cb) => { const id = nextRafId++; rafQueue.set(id, cb); return id; };
+  globalThis.cancelAnimationFrame = (id) => { rafQueue.delete(id); };
+  const flushRaf = () => {
+    const entries = Array.from(rafQueue.entries());
+    rafQueue.clear();
+    for (const [, cb] of entries) cb();
+  };
+  try {
+    const { render } = await mountTranscriptHarness();
+    const scrollEl = { scrollTop: 900, scrollHeight: 1000, clientHeight: 100, clientWidth: 400 };
+    const props = {
+      activeAgentName: 'Claude Code', workspaceName: 'repo',
+      canSendToHost: false, canAttachToHost: false, canOpenFiles: false,
+      onSendToGemini: () => {}, onAttachToGemini: () => {}, onCopyText: () => {},
+      onOpenFile: () => {}, onOpenLink: () => {},
+      sessionKey: 's1',
+      items: [{ id: 'a1', kind: 'assistant', text: 'one', streaming: true }],
+    };
+    let view = render(props, scrollEl);
+    flushRaf();
+    flushRaf();
+    assert.equal(scrollEl.scrollTop, 1000, 'starts at the bottom');
+
+    // A big block lands (tool group expands, code block renders). The browser
+    // fires a scroll event while scrollTop has NOT moved up: not a user scroll.
+    scrollEl.scrollHeight = 1400;
+    view.main.props.onScroll();
+    view = render(props, scrollEl);
+    assert.ok(!view.pill, 'content growth alone must not show the Jump to latest pill');
+
+    // Auto-follow still works on the next chunk.
+    render({ ...props, items: [{ id: 'a1', kind: 'assistant', text: 'one two', streaming: true }] }, scrollEl);
+    flushRaf();
+    flushRaf();
+    assert.equal(scrollEl.scrollTop, 1400, 'still pinned to the bottom after the growth');
+
+    // A real scroll up still unpins and shows the pill.
+    scrollEl.scrollTop = 600;
+    view.main.props.onScroll();
+    view = render(props, scrollEl);
+    assert.ok(view.pill, 'scrolling up still shows the pill');
+  } finally {
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancelRaf;
+  }
+});
+
+test('Transcript shows a working indicator between sending a prompt and the first output (#108)', async () => {
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  try {
+  const { render } = await mountTranscriptHarness();
+  const props = {
+    activeAgentName: 'OpenCode', workspaceName: 'repo',
+    canSendToHost: false, canAttachToHost: false, canOpenFiles: false,
+    onSendToGemini: () => {}, onAttachToGemini: () => {}, onCopyText: () => {},
+    onOpenFile: () => {}, onOpenLink: () => {},
+    sessionKey: 's1',
+  };
+  const scrollEl = { scrollTop: 0, scrollHeight: 100, clientHeight: 100, clientWidth: 400 };
+  const user = { id: 'u1', kind: 'user', text: 'hi' };
+  const has = (view) => JSON.stringify(view.tree).includes('working-row');
+
+  assert.ok(has(render({ ...props, isStreaming: true, items: [user] }, scrollEl)), 'shown while waiting for the first output');
+  assert.ok(!has(render({ ...props, isStreaming: false, items: [user] }, scrollEl)), 'hidden when no turn is running');
+  assert.ok(
+    !has(render({ ...props, isStreaming: true, items: [user, { id: 'a1', kind: 'assistant', text: 'x', streaming: true }] }, scrollEl)),
+    'hidden once output is streaming',
+  );
+  } finally {
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancelRaf;
+  }
+});

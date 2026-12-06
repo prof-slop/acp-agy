@@ -619,6 +619,12 @@ export async function startDogfoodHost({
   } else {
     resolvedCwd = mkdtempSync(path.join(os.tmpdir(), 'acp-dogfood-ws-'));
     ownsWorkspace = true;
+    // #108: an empty workspace sends real agents searching outside it. Seed a few
+    // small files so read-only prompts have something to read.
+    mkdirSync(path.join(resolvedCwd, 'src', 'server'), { recursive: true });
+    writeFileSync(path.join(resolvedCwd, 'README.md'), '# Dogfood workspace\n\nSample files for UI dogfooding.\n', 'utf8');
+    writeFileSync(path.join(resolvedCwd, 'package.json'), '{\n  "name": "dogfood-sample",\n  "version": "0.0.0"\n}\n', 'utf8');
+    writeFileSync(path.join(resolvedCwd, 'src', 'server', 'hello.mjs'), "export const hello = () => 'hello from the dogfood workspace';\n", 'utf8');
   }
 
   let ownsDataDir = false;
@@ -917,6 +923,7 @@ Options:
   const host = await startDogfoodHost(opts);
   console.log(`ACP-AGY UI Dogfood Host listening at ${host.url}`);
   console.log(`Workspace: ${host.cwd}`);
+  if (!opts.cwd) console.log('           (seeded sample files; pass --cwd <dir> to dogfood against a real project)');
   console.log(`Data dir:  ${host.dataDir}`);
   console.log(`SSE:       ${host.sseOrigin || 'disabled (acp_poll fallback)'}`);
   console.log(`Mock tips: send [ask] for permissions, [slow:2500] for streaming/cancel, [crash] for error recovery.`);

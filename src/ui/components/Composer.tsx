@@ -29,6 +29,8 @@ interface ComposerProps {
   onStop: () => void;
   onSelectAgent: (agentId: string) => void;
   onSelectModel: (modelId: string) => void;
+  /** #108: capabilities not loaded yet; reserve the model slot so the row does not shift. */
+  modelsLoading?: boolean;
   onSelectEffort?: (configId: string, value: string) => void;
   onSelectMode: (modeId: string) => void;
   onSearchFiles: (query: string) => Promise<string[]>;
@@ -210,6 +212,7 @@ export function Composer({
   onStop,
   onSelectAgent,
   onSelectModel,
+  modelsLoading = false,
   onSelectEffort,
   onSelectMode,
   onSearchFiles,
@@ -892,6 +895,10 @@ export function Composer({
                 <span className="ctrl-pill-label">{activeModel?.name || 'Default model'}</span>
                 <span className="chevron">▾</span>
               </button>
+            )}
+
+            {models.length === 0 && modelsLoading && (
+              <span className="ctrl-pill ctrl-pill--quiet ctrl-pill--skeleton" aria-hidden={true} />
             )}
 
             {/* #76/#87: compact circular usage ring (Claude/Codex quota; OpenCode context). */}

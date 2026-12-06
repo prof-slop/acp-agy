@@ -327,6 +327,24 @@ export function toolGroupSummary(items: ToolSummaryItem[]): string {
   return `${base} · ${preview}`;
 }
 
+/**
+ * #108: some agents title file tools with a bare verb (`read`) and report the
+ * file separately. Append the first touched file so the row says what it read
+ * or edited, instead of a column of identical `read` rows. Search and shell
+ * tools keep their own title: their files are results, not the target.
+ */
+export function toolDisplayTitle(item: ToolSummaryItem): string {
+  const title = item.title || '';
+  const file = (item.files || []).find((f) => typeof f === 'string' && f.trim());
+  if (!file) return title;
+  const verb = TITLE_VERBS[leadingWord(flattenTitle(title))];
+  const kind = normalizeToolKind(item.toolKind);
+  const fileTool = verb === 'Read' || verb === 'Edit' || (!verb && (kind === 'read' || kind === 'edit'));
+  if (!fileTool) return title;
+  if (splitToolTitle(title, item.files || []).path) return title;
+  return `${title || 'Tool call'} ${file.trim()}`;
+}
+
 /** Longest non-path tool title shown on one row before the middle is elided (#96). */
 export const TOOL_TITLE_MAX = 52;
 
