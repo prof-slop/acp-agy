@@ -2582,3 +2582,106 @@ button:disabled {
   color: var(--fg-3);
   font-size: 11px;
 }
+
+/* #106: quiet composer strip + 1-click Changes upward drawer */
+.composer-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.changes-drawer-anchor {
+  position: relative;
+  margin-left: auto;
+}
+
+.changes-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.changes-pill:hover,
+.changes-pill.is-open {
+  color: var(--text);
+  border-color: var(--border-strong, var(--border));
+  background: var(--surface-2, rgba(255, 255, 255, 0.04));
+}
+
+.changes-pill-glyph {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.changes-pill-count {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
+.changes-drawer {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  width: min(380px, calc(100vw - 24px));
+  max-height: min(420px, 60vh);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-1, var(--bg));
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+  z-index: 40;
+  overflow: hidden;
+}
+
+.changes-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.changes-drawer-title-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.changes-drawer-close {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 15px;
+  line-height: 1;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+
+.changes-drawer-close:hover {
+  color: var(--text);
+}
+
+.changes-drawer-scroll {
+  overflow-y: auto;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

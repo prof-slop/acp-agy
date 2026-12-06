@@ -1075,9 +1075,6 @@ export function App() {
         activeTurnStartedAt={activeTurnStartedAt}
         recentSessions={recentSessions}
         onSelectSession={handleSelectSession}
-        onFetchChangeset={workspace.cwd ? handleFetchChangeset : undefined}
-        siblingSessions={sessions.filter((s) => s.sessionId !== activeSession?.sessionId)}
-        onStageReviewToTab={handleStageReviewToTab}
       />
 
       <PermissionBanner
@@ -1116,6 +1113,15 @@ export function App() {
         onResumeQueue={handleResumeQueue}
         hasMessages={transcript.length > 0}
         usage={activeSession?.usage ?? null}
+        sessionKey={activeSession?.sessionId || null}
+        canSendToHost={canSendToHost}
+        canOpenFiles={canOpenFiles}
+        siblingSessions={sessions.filter((s) => s.sessionId !== activeSession?.sessionId)}
+        onFetchChangeset={workspace.cwd ? handleFetchChangeset : undefined}
+        onSendToGemini={handleSendToGemini}
+        onStageReviewToTab={handleStageReviewToTab}
+        onCopyText={handleCopyText}
+        onOpenFile={handleOpenFile}
       />
 
       {toast && <div className="toast">{toast}</div>}

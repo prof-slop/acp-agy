@@ -1,7 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { rankFiles } from '../fileRank';
 import { useMenuKeyboard } from '../hooks/useMenuKeyboard';
-import type { AgentDescriptor, AgentMode, AgentModel, ComposerDraft, EffortConfig, QueueState, SessionUsage, SlashCommand } from '../types';
+import type {
+  AgentDescriptor,
+  AgentMode,
+  AgentModel,
+  ComposerDraft,
+  EffortConfig,
+  GitChangeset,
+  QueueState,
+  SessionRecord,
+  SessionUsage,
+  SlashCommand,
+} from '../types';
+import { ChangesDrawer } from './ChangesDrawer';
 
 interface ComposerProps {
   agents: AgentDescriptor[];
@@ -38,6 +50,16 @@ interface ComposerProps {
   queue?: QueueState | null;
   onClearQueue?: () => void;
   onResumeQueue?: () => void;
+  /** #106: workspace changes drawer props. */
+  sessionKey?: string | null;
+  canSendToHost?: boolean;
+  canOpenFiles?: boolean;
+  siblingSessions?: SessionRecord[];
+  onFetchChangeset?: () => Promise<GitChangeset>;
+  onSendToGemini?: (text: string) => void;
+  onStageReviewToTab?: (sessionId: string, prompt: string) => void;
+  onCopyText?: (text: string) => void;
+  onOpenFile?: (filePath: string) => void;
 }
 
 const DRAFT_SAVE_DELAY_MS = 400;
@@ -201,6 +223,15 @@ export function Composer({
   queue = null,
   onClearQueue,
   onResumeQueue,
+  sessionKey = null,
+  canSendToHost = false,
+  canOpenFiles = false,
+  siblingSessions,
+  onFetchChangeset,
+  onSendToGemini,
+  onStageReviewToTab,
+  onCopyText,
+  onOpenFile,
 }: ComposerProps) {
   // #99: drafts live per tab so switching tabs never carries half-written text into another agent.
   const draftsRef = useRef<Record<string, ComposerDraft> | null>(null);
@@ -496,20 +527,37 @@ export function Composer({
 
   return (
     <div className="composer-wrap" ref={wrapRef}>
-      {queue && queue.count > 0 && (
-        <div className="queue-chip" role="status" title={queue.previews.join('\n')}>
-          <span className="queue-chip-label">
-            {queue.count} queued{queue.paused ? ' · paused' : ''}
-          </span>
-          {queue.paused && onResumeQueue && (
-            <button type="button" className="queue-chip-btn" onClick={onResumeQueue}>
-              Resume
-            </button>
+      {((queue && queue.count > 0) || onFetchChangeset) && (
+        <div className="composer-strip">
+          {queue && queue.count > 0 && (
+            <div className="queue-chip" role="status" title={queue.previews.join('\n')}>
+              <span className="queue-chip-label">
+                {queue.count} queued{queue.paused ? ' · paused' : ''}
+              </span>
+              {queue.paused && onResumeQueue && (
+                <button type="button" className="queue-chip-btn" onClick={onResumeQueue}>
+                  Resume
+                </button>
+              )}
+              {onClearQueue && (
+                <button type="button" className="queue-chip-btn" onClick={onClearQueue}>
+                  Clear
+                </button>
+              )}
+            </div>
           )}
-          {onClearQueue && (
-            <button type="button" className="queue-chip-btn" onClick={onClearQueue}>
-              Clear
-            </button>
+          {onFetchChangeset && (
+            <ChangesDrawer
+              sessionKey={sessionKey}
+              canSendToHost={canSendToHost}
+              canOpenFiles={canOpenFiles}
+              siblingSessions={siblingSessions}
+              onFetchChangeset={onFetchChangeset}
+              onSendToGemini={onSendToGemini}
+              onStageReviewToTab={onStageReviewToTab}
+              onCopyText={onCopyText}
+              onOpenFile={onOpenFile}
+            />
           )}
         </div>
       )}

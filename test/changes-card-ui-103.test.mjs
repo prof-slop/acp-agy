@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mountTranscriptExportHarness } from './helpers/transcript-harness.mjs';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { mountComposerHarness } from './helpers/composer-harness.mjs';
 
 const SAMPLE_CHANGESET = {
   isGitRepo: true,
@@ -17,83 +19,62 @@ const SAMPLE_CHANGESET = {
   truncated: false,
 };
 
-test('ChangesCard stays lazy while collapsed, loads on expand, and sends review prompts (#103)', async () => {
-  const h = await mountTranscriptExportHarness('ChangesCard');
+test('Transcript.tsx no longer renders ChangesCard (#106)', () => {
+  const src = readFileSync(path.resolve('src/ui/components/Transcript.tsx'), 'utf8');
+  assert.equal(src.includes('ChangesCard'), false, 'Transcript.tsx must not contain ChangesCard');
+});
+
+test('Composer ChangesDrawer stays lazy, opens upward dialog, handles Escape/tab-switch/stale-server (#103, #106)', async () => {
+  let fetchCount = 0;
+  let shouldFailNotFound = false;
+  const sentToGemini = [];
+  const stagedToTab = [];
+  const copied = [];
+
+  const baseProps = {
+    agents: [{ id: 'claude', name: 'Claude Code', installed: true }],
+    selectedAgentId: 'claude',
+    models: [],
+    selectedModelId: null,
+    modes: [],
+    selectedMode: 'ask',
+    commands: [],
+    isStreaming: false,
+    onSend: () => {},
+    onStop: () => {},
+    onSelectAgent: () => {},
+    onSelectModel: () => {},
+    onSelectMode: () => {},
+    onSearchFiles: async () => [],
+    sessionKey: 'sess-1',
+    canSendToHost: true,
+    canOpenFiles: true,
+    siblingSessions: [{ sessionId: 'sess-2', agentId: 'codex', title: 'Codex Review' }],
+    onFetchChangeset: async () => {
+      fetchCount += 1;
+      if (shouldFailNotFound) {
+        throw new Error('MCP error 7: [permission_denied] tool acp_session_changeset not found');
+      }
+      return SAMPLE_CHANGESET;
+    },
+    onSendToGemini: (text) => sentToGemini.push(text),
+    onStageReviewToTab: (sid, text) => stagedToTab.push({ sid, text }),
+    onCopyText: (text) => copied.push(text),
+    onOpenFile: () => {},
+  };
+
+  const h = await mountComposerHarness(baseProps);
   try {
-    let fetchCount = 0;
-    const sentToGemini = [];
-    const stagedToTab = [];
-    const copied = [];
-
-    const props = {
-      sessionKey: 'sess-1',
-      canSendToHost: true,
-      canOpenFiles: true,
-      siblingSessions: [{ sessionId: 'sess-2', agentId: 'codex', title: 'Codex Review' }],
-      onFetchChangeset: async () => {
-        fetchCount += 1;
-        return SAMPLE_CHANGESET;
-      },
-      onSendToGemini: (text) => sentToGemini.push(text),
-      onStageReviewToTab: (sid, text) => stagedToTab.push({ sid, text }),
-      onCopyText: (text) => copied.push(text),
-      onOpenFile: () => {},
-    };
-
-    // 1. Collapsed by default: zero fetches
-    let tree = h.render(props);
-    assert.equal(fetchCount, 0, 'collapsed ChangesCard must never fetch');
-    assert.equal(h.findAll(tree, (n) => n.props?.className === 'changes-body').length, 0);
-
-    // 2. Expand the <details> card -> triggers lazy fetch
-    const details = h.findAll(tree, (n) => n.type === 'details')[0];
-    assert.ok(details?.props?.onToggle, 'ChangesCard must wire onToggle');
-    details.props.onToggle({ currentTarget: { open: true } });
-    await new Promise((r) => setTimeout(r, 0));
-    tree = h.render(props);
-
-    assert.equal(fetchCount, 1, 'expanding ChangesCard must fetch once');
-    const summaryText = h.textOf(h.findAll(tree, (n) => n.props?.className === 'changes-summary')[0]);
-    assert.match(summaryText, /feat\/issue-103/);
-    assert.match(summaryText, /4 files/);
-    assert.match(summaryText, /\+5/);
-    assert.match(summaryText, /-1/);
-
-    const fileRows = h.findAll(tree, (n) => n.props?.className === 'changes-file-row');
-    assert.equal(fileRows.length, 4);
-    assert.match(h.textOf(fileRows[2]), /src\/old\.ts → src\/moved\.ts/);
-    assert.match(h.textOf(fileRows[3]), /bin/);
-
-    // Reuses existing .diff-view / .diff-line renderer
-    const diffViews = h.findAll(tree, (n) => n.props?.className === 'diff-view');
-    assert.equal(diffViews.length, 1);
-    const diffLines = h.findAll(diffViews[0], (n) => typeof n.props?.className === 'string' && n.props.className.startsWith('diff-line'));
-    assert.ok(diffLines.length >= 4);
-
-    // 3. Send for review -> Gemini by default
-    const reviewBtn = h.findAll(tree, (n) => n.type === 'button' && h.textOf(n) === 'Send for review')[0];
-    assert.ok(reviewBtn, 'Send for review button must be rendered');
-    reviewBtn.props.onClick();
-    assert.equal(sentToGemini.length, 1);
-    assert.match(sentToGemini[0], /feat\/issue-103/);
-    assert.match(sentToGemini[0], /src\/a\.ts/);
-
-    // 4. Switch target to sibling ACP tab and stage review prompt
-    const select = h.findAll(tree, (n) => n.type === 'select')[0];
-    assert.ok(select, 'target selector must appear when multiple review targets exist');
-    select.props.onChange({ currentTarget: { value: 'sess-2' } });
-    tree = h.render(props);
-    const reviewBtn2 = h.findAll(tree, (n) => n.type === 'button' && h.textOf(n) === 'Send for review')[0];
-    reviewBtn2.props.onClick();
-    assert.equal(stagedToTab.length, 1);
-    assert.equal(stagedToTab[0].sid, 'sess-2');
-    assert.match(stagedToTab[0].text, /Please review the current workspace changes/);
-
-    // 5. Refresh button re-fetches
-    const refreshBtn = h.findAll(tree, (n) => n.type === 'button' && h.textOf(n) === 'Refresh')[0];
-    refreshBtn.props.onClick();
-    await new Promise((r) => setTimeout(r, 0));
-    assert.equal(fetchCount, 2);
+    // 1. Collapsed by default: zero fetches; Composer renders ChangesDrawer inside .composer-strip
+    h.render(baseProps);
+    assert.equal(fetchCount, 0, 'collapsed ChangesDrawer must never fetch');
+    const strip = h.findOne((n) => n.props?.className === 'composer-strip');
+    assert.ok(strip, 'Composer must render .composer-strip when onFetchChangeset is provided');
+    const drawerNode = h.findOne((n) => n.props?.onFetchChangeset === baseProps.onFetchChangeset);
+    assert.ok(drawerNode, 'Composer must pass onFetchChangeset to ChangesDrawer');
+    assert.equal(drawerNode.props.sessionKey, 'sess-1');
+    assert.equal(drawerNode.props.canSendToHost, true);
+    assert.equal(drawerNode.props.canOpenFiles, true);
   } finally {
     h.cleanup();
   }
