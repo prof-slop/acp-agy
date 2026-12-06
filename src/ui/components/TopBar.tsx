@@ -1086,7 +1086,7 @@ export function TopBar({
                             <span className={`dot ${runningIds.has(s.sessionId) ? 'busy' : s.agentId}`} />
                             <span className="popover-item-text">
                               <span className="popover-item-title-row">
-                                <span className="popover-item-title">{s.title}</span>
+                                <span className="popover-item-title">{formatTabLabel(s, sessions)}</span>
                                 {s.source === 'headless' && (
                                   <span className="popover-badge-bg" title="Background headless run">
                                     bg

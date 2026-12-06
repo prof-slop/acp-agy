@@ -297,7 +297,7 @@ button:disabled {
 
 /* #79/#83: at narrow side-pane widths (<=440px), keep the clock glyph + chevron and tighten
    the workspace chip (declared after .ws-chip so source order does not override it). */
-@media (max-width: 440px) {
+@media (max-width: 390px) {
   .history-label { display: none; }
   .ws-chip { max-width: 112px; }
 }

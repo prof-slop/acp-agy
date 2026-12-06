@@ -677,6 +677,11 @@ export function Composer({
                       '[role="menuitemradio"]:not([disabled])',
                     );
                     first?.focus();
+                  } else if (e.key === 'Enter' && filteredModels.length > 0) {
+                    e.preventDefault();
+                    onSelectModel(filteredModels[0].id);
+                    modelMenu.triggerRef.current?.focus();
+                    setOpenMenu(null);
                   }
                 }}
               />
