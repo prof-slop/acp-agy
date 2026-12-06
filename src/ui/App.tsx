@@ -1064,6 +1064,7 @@ export function App() {
         models={composerModels}
         activeModelId={selectedModelId}
         workspaceName={basename(workspace.cwd || '.')}
+        workspaceCwd={workspace.cwd}
         canSendToHost={canSendToHost}
         canAttachToHost={canAttachToHost}
         canOpenFiles={canOpenFiles}

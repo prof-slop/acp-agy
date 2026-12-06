@@ -64,14 +64,25 @@ export interface TitleParts {
   post: string;
 }
 
+/** Strips the active workspace root prefix from absolute paths in tool titles (#111). */
+export function stripWorkspacePrefix(text: string, workspaceCwd?: string | null): string {
+  if (!text || !workspaceCwd) return text;
+  const cleanCwd = workspaceCwd.replace(/\/+$/, '');
+  if (!cleanCwd) return text;
+  const escaped = cleanCwd.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return text.replace(new RegExp(`(^|[\\s\`'"(])${escaped}/`, 'g'), '$1');
+}
+
 /**
  * Finds the file path inside a tool title (e.g. `Read src/ui/App.tsx`) so it can be styled.
  * A token qualifies when it matches a known file (full path or basename) or looks like a path.
  */
-export function splitToolTitle(title: string, files: string[] = []): TitleParts {
-  const tokens = title.split(/(\s+)/);
-  const bases = new Set(files.map((f) => f.slice(f.lastIndexOf('/') + 1)));
-  const quoted = quotedRanges(title);
+export function splitToolTitle(title: string, files: string[] = [], workspaceCwd?: string | null): TitleParts {
+  const normalizedTitle = stripWorkspacePrefix(title, workspaceCwd);
+  const normalizedFiles = files.map((f) => stripWorkspacePrefix(f, workspaceCwd));
+  const tokens = normalizedTitle.split(/(\s+)/);
+  const bases = new Set(normalizedFiles.map((f) => f.slice(f.lastIndexOf('/') + 1)));
+  const quoted = quotedRanges(normalizedTitle);
   let offset = 0;
   for (let i = 0; i < tokens.length; i += 1) {
     const raw = tokens[i];
@@ -83,7 +94,7 @@ export function splitToolTitle(title: string, files: string[] = []): TitleParts 
     const token = raw.replace(/^[`'"(]+|[`'"),:;]+$/g, '');
     if (!token) continue;
     const base = token.slice(token.lastIndexOf('/') + 1);
-    const known = files.includes(token) || (bases.has(base) && /\.[A-Za-z0-9]+$/.test(base));
+    const known = normalizedFiles.includes(token) || (bases.has(base) && /\.[A-Za-z0-9]+$/.test(base));
     const looksLikePath = token.includes('/') && !/^https?:/.test(token) && token.length > 2;
     if (known || looksLikePath) {
       return {
@@ -93,7 +104,7 @@ export function splitToolTitle(title: string, files: string[] = []): TitleParts 
       };
     }
   }
-  return { pre: title, path: null, post: '' };
+  return { pre: normalizedTitle, path: null, post: '' };
 }
 
 /** `0.3s`, `4.2s`, `12s`, `1m 5s`. Returns '' when unknown. */
@@ -148,6 +159,9 @@ export interface ToolSummaryItem {
   status?: string;
   toolKind?: string;
   files?: string[];
+  output?: string;
+  rawInput?: Record<string, unknown> | null;
+  input?: Record<string, unknown> | null;
 }
 
 /** Statuses that mean a tool call is actively executing. */
@@ -305,20 +319,26 @@ export function toolGroupSummary(items: ToolSummaryItem[]): string {
     return `${base} · ${failed.length} failed: ${middleEllipsize(toolCallLabel(failed[0]), GROUP_PREVIEW_MAX)}`;
   }
 
-  const chips: string[] = [];
-  const seen = new Set<string>();
+  const counts = new Map<string, { chip: string; count: number }>();
   for (const item of list) {
     const chip = toolCallChip(item);
     if (!chip) continue;
     const key = chip.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    chips.push(chip);
+    const existing = counts.get(key);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      counts.set(key, { chip, count: 1 });
+    }
   }
-  if (chips.length === 0) return base;
+  const entries = Array.from(counts.values());
+  if (entries.length === 0) return base;
 
-  const shown = chips.slice(0, GROUP_MAX_CHIPS).map((chip) => middleEllipsize(chip, GROUP_CHIP_MAX));
-  const hidden = count - shown.length;
+  const shown = entries.slice(0, GROUP_MAX_CHIPS).map(({ chip, count: n }) => {
+    const short = middleEllipsize(chip, GROUP_CHIP_MAX);
+    return n > 1 ? `${short} (×${n})` : short;
+  });
+  const hidden = entries.length - shown.length;
   let preview = shown.join(', ');
   if (hidden > 0) preview += ` +${hidden}`;
   if (preview.length > GROUP_PREVIEW_MAX) {
@@ -327,22 +347,68 @@ export function toolGroupSummary(items: ToolSummaryItem[]): string {
   return `${base} · ${preview}`;
 }
 
+function readLineRange(item: ToolSummaryItem): string {
+  const raw = item.rawInput || item.input;
+  if (raw && typeof raw === 'object') {
+    const startRaw = raw.startLine ?? raw.StartLine;
+    const endRaw = raw.endLine ?? raw.EndLine;
+    if (typeof startRaw === 'number' && Number.isFinite(startRaw) && typeof endRaw === 'number' && Number.isFinite(endRaw)) {
+      return `L${startRaw}–${endRaw}`;
+    }
+    const offset = raw.offset;
+    const limit = raw.limit;
+    if (typeof offset === 'number' && Number.isFinite(offset) && typeof limit === 'number' && Number.isFinite(limit) && limit > 0) {
+      const start = offset > 0 ? offset : 1;
+      return `L${start}–${start + limit - 1}`;
+    }
+  }
+  const firstLine = String(item.output || '').split(/\r?\n/, 1)[0] || '';
+  const m = firstLine.match(/\blines?\s+(\d+)\s*[-–]\s*(\d+)\b/i);
+  if (m) return `L${m[1]}–${m[2]}`;
+  return '';
+}
+
+const BARE_SEARCH_TITLES = new Set(['grep', 'search', 'find', 'glob']);
+
 /**
- * #108: some agents title file tools with a bare verb (`read`) and report the
- * file separately. Append the first touched file so the row says what it read
- * or edited, instead of a column of identical `read` rows. Search and shell
- * tools keep their own title: their files are results, not the target.
+ * #108/#111: some agents title file tools with a bare verb (`read`) and report the
+ * file separately, or title search tools with a bare verb (`grep`) and put args in
+ * `rawInput`. Enrich those titles and strip `workspaceCwd` from paths.
  */
-export function toolDisplayTitle(item: ToolSummaryItem): string {
-  const title = item.title || '';
-  const file = (item.files || []).find((f) => typeof f === 'string' && f.trim());
-  if (!file) return title;
-  const verb = TITLE_VERBS[leadingWord(flattenTitle(title))];
+export function toolDisplayTitle(item: ToolSummaryItem, workspaceCwd?: string | null): string {
+  let title = item.title || '';
+  const flat = flattenTitle(title);
+  const verb = TITLE_VERBS[leadingWord(flat)];
   const kind = normalizeToolKind(item.toolKind);
+
+  // #111: enrich bare search/grep titles from rawInput/input.
+  if (BARE_SEARCH_TITLES.has(flat.toLowerCase())) {
+    const raw = item.rawInput || item.input;
+    if (raw && typeof raw === 'object') {
+      const pattern = typeof raw.pattern === 'string' ? raw.pattern.trim() : typeof raw.query === 'string' ? raw.query.trim() : '';
+      const rawPath = typeof raw.path === 'string' ? raw.path.trim() : typeof raw.include === 'string' ? raw.include.trim() : '';
+      const cleanPath = rawPath ? stripWorkspacePrefix(rawPath, workspaceCwd) : '';
+      if (pattern && cleanPath) title = `${flat} "${pattern}" in ${cleanPath}`;
+      else if (pattern) title = `${flat} "${pattern}"`;
+      else if (cleanPath) title = `${flat} in ${cleanPath}`;
+    }
+  }
+
+  const file = (item.files || []).find((f) => typeof f === 'string' && f.trim());
   const fileTool = verb === 'Read' || verb === 'Edit' || (!verb && (kind === 'read' || kind === 'edit'));
-  if (!fileTool) return title;
-  if (splitToolTitle(title, item.files || []).path) return title;
-  return `${title || 'Tool call'} ${file.trim()}`;
+  if (file && fileTool && !splitToolTitle(title, item.files || [], workspaceCwd).path) {
+    title = `${title || 'Tool call'} ${file.trim()}`;
+  }
+
+  const isRead = verb === 'Read' || (!verb && kind === 'read');
+  if (isRead) {
+    const range = readLineRange(item);
+    if (range && !/\bL\d+[–-]\d+\b/.test(title)) {
+      title = `${title} ${range}`;
+    }
+  }
+
+  return stripWorkspacePrefix(title, workspaceCwd);
 }
 
 /** Longest non-path tool title shown on one row before the middle is elided (#96). */

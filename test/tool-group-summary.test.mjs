@@ -47,7 +47,7 @@ test('toolGroupSummary names the running tool while a group is executing (#78)',
     { id: 't1', title: 'Read src/ui/App.tsx', status: 'completed', toolKind: 'read', files: ['src/ui/App.tsx'] },
     { id: 't2', title: 'Edit src/ui/App.tsx', status: 'completed', toolKind: 'edit', files: ['src/ui/App.tsx'] },
   ]);
-  assert.equal(done, '2 tools · App.tsx +1', 'idle groups preview the touched files');
+  assert.equal(done, '2 tools · App.tsx (×2)', 'idle groups preview the touched files');
 });
 
 test('toolGroupSummary previews touched files and tool labels when idle (#78)', async () => {
@@ -59,7 +59,7 @@ test('toolGroupSummary previews touched files and tool labels when idle (#78)', 
     { id: 't3', title: 'Read src/ui/main.tsx', status: 'completed', toolKind: 'read', files: ['src/ui/main.tsx'] },
     { id: 't4', title: 'Read src/ui/App.tsx', status: 'completed', toolKind: 'read', files: ['src/ui/App.tsx'] },
   ]);
-  assert.equal(files, '4 tools · App.tsx, styles.css +2', 'idle preview shows two files and counts the rest');
+  assert.equal(files, '4 tools · App.tsx (×2), styles.css +1', 'idle preview shows two files and counts the rest');
 
   // Tools without a file target fall back to their label.
   const labels = toolGroupSummary([

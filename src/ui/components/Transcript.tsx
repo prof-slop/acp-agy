@@ -11,6 +11,7 @@ interface TranscriptProps {
   models?: AgentModel[];
   activeModelId?: string | null;
   workspaceName: string;
+  workspaceCwd?: string | null;
   canSendToHost: boolean;
   canAttachToHost: boolean;
   canOpenFiles: boolean;
@@ -68,9 +69,9 @@ function fileBase(filePath: string): string {
   return parts[parts.length - 1] || filePath;
 }
 
-function ToolTitle({ tool }: { tool: TranscriptItem }) {
-  const title = toolDisplayTitle(tool) || 'Tool call';
-  const parts = splitToolTitle(title, tool.files);
+function ToolTitle({ tool, workspaceCwd }: { tool: TranscriptItem; workspaceCwd?: string | null }) {
+  const title = toolDisplayTitle(tool, workspaceCwd) || 'Tool call';
+  const parts = splitToolTitle(title, tool.files, workspaceCwd);
   const kind = normalizeToolKind(tool.toolKind);
   // Title segments use `white-space: pre`, so line breaks must be flattened to keep one row (#57).
   const oneLine = (text: string) => text.replace(/[\r\n]+/g, ' ');
@@ -103,10 +104,12 @@ function ToolTitle({ tool }: { tool: TranscriptItem }) {
 
 const ToolRow = memo(function ToolRow({
   tool,
+  workspaceCwd,
   canOpenFiles,
   onOpenFile,
 }: {
   tool: TranscriptItem;
+  workspaceCwd?: string | null;
   canOpenFiles: boolean;
   onOpenFile: (filePath: string) => void;
 }) {
@@ -146,7 +149,7 @@ const ToolRow = memo(function ToolRow({
       onToggle={(e) => setIsOpen(e.currentTarget.open)}
     >
       <summary className="tool-summary">
-        <ToolTitle tool={tool} />
+        <ToolTitle tool={tool} workspaceCwd={workspaceCwd} />
         <span className="tool-meta">
           {(tool.additions || 0) > 0 && <span className="stat-add">+{tool.additions}</span>}
           {(tool.deletions || 0) > 0 && <span className="stat-del">-{tool.deletions}</span>}
@@ -212,10 +215,12 @@ const ToolRow = memo(function ToolRow({
 
 export const ToolGroupBlock = memo(function ToolGroupBlock({
   items,
+  workspaceCwd,
   canOpenFiles,
   onOpenFile,
 }: {
   items: TranscriptItem[];
+  workspaceCwd?: string | null;
   canOpenFiles: boolean;
   onOpenFile: (filePath: string) => void;
 }) {
@@ -280,7 +285,7 @@ export const ToolGroupBlock = memo(function ToolGroupBlock({
       {isOpen && (
         <div className="tool-group-list">
           {items.map((tool) => (
-            <ToolRow key={tool.id} tool={tool} canOpenFiles={canOpenFiles} onOpenFile={onOpenFile} />
+            <ToolRow key={tool.id} tool={tool} workspaceCwd={workspaceCwd} canOpenFiles={canOpenFiles} onOpenFile={onOpenFile} />
           ))}
         </div>
       )}
@@ -672,6 +677,7 @@ export function Transcript({
   models,
   activeModelId,
   workspaceName,
+  workspaceCwd,
   canSendToHost,
   canAttachToHost,
   canOpenFiles,
@@ -969,7 +975,7 @@ export function Transcript({
               const only = block.items[0];
               return (
                 <div key={block.id} className="tool-group">
-                  <ToolRow key={only.id} tool={only} canOpenFiles={canOpenFiles} onOpenFile={onOpenFile} />
+                  <ToolRow key={only.id} tool={only} workspaceCwd={workspaceCwd} canOpenFiles={canOpenFiles} onOpenFile={onOpenFile} />
                 </div>
               );
             }
@@ -977,6 +983,7 @@ export function Transcript({
               <ToolGroupBlock
                 key={block.id}
                 items={block.items}
+                workspaceCwd={workspaceCwd}
                 canOpenFiles={canOpenFiles}
                 onOpenFile={onOpenFile}
               />
