@@ -51,7 +51,9 @@ export function App() {
   const seqRef = useRef(0);
   const bootstrapSeqRef = useRef(0);
   const agentSwitchSeqRef = useRef(0);
+  const selectSeqRef = useRef(0);
   const activeSessionRef = useRef<SessionRecord | null>(null);
+  const transcriptCacheRef = useRef<Record<string, TranscriptItem[]>>({});
   const isStreamingRef = useRef(false);
   const agentsRef = useRef<AgentDescriptor[]>([]);
   // #80: pure-reducer snapshot of every state field an event batch can mutate;
@@ -449,18 +451,35 @@ export function App() {
   const requestComposerFocus = () => setComposerFocusSeq((n) => n + 1);
 
   // #81: keyboard tab switches pass focusComposer:false so arrow keys keep moving focus between tabs.
+  // #82: switch active tab optimistically and drop stale out-of-order responses via selectSeqRef.
   const handleSelectSession = async (sessionId: string, options: { focusComposer?: boolean } = {}) => {
+    const seq = ++selectSeqRef.current;
     // #73: a session switch discards stale error banners for the previous tab.
     setErrorBanner(null);
+    const prevId = activeSessionRef.current?.sessionId;
+    if (prevId) transcriptCacheRef.current[prevId] = transcript;
+    const optimistic = sessions.find((s) => s.sessionId === sessionId) || null;
+    if (optimistic && optimistic.sessionId !== prevId) {
+      activeSessionRef.current = optimistic;
+      setActiveSession(optimistic);
+      setTranscript(transcriptCacheRef.current[sessionId] || []);
+      setPrefs((prev) => (prev.agent === optimistic.agentId ? prev : { ...prev, agent: optimistic.agentId }));
+      if (options.focusComposer !== false) requestComposerFocus();
+    }
     try {
       const opened = await callTool<any>('acp_session_open', { sessionId });
+      if (seq !== selectSeqRef.current) return;
+      const nextTranscript = opened.transcript || [];
+      transcriptCacheRef.current[opened.session.sessionId] = nextTranscript;
       activeSessionRef.current = opened.session;
       setActiveSession(opened.session);
-      setTranscript(opened.transcript || []);
+      setTranscript(nextTranscript);
       setPrefs((prev) =>
         prev.agent === opened.session.agentId ? prev : { ...prev, agent: opened.session.agentId },
       );
-      if (options.focusComposer !== false) requestComposerFocus();
+      if ((!optimistic || optimistic.sessionId === prevId) && options.focusComposer !== false) {
+        requestComposerFocus();
+      }
       // #66: a staged drop-off draft lands in this tab's composer once, then clears.
       applyStagedDraft(sessionId, opened.stagedDraft || stagedDraftsRef.current[sessionId] || null);
       if (opened.agentError) setErrorBanner(opened.agentError);
@@ -469,9 +488,10 @@ export function App() {
         rememberSessionEffort(opened.session, opened.capabilities, opened.agentError);
       }
     } catch (err: any) {
+      if (seq !== selectSeqRef.current) return;
       setErrorBanner(err?.message || 'Failed to open session');
     } finally {
-      bootstrapSeqRef.current += 1;
+      if (seq === selectSeqRef.current) bootstrapSeqRef.current += 1;
     }
   };
 
@@ -506,6 +526,7 @@ export function App() {
         'acp_session_delete',
         { sessionId },
       );
+      delete transcriptCacheRef.current[sessionId];
       const remaining = sessions.filter((s) => s.sessionId !== sessionId);
       setSessions(remaining);
       if (activeSession?.sessionId === sessionId) {

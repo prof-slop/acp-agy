@@ -116,6 +116,10 @@ export function createSessionConfig(ctx) {
     return currentEffort;
   }
 
+  // #82: single-flight per-session bind deduplication so concurrent tab clicks
+  // never spawn duplicate session/load or session/new RPCs.
+  const bindingPromises = new Map();
+
   async function ensureAcpSessionBound(session, { modeOverride, modelOverride } = {}) {
     const conn = getOrCreateConnection(session.agentId);
     const rt = sessionRuntime.get(session.sessionId);
@@ -153,136 +157,154 @@ export function createSessionConfig(ctx) {
       };
     }
 
-    let contextReset = false;
-    let bound;
-    let loadedFromAgent = false;
-    if (session.acpSessionId) {
-      try {
-        await conn.ensureStarted();
-        if (conn.getCapabilities().loadSession) {
-          loadingSessions.add(session.sessionId);
-          try {
-            bound = await conn.loadSession({
-              acpSessionId: session.acpSessionId,
-              cwd: session.cwd,
-              localSessionId: session.sessionId,
-            });
-            loadedFromAgent = Boolean(bound);
-          } finally {
-            loadingSessions.delete(session.sessionId);
+    if (!modeOverride && !modelOverride && bindingPromises.has(session.sessionId)) {
+      return bindingPromises.get(session.sessionId);
+    }
+
+    const bindPromise = (async () => {
+      let contextReset = false;
+      let bound;
+      let loadedFromAgent = false;
+      if (session.acpSessionId) {
+        try {
+          await conn.ensureStarted();
+          if (conn.getCapabilities().loadSession) {
+            loadingSessions.add(session.sessionId);
+            try {
+              bound = await conn.loadSession({
+                acpSessionId: session.acpSessionId,
+                cwd: session.cwd,
+                localSessionId: session.sessionId,
+              });
+              loadedFromAgent = Boolean(bound);
+            } finally {
+              loadingSessions.delete(session.sessionId);
+            }
           }
+        } catch {
+          bound = null;
         }
-      } catch {
-        bound = null;
       }
-    }
 
-    const effectiveMode = modeOverride || session.modeId || prefsStore.load().mode;
-    const effectiveModel = modelOverride || session.modelId || prefsStore.load().modelsByAgent[session.agentId] || null;
+      const effectiveMode = modeOverride || session.modeId || prefsStore.load().mode;
+      const effectiveModel = modelOverride || session.modelId || prefsStore.load().modelsByAgent[session.agentId] || null;
 
-    if (!bound) {
-      contextReset = Boolean(session.acpSessionId);
-      bound = await conn.createSession({
-        cwd: session.cwd,
-        localSessionId: session.sessionId,
-        mode: effectiveMode,
-        modelId: effectiveModel,
-      });
-      sessionStore.update(session.sessionId, { acpSessionId: bound.acpSessionId });
-    }
+      if (!bound) {
+        contextReset = Boolean(session.acpSessionId);
+        bound = await conn.createSession({
+          cwd: session.cwd,
+          localSessionId: session.sessionId,
+          mode: effectiveMode,
+          modelId: effectiveModel,
+        });
+        sessionStore.update(session.sessionId, { acpSessionId: bound.acpSessionId });
+      }
 
-    let modelWarning = bound?.modelWarning || null;
-    if (loadedFromAgent && effectiveModel) {
-      const knownModels = bound.models?.length ? bound.models : agentMetaCache.get(session.agentId)?.models || [];
-      const modelRes = await applyModelToBoundSession(
+      let modelWarning = bound?.modelWarning || null;
+      if (loadedFromAgent && effectiveModel) {
+        const knownModels = bound.models?.length ? bound.models : agentMetaCache.get(session.agentId)?.models || [];
+        const modelRes = await applyModelToBoundSession(
+          conn,
+          bound.acpSessionId,
+          session.agentId,
+          effectiveModel,
+          bound.currentModelId || null,
+          knownModels,
+        );
+        bound.currentModelId = modelRes.modelId;
+        modelWarning = modelRes.modelWarning;
+      }
+
+      const latestBoundMeta = conn.sessionMeta?.get(bound.acpSessionId) || bound;
+      const actualModelId = latestBoundMeta.currentModelId || bound.currentModelId || null;
+      const initialEffort = resolveEffort(latestBoundMeta);
+      const appliedEffort = await applyDesiredEffortToBoundSession(
         conn,
         bound.acpSessionId,
+        session,
         session.agentId,
-        effectiveModel,
-        bound.currentModelId || null,
-        knownModels,
+        actualModelId,
+        initialEffort,
       );
-      bound.currentModelId = modelRes.modelId;
-      modelWarning = modelRes.modelWarning;
-    }
+      const finalBoundMeta = conn.sessionMeta?.get(bound.acpSessionId) || latestBoundMeta;
+      const finalConfigOptions = finalBoundMeta.configOptions?.length
+        ? finalBoundMeta.configOptions
+        : bound.configOptions || [];
+      // #68: a `session/load` (or respawned binding) that reports no configOptions leaves
+      // the effort state unknown, not empty. Preserve the cached effort and the persisted
+      // session selection instead of clobbering them with null; buildSessionCapabilities()
+      // then falls back to the cache.
+      const configOptionsReported = finalConfigOptions.length > 0;
+      const prevCache = agentMetaCache.get(session.agentId) || {};
+      const resolvedEffort = configOptionsReported ? appliedEffort : (prevCache.effort ?? null);
 
-    const latestBoundMeta = conn.sessionMeta?.get(bound.acpSessionId) || bound;
-    const actualModelId = latestBoundMeta.currentModelId || bound.currentModelId || null;
-    const initialEffort = resolveEffort(latestBoundMeta);
-    const appliedEffort = await applyDesiredEffortToBoundSession(
-      conn,
-      bound.acpSessionId,
-      session,
-      session.agentId,
-      actualModelId,
-      initialEffort,
-    );
-    const finalBoundMeta = conn.sessionMeta?.get(bound.acpSessionId) || latestBoundMeta;
-    const finalConfigOptions = finalBoundMeta.configOptions?.length
-      ? finalBoundMeta.configOptions
-      : bound.configOptions || [];
-    // #68: a `session/load` (or respawned binding) that reports no configOptions leaves
-    // the effort state unknown, not empty. Preserve the cached effort and the persisted
-    // session selection instead of clobbering them with null; buildSessionCapabilities()
-    // then falls back to the cache.
-    const configOptionsReported = finalConfigOptions.length > 0;
-    const prevCache = agentMetaCache.get(session.agentId) || {};
-    const resolvedEffort = configOptionsReported ? appliedEffort : (prevCache.effort ?? null);
+      agentMetaCache.set(session.agentId, {
+        ...prevCache,
+        probed: true,
+        models: bound.models?.length ? bound.models : prevCache.models || [],
+        modes: bound.modes?.length ? bound.modes : prevCache.modes || [],
+        configOptions: configOptionsReported ? finalConfigOptions : prevCache.configOptions || [],
+        effort: resolvedEffort,
+      });
 
-    agentMetaCache.set(session.agentId, {
-      ...prevCache,
-      probed: true,
-      models: bound.models?.length ? bound.models : prevCache.models || [],
-      modes: bound.modes?.length ? bound.modes : prevCache.modes || [],
-      configOptions: configOptionsReported ? finalConfigOptions : prevCache.configOptions || [],
-      effort: resolvedEffort,
-    });
+      sessionRuntime.set(session.sessionId, {
+        acpSessionId: bound.acpSessionId,
+        agentId: session.agentId,
+        cwd: session.cwd,
+        mode: effectiveMode,
+        modelId: actualModelId,
+        configOptions: configOptionsReported ? finalConfigOptions : prevCache.configOptions || [],
+        // Leave effort undefined when it was not reported so capabilities fall back to the cache.
+        ...(configOptionsReported ? { effort: appliedEffort } : {}),
+      });
 
-    sessionRuntime.set(session.sessionId, {
-      acpSessionId: bound.acpSessionId,
-      agentId: session.agentId,
-      cwd: session.cwd,
-      mode: effectiveMode,
-      modelId: actualModelId,
-      configOptions: configOptionsReported ? finalConfigOptions : prevCache.configOptions || [],
-      // Leave effort undefined when it was not reported so capabilities fall back to the cache.
-      ...(configOptionsReported ? { effort: appliedEffort } : {}),
-    });
-
-    if (configOptionsReported) {
-      const nextEffortConfigId = appliedEffort?.configId || null;
-      const nextEffortValue = appliedEffort?.currentValue || null;
-      if (
-        nextEffortConfigId !== (session.effortConfigId ?? null) ||
-        nextEffortValue !== (session.effortValue ?? null)
-      ) {
-        sessionStore.update(session.sessionId, {
-          effortConfigId: nextEffortConfigId,
-          effortValue: nextEffortValue,
-        });
+      if (configOptionsReported) {
+        const nextEffortConfigId = appliedEffort?.configId || null;
+        const nextEffortValue = appliedEffort?.currentValue || null;
+        if (
+          nextEffortConfigId !== (session.effortConfigId ?? null) ||
+          nextEffortValue !== (session.effortValue ?? null)
+        ) {
+          sessionStore.update(session.sessionId, {
+            effortConfigId: nextEffortConfigId,
+            effortValue: nextEffortValue,
+          });
+        }
       }
+
+      // #68: binding or respawning after a crash must refresh already-open tabs without a reload.
+      const boundCapabilities = buildSessionCapabilities(session.sessionId, session.agentId);
+      eventBus.push('session/meta', {
+        sessionId: session.sessionId,
+        agentId: session.agentId,
+        configOptions: boundCapabilities.configOptions,
+        modes: boundCapabilities.modes,
+        models: boundCapabilities.models,
+        effort: boundCapabilities.effort,
+        currentModeId: boundCapabilities.currentModeId,
+        currentModelId: boundCapabilities.currentModelId,
+      });
+
+      return {
+        conn,
+        acpSessionId: bound.acpSessionId,
+        contextReset,
+        modelId: actualModelId,
+        ...(modelWarning ? { modelWarning } : {}),
+      };
+    })();
+
+    if (!modeOverride && !modelOverride) {
+      bindingPromises.set(session.sessionId, bindPromise);
+      const clearBind = () => {
+        if (bindingPromises.get(session.sessionId) === bindPromise) {
+          bindingPromises.delete(session.sessionId);
+        }
+      };
+      bindPromise.then(clearBind, clearBind);
     }
 
-    // #68: binding or respawning after a crash must refresh already-open tabs without a reload.
-    const boundCapabilities = buildSessionCapabilities(session.sessionId, session.agentId);
-    eventBus.push('session/meta', {
-      sessionId: session.sessionId,
-      agentId: session.agentId,
-      configOptions: boundCapabilities.configOptions,
-      modes: boundCapabilities.modes,
-      models: boundCapabilities.models,
-      effort: boundCapabilities.effort,
-      currentModeId: boundCapabilities.currentModeId,
-      currentModelId: boundCapabilities.currentModelId,
-    });
-
-    return {
-      conn,
-      acpSessionId: bound.acpSessionId,
-      contextReset,
-      modelId: actualModelId,
-      ...(modelWarning ? { modelWarning } : {}),
-    };
+    return bindPromise;
   }
 
   async function createSession({ agentId, cwd, modelId, mode, title, focus = true, persistPrefs = false } = {}) {
@@ -340,11 +362,39 @@ export function createSessionConfig(ctx) {
     };
   }
 
-  async function openSession(sessionId, { focus = true } = {}) {
+  async function openSession(sessionId, { focus = true, backgroundBind = false } = {}) {
     const session = sessionStore.get(sessionId);
     if (!session) throw new Error(`Session not found: ${sessionId}`);
     if (focus) shared.focusedSessionId = session.sessionId;
     const transcript = sessionStore.readTranscript(session.sessionId);
+
+    // #82: interactive UI tab switches must return the persisted transcript immediately
+    // instead of stalling for seconds while the agent spawns or replays session/load.
+    if (backgroundBind) {
+      const capabilities = buildSessionCapabilities(session.sessionId, session.agentId);
+      const existingConn = connections.get(session.agentId);
+      const existingStatus = existingConn?.getStatus?.();
+      const agentError =
+        existingStatus?.state === 'error' && existingStatus.lastError ? existingStatus.lastError : null;
+      void ensureAcpSessionBound(session).catch((err) => {
+        if (shared.closed) return;
+        const msg = err?.message || String(err);
+        eventBus.push('agent/status', {
+          agentId: session.agentId,
+          state: 'error',
+          error: msg,
+        });
+      });
+      return {
+        session,
+        transcript,
+        capabilities,
+        contextReset: false,
+        stagedDraft: stagedDrafts.get(session.sessionId) || null,
+        ...(agentError ? { agentError } : {}),
+      };
+    }
+
     let contextReset = false;
     let agentError = null;
     try {
@@ -385,6 +435,7 @@ export function createSessionConfig(ctx) {
       connections.get(agentId)?.terminalManager?.killAllForSession?.(sessionId);
     }
     sessionRuntime.delete(sessionId);
+    bindingPromises.delete(sessionId);
     lastTurnResults.delete(sessionId);
     stagedDrafts.delete(sessionId);
     queuedPrompts.delete(sessionId);

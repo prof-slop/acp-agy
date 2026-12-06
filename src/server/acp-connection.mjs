@@ -94,6 +94,8 @@ export class AcpConnection {
     this.onFileWritten = options.onFileWritten || null;
     this.onChildExit = options.onChildExit || null;
     this.initTimeoutMs = options.initTimeoutMs || 20_000;
+    this.sessionTimeoutMs = options.sessionTimeoutMs || 15_000;
+    this.loadTimeoutMs = options.loadTimeoutMs || 10_000;
 
     this.child = null;
     this.conn = null;
@@ -450,12 +452,29 @@ export class AcpConnection {
     return this.startPromise;
   }
 
+  withTimeout(promise, ms, label) {
+    let timer = null;
+    return Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timeout (${ms}ms) for ${this.agent?.id || 'agent'}`)), ms);
+        timer.unref?.();
+      }),
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  }
+
   async createSession({ cwd, localSessionId, mode, modelId } = {}) {
     await this.ensureStarted();
-    const res = await this.conn.agent.request(AGENT_METHODS.session_new, {
-      cwd: cwd || process.cwd(),
-      mcpServers: [],
-    });
+    const res = await this.withTimeout(
+      this.conn.agent.request(AGENT_METHODS.session_new, {
+        cwd: cwd || process.cwd(),
+        mcpServers: [],
+      }),
+      this.sessionTimeoutMs,
+      'ACP session/new',
+    );
     const acpSessionId = res.sessionId;
     if (localSessionId) {
       this.acpToLocalSession.set(acpSessionId, localSessionId);
@@ -506,11 +525,15 @@ export class AcpConnection {
     if (localSessionId) {
       this.acpToLocalSession.set(acpSessionId, localSessionId);
     }
-    const res = await this.conn.agent.request(AGENT_METHODS.session_load, {
-      sessionId: acpSessionId,
-      cwd: cwd || process.cwd(),
-      mcpServers: [],
-    });
+    const res = await this.withTimeout(
+      this.conn.agent.request(AGENT_METHODS.session_load, {
+        sessionId: acpSessionId,
+        cwd: cwd || process.cwd(),
+        mcpServers: [],
+      }),
+      this.loadTimeoutMs,
+      'ACP session/load',
+    );
     const meta = extractSessionMeta(res || {});
     this.sessionMeta.set(acpSessionId, meta);
     return { acpSessionId, ...meta };

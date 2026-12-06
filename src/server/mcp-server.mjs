@@ -509,7 +509,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       }
 
       if (name === 'acp_session_open') {
-        const data = await hub.openSession(args.sessionId, { focus: true });
+        const data = await hub.openSession(args.sessionId, { focus: true, backgroundBind: true });
         return {
           content: [{ type: 'text', text: `Opened session ${data.session.sessionId}.` }],
           structuredContent: data,
