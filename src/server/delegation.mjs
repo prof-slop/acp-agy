@@ -126,6 +126,10 @@ export function createDelegation(ctx) {
       agentId: session.agentId,
       source,
       title: sessionStore.get(session.sessionId)?.title || session.title,
+      // #92: carry the workspace scope so the live SSE event matches the scoped
+      // `backgroundRuns` payload from bootstrap/poll.
+      cwd: session.cwd,
+      conversationId: session.conversationId || null,
     });
 
     const promptBlocks = [{ type: 'text', text }];

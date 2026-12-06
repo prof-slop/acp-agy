@@ -54,6 +54,10 @@ export function App() {
   const selectSeqRef = useRef(0);
   const creatingSessionRef = useRef(false);
   const activeSessionRef = useRef<SessionRecord | null>(null);
+  // #92: the session a just-sent prompt is opening. Its background run must
+  // never flash a status-strip banner during the acp_prompt_send ->
+  // acp_session_open handoff (the pane has no active session yet).
+  const pendingOpenSessionIdRef = useRef<string | null>(null);
   const transcriptCacheRef = useRef<Record<string, TranscriptItem[]>>({});
   const isStreamingRef = useRef(false);
   const agentsRef = useRef<AgentDescriptor[]>([]);
@@ -674,15 +678,21 @@ export function App() {
       });
       setEphemeralAgent(null);
       if (!activeSession || activeSession.sessionId !== res.sessionId) {
-        const opened = await callTool<any>('acp_session_open', { sessionId: res.sessionId });
-        activeSessionRef.current = opened.session;
-        setActiveSession(opened.session);
-        setTranscript(opened.transcript || []);
-        if (opened.capabilities && opened.session) {
-          setAgentCaps((prev) => ({ ...prev, [opened.session.agentId]: opened.capabilities }));
-          rememberSessionEffort(opened.session, opened.capabilities, opened.agentError);
+        // #92: suppress the new session's background run until the tab is open.
+        pendingOpenSessionIdRef.current = res.sessionId;
+        try {
+          const opened = await callTool<any>('acp_session_open', { sessionId: res.sessionId });
+          activeSessionRef.current = opened.session;
+          setActiveSession(opened.session);
+          setTranscript(opened.transcript || []);
+          if (opened.capabilities && opened.session) {
+            setAgentCaps((prev) => ({ ...prev, [opened.session.agentId]: opened.capabilities }));
+            rememberSessionEffort(opened.session, opened.capabilities, opened.agentError);
+          }
+          if (opened.agentError) setErrorBanner(opened.agentError);
+        } finally {
+          pendingOpenSessionIdRef.current = null;
         }
-        if (opened.agentError) setErrorBanner(opened.agentError);
       }
     } catch (err: any) {
       setErrorBanner(err?.message || 'Failed to send prompt');
@@ -875,6 +885,11 @@ export function App() {
       : activeSession?.modelId || prefs.modelsByAgent[selectedAgentId] || null;
   // #73: Retry is only offered when there is a prior user prompt to re-send and no turn is running.
   const canRetryLastPrompt = Boolean(activeSession && lastUserPrompt?.text && !isStreaming);
+  // #92: the status strip only reports Gemini delegations running in another
+  // session of this workspace. The session we are currently opening (empty-pane
+  // send handoff) is excluded so the banner never flashes for the user's own turn.
+  const pendingOpenSessionId = pendingOpenSessionIdRef.current;
+  const statusStripRuns = backgroundRuns.filter((r) => r.sessionId !== pendingOpenSessionId);
 
   if (connectError) {
     return (
@@ -909,10 +924,12 @@ export function App() {
       />
 
       <StatusStrip
-        backgroundRuns={backgroundRuns}
+        backgroundRuns={statusStripRuns}
         activeSessionId={activeSession?.sessionId || null}
         agents={agents}
         deferredWorkspaceCwd={deferredWorkspaceCwd}
+        workspaceCwd={workspace.cwd}
+        conversationId={workspace.conversationId}
         onJumpToSession={handleSelectSession}
         onSwitchWorkspaceNow={() => refreshBootstrap(null)}
       />

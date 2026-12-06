@@ -174,6 +174,10 @@ export interface BackgroundRun {
   source: 'user' | 'gemini' | string;
   title: string;
   startedAt: number;
+  /** #92: absolute workspace folder the running turn belongs to. */
+  cwd?: string | null;
+  /** #92: Antigravity conversation the running turn belongs to. */
+  conversationId?: string | null;
 }
 
 export interface BootstrapPayload {

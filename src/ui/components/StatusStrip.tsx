@@ -6,6 +6,10 @@ interface StatusStripProps {
   activeSessionId: string | null;
   agents: AgentDescriptor[];
   deferredWorkspaceCwd: string | null;
+  /** #92: workspace folder the side pane is currently showing. */
+  workspaceCwd?: string | null;
+  /** #92: Antigravity conversation the side pane is currently showing. */
+  conversationId?: string | null;
   onJumpToSession: (sessionId: string) => void;
   onSwitchWorkspaceNow: () => void;
 }
@@ -16,15 +20,77 @@ function basename(p: string): string {
   return parts[parts.length - 1] || cleaned || '/';
 }
 
+/**
+ * #92: minimal POSIX path normalization (the browser bundle has no `path`).
+ * Mirrors `path.resolve` closely enough to compare absolute workspace paths.
+ */
+export function normalizeCwd(p: string | null | undefined): string {
+  if (!p) return '';
+  const cleaned = String(p).replace(/\/+$/, '');
+  if (!cleaned) return '/';
+  const absolute = cleaned.startsWith('/');
+  const out: string[] = [];
+  for (const seg of cleaned.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      out.pop();
+      continue;
+    }
+    out.push(seg);
+  }
+  const joined = out.join('/');
+  return absolute ? `/${joined}` : joined;
+}
+
+/**
+ * #92: only genuine Gemini-delegated background runs may raise the banner.
+ *
+ * - `source === 'gemini'` — user-initiated side-pane turns are already shown
+ *   by the pulsing `.dot.busy` tab dot, so they must never produce a banner
+ *   (and must never wear the Gemini `✦` sparkle).
+ * - a different session — the run you are looking at is not a background run.
+ * - same workspace / conversation — runs from unrelated folders or Antigravity
+ *   conversations must not leak into the current side pane.
+ */
+export function selectStatusStripRuns(
+  runs: BackgroundRun[] | null | undefined,
+  {
+    activeSessionId = null,
+    workspaceCwd = null,
+    conversationId = null,
+  }: {
+    activeSessionId?: string | null;
+    workspaceCwd?: string | null;
+    conversationId?: string | null;
+  } = {},
+): BackgroundRun[] {
+  const scopeCwd = normalizeCwd(workspaceCwd);
+  const scopeConversationId = conversationId || null;
+  return (Array.isArray(runs) ? runs : []).filter((run) => {
+    if (!run) return false;
+    if (run.source !== 'gemini') return false;
+    if (run.sessionId === activeSessionId) return false;
+    if (scopeCwd && run.cwd && normalizeCwd(run.cwd) !== scopeCwd) return false;
+    if (scopeConversationId && (run.conversationId || null) !== scopeConversationId) return false;
+    return true;
+  });
+}
+
 export function StatusStrip({
   backgroundRuns,
   activeSessionId,
   agents,
   deferredWorkspaceCwd,
+  workspaceCwd,
+  conversationId,
   onJumpToSession,
   onSwitchWorkspaceNow,
 }: StatusStripProps) {
-  const otherRuns = backgroundRuns.filter((r) => r.sessionId !== activeSessionId);
+  const otherRuns = selectStatusStripRuns(backgroundRuns, {
+    activeSessionId,
+    workspaceCwd,
+    conversationId,
+  });
 
   if (otherRuns.length === 0 && !deferredWorkspaceCwd) return null;
 
@@ -35,8 +101,7 @@ export function StatusStrip({
       {otherRuns.map((run) => (
         <div key={run.turnId} className="status-strip">
           <span>
-            ✦ {run.source === 'gemini' ? 'Gemini running in ' : 'Running in '}
-            {agentName(run.agentId)}
+            ✦ Gemini running in {agentName(run.agentId)}
           </span>
           <button
             type="button"

@@ -122,20 +122,44 @@ export function createAcpHub({
     return state;
   }
 
-  function listBackgroundRuns() {
+  // #92: background runs are scoped to the active workspace so turns started in
+  // another folder (or another Antigravity conversation) never leak into the
+  // side pane's status strip. Each entry carries its own `cwd`/`conversationId`
+  // so the UI can re-apply the same scope defensively.
+  // `workspace` is passed in by the caller so a poll never has to recompute the
+  // active workspace state (#15).
+  function listBackgroundRuns({ workspace = null, cwd, conversationId } = {}) {
+    const ws = workspace || workspaceStore.getActiveState();
+    const scopeCwd = path.resolve(cwd || ws.cwd || process.cwd());
+    const scopeConversationId =
+      conversationId === undefined ? ws.conversationId || null : conversationId || null;
     const out = [];
     for (const turn of activeTurns.values()) {
       const sess = sessionStore.get(turn.sessionId);
+      if (!sess) continue;
+      const runCwd = path.resolve(sess.cwd || scopeCwd);
+      if (runCwd !== scopeCwd) continue;
+      const runConversationId = sess.conversationId || null;
+      if (scopeConversationId && runConversationId !== scopeConversationId) continue;
       out.push({
         sessionId: turn.sessionId,
         turnId: turn.turnId,
         agentId: turn.agentId,
         source: turn.source,
-        title: sess?.title || 'Running session',
+        title: sess.title || 'Running session',
         startedAt: turn.startedAt,
+        cwd: runCwd,
+        conversationId: runConversationId,
       });
     }
     return out;
+  }
+
+  // #92: unscoped view of every live turn. `acp_list_agents` keeps using it so
+  // the per-tab `running` marker still covers sessions outside the current
+  // conversation (the UI payload stays scoped to the active workspace).
+  function listRunningSessionIds() {
+    return Array.from(activeTurns.keys());
   }
 
   function getOrCreateConnection(agentId) {
@@ -342,7 +366,7 @@ export function createAcpHub({
       transcript,
       stagedDraft: activeSession ? stagedDrafts.get(activeSession.sessionId) || null : null,
       pendingPermissions: eventBus.listPendingPermissions(),
-      backgroundRuns: listBackgroundRuns(),
+      backgroundRuns: listBackgroundRuns({ workspace }),
       seq: eventBus.getSeq(),
     };
   }
@@ -356,7 +380,7 @@ export function createAcpHub({
         : workspaceBefore;
     return {
       ...polled,
-      backgroundRuns: listBackgroundRuns(),
+      backgroundRuns: listBackgroundRuns({ workspace }),
       workspace,
     };
   }
@@ -455,6 +479,7 @@ export function createAcpHub({
     poll,
     setWorkspaceOverride,
     getRuntimeModelForTest,
+    listRunningSessionIds,
     getTurnWaitInfo(sessionId, turnId) {
       // Only a turn that is still live in activeTurns may hand out waiter info; an
       // already-terminated turn (e.g. headless-blocked needs_permission) would point

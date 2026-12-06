@@ -370,7 +370,14 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             : '';
 
         const activeSessionId = boot.activeSession?.sessionId || null;
-        const runningIds = new Set((boot.backgroundRuns || []).map((r) => r.sessionId));
+        // #92: `boot.backgroundRuns` is scoped to the active workspace, so the
+        // running marker comes from the unscoped live-turn list instead — every
+        // listed tab (including "other workspace sessions") keeps its status.
+        const runningIds = new Set(
+          typeof hub.listRunningSessionIds === 'function'
+            ? hub.listRunningSessionIds()
+            : (boot.backgroundRuns || []).map((r) => r.sessionId),
+        );
         const conversationId = boot.workspace.conversationId;
         const openTabs = (conversationId
           ? boot.sessions.filter((s) => s.conversationId === conversationId)
