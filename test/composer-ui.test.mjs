@@ -316,7 +316,10 @@ test('composer popovers clamp inside .composer-card and truncate pills/descripti
     const modelBtn = h.findOne((n) => n.type === 'button' && n.props?.title === longName);
     assert.ok(modelBtn, 'model pill must carry full model name in title');
     const labels = h.findAll((n) => n.type === 'span' && n.props?.className === 'ctrl-pill-label').map((n) => n.props.children);
-    assert.ok(labels.includes(longName), 'model name renders in a truncating ctrl-pill-label');
+    assert.ok(
+      labels.some((c) => c === longName || c?.props?.name === longName),
+      'model name renders in a truncating ctrl-pill-label',
+    );
 
     // Open Mode popover and verify full mode description without slice(0, 26).
     const modeBtn = h.findOne((n) => n.type === 'button' && String(n.props?.className || '').includes('ctrl-pill') && !n.props?.title);

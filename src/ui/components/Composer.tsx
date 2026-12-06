@@ -14,6 +14,7 @@ import type {
   SlashCommand,
 } from '../types';
 import { ChangesDrawer } from './ChangesDrawer';
+import { AgentIcon, hasAgentIcon, ModelLabel } from './ProviderIcon';
 
 interface ComposerProps {
   agents: AgentDescriptor[];
@@ -651,7 +652,11 @@ export function Composer({
                   }}
                 >
                   <span className="popover-item-main">
-                    <span className={`dot ${a.status === 'available' ? a.id : ''}`} />
+                    {hasAgentIcon(a.id) ? (
+                      <AgentIcon agentId={a.id} label={a.name} />
+                    ) : (
+                      <span className={`dot ${a.status === 'available' ? a.id : ''}`} />
+                    )}
                     <span className="popover-item-title">{a.name}</span>
                   </span>
                   <span className="popover-item-meta">
@@ -711,7 +716,9 @@ export function Composer({
                       setOpenMenu(null);
                     }}
                   >
-                    <span className="popover-item-title">{m.name}</span>
+                    <span className="popover-item-title">
+                      <ModelLabel name={m.name} />
+                    </span>
                     {checked && (
                       <span className="popover-item-check" aria-hidden="true">
                         ✓
@@ -878,7 +885,11 @@ export function Composer({
               {...agentMenu.triggerProps}
               onClick={() => setOpenMenu(openMenu === 'agent' ? null : 'agent')}
             >
-              <span className={`dot ${activeAgent?.id || ''}`} />
+              {activeAgent && hasAgentIcon(activeAgent.id) ? (
+                <AgentIcon agentId={activeAgent.id} label={activeAgent.name} />
+              ) : (
+                <span className={`dot ${activeAgent?.id || ''}`} />
+              )}
               <span className="ctrl-pill-label">{activeAgent?.name || 'Agent'}</span>
               <span className="chevron">▾</span>
             </button>
@@ -892,7 +903,7 @@ export function Composer({
                 {...modelMenu.triggerProps}
                 onClick={() => setOpenMenu(openMenu === 'model' ? null : 'model')}
               >
-                <span className="ctrl-pill-label">{activeModel?.name || 'Default model'}</span>
+                <span className="ctrl-pill-label">{activeModel ? <ModelLabel name={activeModel.name} /> : 'Default model'}</span>
                 <span className="chevron">▾</span>
               </button>
             )}

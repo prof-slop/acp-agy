@@ -2721,3 +2721,11 @@ button:disabled {
   flex-direction: column;
   gap: 8px;
 }
+
+/* Provider icon shown in place of the "Provider / " prefix in model names. */
+.provider-icon {
+  display: inline-block;
+  vertical-align: -0.125em;
+  margin-right: 0.45em;
+  flex: none;
+}
