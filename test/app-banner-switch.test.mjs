@@ -341,8 +341,9 @@ test('formatAgentErrorBanner tailors recovery hints per agent and avoids hardcod
   assert.equal(emptyMsg, 'ACP agent exited unexpectedly.');
   assert.doesNotMatch(emptyMsg, /claude login|codex login/);
 
-  const appSrc = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
-  assert.match(appSrc, /formatAgentErrorBanner\(evt\.payload,\s*agentsRef\.current\)/);
+  // #80: the agent/status banner dedup call moved into sessionEventReducer.
+  const appSrc = readFileSync(path.resolve('src/ui/sessionEventReducer.ts'), 'utf8');
+  assert.match(appSrc, /formatAgentErrorBanner\(evt\.payload,\s*state\.agents\)/);
   assert.doesNotMatch(appSrc, /run `claude login` or `codex login` in terminal/);
 });
 
@@ -1067,10 +1068,15 @@ test('App suppresses deferred workspace banners for same-cwd conversation switch
     app.unmount();
   }
 
-  const appSrc = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
+  // #80: the workspace/changed branch moved into sessionEventReducer; App keeps
+  // the workspaceCwdRef mirror that feeds it.
+  const appSrc =
+    readFileSync(path.resolve('src/ui/App.tsx'), 'utf8') +
+    '\n' +
+    readFileSync(path.resolve('src/ui/sessionEventReducer.ts'), 'utf8');
   assert.match(appSrc, /workspaceCwdRef/);
   assert.match(appSrc, /const isDifferentCwd =\s*typeof evt\.payload\.cwdChanged === 'boolean'/);
-  assert.match(appSrc, /if \(isDifferentCwd\) \{\s*setDeferredWorkspaceCwd\(nextWs\.cwd\)/);
+  assert.match(appSrc, /if \(isDifferentCwd\) \{\s*st\.deferredWorkspaceCwd = nextWs\.cwd;/);
 });
 
 test('#76 session/meta usage without agentId hydrates the composer meter; agentId-only meta still works', async () => {

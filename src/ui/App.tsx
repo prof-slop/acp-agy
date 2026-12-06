@@ -7,8 +7,8 @@ import { StatusStrip } from './components/StatusStrip';
 import { Transcript } from './components/Transcript';
 import { PermissionBanner } from './components/PermissionBanner';
 import { Composer } from './components/Composer';
-import { applyTranscriptEvents } from './transcriptEvents';
-import { formatAgentErrorBanner } from './agentErrors';
+import { reduceEventBatch } from './sessionEventReducer';
+import type { EventBatchState } from './sessionEventReducer';
 export { formatAgentErrorBanner } from './agentErrors';
 import type {
   AgentCapabilities,
@@ -19,7 +19,6 @@ import type {
   PendingPermission,
   PrefsState,
   SessionRecord,
-  SessionUsage,
   TranscriptItem,
   WorkspaceState,
 } from './types';
@@ -55,9 +54,9 @@ export function App() {
   const activeSessionRef = useRef<SessionRecord | null>(null);
   const isStreamingRef = useRef(false);
   const agentsRef = useRef<AgentDescriptor[]>([]);
-  const transcriptRef = useRef<TranscriptItem[]>([]);
-  // #73: mirrors the crash-banner agent so the poll loop can react without stale closures.
-  const crashBannerAgentIdRef = useRef<string | null>(null);
+  // #80: pure-reducer snapshot of every state field an event batch can mutate;
+  // refreshed each render so batches always observe last-render values.
+  const eventStateRef = useRef<EventBatchState | null>(null);
   const workspaceCwdRef = useRef<string>('');
   // #66: drafts staged for sessions that are not the active tab.
   const stagedDraftsRef = useRef<Record<string, string>>({});
@@ -115,9 +114,7 @@ export function App() {
 
   const setErrorBanner = useCallback((text: string | null, crashAgentId: string | null = null) => {
     setErrorBannerState(text);
-    const id = text ? crashAgentId : null;
-    crashBannerAgentIdRef.current = id;
-    setCrashBannerAgentId(id);
+    setCrashBannerAgentId(text ? crashAgentId : null);
   }, []);
 
   // #66: fill the composer with a staged draft (server-side drop-off) for a session.
@@ -171,7 +168,27 @@ export function App() {
       break;
     }
   }
-  transcriptRef.current = transcript;
+  // #80: the event-batch reducer consumes this pure snapshot, refreshed every
+  // render. Refs (activeSessionRef, agentsRef, isStreamingRef, workspaceCwdRef,
+  // stagedDraftsRef) mirror exactly what the pre-reducer inline handlers read.
+  eventStateRef.current = {
+    sessions,
+    activeSession: activeSessionRef.current,
+    transcript,
+    agentCaps,
+    sessionEffortMap,
+    prefs,
+    workspace,
+    workspaceCwd: workspaceCwdRef.current,
+    deferredWorkspaceCwd,
+    ephemeralCwd,
+    composerInsert,
+    drafts: stagedDraftsRef.current,
+    errorBanner,
+    crashAgentId: crashBannerAgentId,
+    agents: agentsRef.current,
+    isStreaming: isStreamingRef.current,
+  };
 
   useEffect(() => {
     activeSessionRef.current = activeSession;
@@ -337,132 +354,28 @@ export function App() {
       if (typeof res.seq === 'number') seqRef.current = res.seq;
       if (Array.isArray(res.pendingPermissions)) setPendingPermissions(res.pendingPermissions);
       if (Array.isArray(res.backgroundRuns)) setBackgroundRuns(res.backgroundRuns);
-
-      const events = Array.isArray(res.events) ? res.events : [];
-      let hasTranscriptEvents = false;
-      let batchErrorItem: any = null;
-      for (const evt of events) {
-        if ((evt.type === 'session/delta' && evt.payload?.id) || (evt.type === 'session/item' && evt.payload?.item)) {
-          hasTranscriptEvents = true;
-          if (evt.type === 'session/item' && evt.payload.item?.kind === 'error' && evt.payload.sessionId === activeSessionRef.current?.sessionId) {
-            batchErrorItem = evt.payload.item;
-          }
-        } else if (evt.type === 'session/created' && evt.payload?.session) {
-          const created = evt.payload.session as SessionRecord;
-          setSessions((prev) => [created, ...prev.filter((s) => s.sessionId !== created.sessionId)]);
-          if (!activeSessionRef.current) {
-            activeSessionRef.current = created;
-            setActiveSession(created);
-          }
-        } else if (evt.type === 'session/updated' && evt.payload?.session) {
-          const updated = evt.payload.session as SessionRecord;
-          setSessions((prev) => prev.map((s) => (s.sessionId === updated.sessionId ? updated : s)));
-          if (activeSessionRef.current?.sessionId === updated.sessionId) {
-            activeSessionRef.current = updated;
-            setActiveSession(updated);
-          }
-        } else if (evt.type === 'session/deleted' && evt.payload?.sessionId) {
-          const deletedId = evt.payload.sessionId as string;
-          setSessions((prev) => prev.filter((s) => s.sessionId !== deletedId));
-          setSessionEffortMap((prev) => {
-            if (!(deletedId in prev)) return prev;
-            const next = { ...prev };
-            delete next[deletedId];
-            return next;
-          });
-        } else if (evt.type === 'session/meta' && evt.payload) {
-          if (evt.payload.agentId) {
-            setAgentCaps((prev) => ({
-              ...prev,
-              [evt.payload.agentId]: {
-                ...(prev[evt.payload.agentId] || {}),
-                ...(Array.isArray(evt.payload.models) ? { models: evt.payload.models } : {}),
-                ...(Array.isArray(evt.payload.modes) ? { modes: evt.payload.modes } : {}),
-                ...(Array.isArray(evt.payload.configOptions) ? { configOptions: evt.payload.configOptions } : {}),
-                ...('effort' in evt.payload ? { effort: evt.payload.effort ?? null } : {}),
-                ...(evt.payload.currentModeId ? { currentModeId: evt.payload.currentModeId } : {}),
-                ...(evt.payload.currentModelId ? { currentModelId: evt.payload.currentModelId } : {}),
-              },
-            }));
-          }
-          if (evt.payload.sessionId && 'effort' in evt.payload) {
-            setSessionEffortMap((prev) => ({
-              ...prev,
-              [evt.payload.sessionId]: evt.payload.effort ?? null,
-            }));
-          }
-          // #76: usage meta arrives as { sessionId, usage } with no agentId, so it must
-          // be handled outside the agentId gate or the composer meter would never move.
-          if (typeof evt.payload.sessionId === 'string' && evt.payload.usage !== undefined) {
-            const usageSessionId = evt.payload.sessionId as string;
-            const usage = (
-              evt.payload.usage && typeof evt.payload.usage === 'object' ? evt.payload.usage : null
-            ) as SessionUsage | null;
-            setSessions((prev) => prev.map((s) => (s.sessionId === usageSessionId ? { ...s, usage } : s)));
-            const currentActive = activeSessionRef.current;
-            if (currentActive && currentActive.sessionId === usageSessionId) {
-              const nextActive = { ...currentActive, usage };
-              activeSessionRef.current = nextActive;
-              setActiveSession(nextActive);
-            }
-          }
-        } else if (evt.type === 'session/draft' && evt.payload?.sessionId && typeof evt.payload.text === 'string') {
-          // #66: passive drop-off fills the composer of the targeted tab.
-          const draftSessionId = evt.payload.sessionId as string;
-          const draftText = evt.payload.text as string;
-          if (draftSessionId === activeSessionRef.current?.sessionId) {
-            setComposerInsert((prev) => ({ seq: prev.seq + 1, text: draftText }));
-            delete stagedDraftsRef.current[draftSessionId];
-          } else {
-            stagedDraftsRef.current[draftSessionId] = draftText;
-          }
-        } else if (evt.type === 'agent/commands' && evt.payload?.agentId) {
-          setAgentCaps((prev) => ({
-            ...prev,
-            [evt.payload.agentId]: {
-              ...(prev[evt.payload.agentId] || {}),
-              commands: evt.payload.commands || [],
-            },
-          }));
-        } else if (evt.type === 'prefs/updated' && evt.payload?.prefs) {
-          setPrefs(evt.payload.prefs);
-        } else if (evt.type === 'agent/status' && evt.payload?.state === 'error') {
-          const lastItem = transcriptRef.current[transcriptRef.current.length - 1];
-          if (!(activeSessionRef.current && lastItem?.kind === 'error')) {
-            setErrorBanner(formatAgentErrorBanner(evt.payload, agentsRef.current), evt.payload.agentId || null);
-          }
-        } else if (evt.type === 'workspace/changed' && evt.payload?.workspace) {
-          const nextWs = evt.payload.workspace as WorkspaceState;
-          const isDifferentCwd =
-            typeof evt.payload.cwdChanged === 'boolean'
-              ? evt.payload.cwdChanged
-              : Boolean(workspaceCwdRef.current && nextWs.cwd && nextWs.cwd !== workspaceCwdRef.current);
-          if (isStreamingRef.current) {
-            if (isDifferentCwd) {
-              setDeferredWorkspaceCwd(nextWs.cwd);
-            } else {
-              // Same project, different conversation: no redundant Switch banner.
-              setDeferredWorkspaceCwd(null);
-            }
-          } else {
-            setEphemeralCwd(null);
-            workspaceCwdRef.current = nextWs.cwd || '';
-            setWorkspace(nextWs);
-            setDeferredWorkspaceCwd(null);
-            refreshBootstrap(null);
-          }
-        }
-      }
-      if (batchErrorItem && crashBannerAgentIdRef.current) {
-        setErrorBanner(null);
-      }
-      if (hasTranscriptEvents) {
-        setTranscript((prev) => {
-          const next = applyTranscriptEvents(prev, events, activeSessionRef.current?.sessionId || null);
-          transcriptRef.current = next;
-          return next;
-        });
-      }
+      // #80: the per-event if/else chain now lives in the pure, unit-tested
+      // reducer (src/ui/sessionEventReducer.ts); this wrapper only applies the
+      // returned state (React bails out on unchanged references) and runs the
+      // reported side effects.
+      const { state: next, resyncs } = reduceEventBatch(eventStateRef.current!, res);
+      setSessions(next.sessions);
+      activeSessionRef.current = next.activeSession;
+      setActiveSession(next.activeSession);
+      setTranscript(next.transcript);
+      setAgentCaps(next.agentCaps);
+      setSessionEffortMap(next.sessionEffortMap);
+      setPrefs(next.prefs);
+      setWorkspace(next.workspace);
+      workspaceCwdRef.current = next.workspaceCwd;
+      setDeferredWorkspaceCwd(next.deferredWorkspaceCwd);
+      setEphemeralCwd(next.ephemeralCwd);
+      setComposerInsert(next.composerInsert);
+      stagedDraftsRef.current = next.drafts;
+      setErrorBanner(next.errorBanner, next.crashAgentId);
+      // #55: the host workspace moved while no turn was streaming — re-sync from
+      // the server so the switch is applied server-side.
+      if (resyncs) refreshBootstrap(null);
       return false;
     },
     [refreshBootstrap],

@@ -181,18 +181,29 @@ test('applyTranscriptEvents returns identical prev reference when no matching tr
   );
 });
 
-test('App.tsx coalesces batched transcript updates via applyTranscriptEvents outside the event loop (#34)', () => {
+test('sessionEventReducer coalesces batched transcript updates via applyTranscriptEvents in one pass (#34, #80)', () => {
   const appSrc = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
-  assert.match(appSrc, /import\s*\{\s*applyTranscriptEvents\s*\}\s*from\s*'\.\/transcriptEvents'/);
-  assert.match(appSrc, /applyTranscriptEvents\(prev,\s*events,\s*activeSessionRef\.current\?\.sessionId\s*\|\|\s*null\)/);
-  const loopBody = appSrc.slice(
-    appSrc.indexOf('for (const evt of events)'),
-    appSrc.indexOf('return false;', appSrc.indexOf('for (const evt of events)')),
+  const reducerSrc = readFileSync(path.resolve('src/ui/sessionEventReducer.ts'), 'utf8');
+  // App consumes the pure reducer; the reducer owns transcript coalescing.
+  assert.match(appSrc, /import\s*\{\s*reduceEventBatch\s*\}\s*from\s*'\.\/sessionEventReducer'/);
+  assert.match(reducerSrc, /import\s*\{\s*applyTranscriptEvents\s*\}\s*from\s*'\.\/transcriptEvents'/);
+  assert.match(reducerSrc, /applyTranscriptEvents\(state\.transcript,\s*events,\s*st\.activeSession\?\.sessionId\s*\|\|\s*null\)/);
+  assert.equal(
+    (reducerSrc.match(/applyTranscriptEvents\(/g) || []).length,
+    1,
+    'the reducer must apply the whole batch in a single transcript pass',
   );
-  const setTranscriptMatches = loopBody.match(/setTranscript\(/g) || [];
-  assert.equal(setTranscriptMatches.length, 1, 'setTranscript should be called at most once after the event loop');
+  // App applies the reducer's transcript exactly once, after the batch is reduced.
+  const batchStart = appSrc.indexOf('const applyEventBatch');
+  const batchBody = appSrc.slice(batchStart, appSrc.indexOf('[refreshBootstrap],', batchStart));
+  assert.ok(batchBody, 'applyEventBatch body must exist');
+  assert.equal(
+    (batchBody.match(/setTranscript\(/g) || []).length,
+    1,
+    'setTranscript should be called at most once per batch, after reduction',
+  );
   assert.ok(
-    loopBody.indexOf("evt.type === 'session/created'") < loopBody.indexOf('setTranscript('),
-    'session/created must update activeSessionRef before setTranscript runs',
+    batchBody.indexOf('reduceEventBatch(') < batchBody.indexOf('setTranscript('),
+    'the batch must be reduced before the transcript is applied',
   );
 });

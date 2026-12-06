@@ -1,0 +1,619 @@
+// #80: session binding & configuration extracted from acp-hub.mjs.
+// Owns ACP session binding (create/load/rebind with mode, model and effort
+// application #68), agent capability resolution, session CRUD, and
+// acp_session_configure-style preference/model/effort/mode updates.
+import path from 'node:path';
+import { extractEffortOption } from './acp-connection.mjs';
+
+export function createSessionConfig(ctx) {
+  const {
+    prefsStore,
+    workspaceStore,
+    sessionStore,
+    agentRegistry,
+    eventBus,
+    connections,
+    agentMetaCache,
+    activeTurns,
+    loadingSessions,
+    sessionRuntime,
+    stagedDrafts,
+    lastTurnResults,
+    queuedPrompts,
+    shared,
+    getOrCreateConnection,
+    finalizeBackgroundStream,
+  } = ctx;
+
+  function resolveEffort(meta) {
+    if (!meta || typeof meta !== 'object') return null;
+    if (meta.effort !== undefined) return meta.effort;
+    return extractEffortOption(meta.configOptions || []);
+  }
+
+  function buildSessionCapabilities(sessionId, agentId) {
+    const cached = agentMetaCache.get(agentId) || {
+      models: [],
+      modes: [],
+      configOptions: [],
+      commands: [],
+      effort: null,
+    };
+    const rt = sessionId ? sessionRuntime.get(sessionId) : null;
+    return {
+      models: cached.models || [],
+      modes: cached.modes || [],
+      commands: cached.commands || [],
+      configOptions: rt?.configOptions !== undefined ? rt.configOptions : cached.configOptions || [],
+      effort: rt?.effort !== undefined ? rt.effort : (cached.effort ?? null),
+      currentModeId: cached.currentModeId || null,
+      currentModelId: rt?.modelId ?? cached.currentModelId ?? null,
+    };
+  }
+
+  async function applyModelToBoundSession(conn, acpSessionId, agentId, desiredModel, currentModelId, knownModels) {
+    if (!desiredModel || desiredModel === currentModelId) {
+      return { modelId: currentModelId || null, modelWarning: null };
+    }
+    if (knownModels.length > 0 && !knownModels.some((m) => m.id === desiredModel)) {
+      return {
+        modelId: currentModelId || null,
+        modelWarning: `Requested model "${desiredModel}" is not supported by agent "${agentId}"${currentModelId ? `; keeping "${currentModelId}"` : ''}.`,
+      };
+    }
+    try {
+      await conn.setModel(acpSessionId, desiredModel);
+      const appliedModel = conn.sessionMeta?.get(acpSessionId)?.currentModelId || desiredModel;
+      if (appliedModel !== desiredModel) {
+        return {
+          modelId: appliedModel,
+          modelWarning: `Agent "${agentId}" did not switch to requested model "${desiredModel}"; using "${appliedModel}".`,
+        };
+      }
+      return { modelId: appliedModel, modelWarning: null };
+    } catch (err) {
+      const fallbackModel = conn.sessionMeta?.get(acpSessionId)?.currentModelId ?? currentModelId ?? null;
+      return {
+        modelId: fallbackModel,
+        modelWarning: `Failed to apply model "${desiredModel}" on agent "${agentId}": ${err?.message || String(err)}${fallbackModel ? `; keeping "${fallbackModel}"` : ''}.`,
+      };
+    }
+  }
+
+  async function applyDesiredEffortToBoundSession(
+    conn,
+    acpSessionId,
+    session,
+    agentId,
+    modelId,
+    currentEffort,
+    { preferSavedForModel = false } = {},
+  ) {
+    if (!currentEffort || !currentEffort.configId || !Array.isArray(currentEffort.options) || currentEffort.options.length === 0) {
+      return null;
+    }
+    const prefs = prefsStore.load();
+    const effortByKey = prefs.effortByKey || {};
+    const byModel = modelId ? effortByKey[`${agentId}:${modelId}`] || null : null;
+    const byAgent = effortByKey[agentId] || null;
+    const desired = preferSavedForModel ? byModel : (session?.effortValue || byModel || byAgent || null);
+    if (
+      desired &&
+      desired !== currentEffort.currentValue &&
+      currentEffort.options.some((o) => o.id === desired) &&
+      typeof conn.setConfigOption === 'function'
+    ) {
+      try {
+        await conn.setConfigOption(acpSessionId, currentEffort.configId, desired);
+        const latestMeta = conn.sessionMeta?.get(acpSessionId);
+        const latestEffort = resolveEffort(latestMeta);
+        if (latestEffort) return latestEffort;
+        return { ...currentEffort, currentValue: desired };
+      } catch {
+        // Non-fatal: keep agent's current effort if rejected
+      }
+    }
+    return currentEffort;
+  }
+
+  async function ensureAcpSessionBound(session, { modeOverride, modelOverride } = {}) {
+    const conn = getOrCreateConnection(session.agentId);
+    const rt = sessionRuntime.get(session.sessionId);
+    if (rt && rt.acpSessionId && conn.getStatus().state === 'ready') {
+      const targetMode = modeOverride || session.modeId || prefsStore.load().mode;
+      const meta = agentMetaCache.get(session.agentId);
+      if (targetMode && targetMode !== rt.mode) {
+        const resolved = agentRegistry.resolveModeForAgent(targetMode, meta?.modes || []);
+        if (resolved.nativeModeId) {
+          try {
+            await conn.setMode(rt.acpSessionId, resolved.nativeModeId);
+          } catch {
+            // Client-side policy still applies
+          }
+        }
+        rt.mode = targetMode;
+      }
+      const desiredModel = modelOverride || session.modelId || prefsStore.load().modelsByAgent[session.agentId] || null;
+      const knownModels = meta?.models || conn.sessionMeta?.get(rt.acpSessionId)?.models || [];
+      const modelRes = await applyModelToBoundSession(
+        conn,
+        rt.acpSessionId,
+        session.agentId,
+        desiredModel,
+        rt.modelId,
+        knownModels,
+      );
+      rt.modelId = modelRes.modelId;
+      return {
+        conn,
+        acpSessionId: rt.acpSessionId,
+        contextReset: false,
+        modelId: rt.modelId,
+        ...(modelRes.modelWarning ? { modelWarning: modelRes.modelWarning } : {}),
+      };
+    }
+
+    let contextReset = false;
+    let bound;
+    let loadedFromAgent = false;
+    if (session.acpSessionId) {
+      try {
+        await conn.ensureStarted();
+        if (conn.getCapabilities().loadSession) {
+          loadingSessions.add(session.sessionId);
+          try {
+            bound = await conn.loadSession({
+              acpSessionId: session.acpSessionId,
+              cwd: session.cwd,
+              localSessionId: session.sessionId,
+            });
+            loadedFromAgent = Boolean(bound);
+          } finally {
+            loadingSessions.delete(session.sessionId);
+          }
+        }
+      } catch {
+        bound = null;
+      }
+    }
+
+    const effectiveMode = modeOverride || session.modeId || prefsStore.load().mode;
+    const effectiveModel = modelOverride || session.modelId || prefsStore.load().modelsByAgent[session.agentId] || null;
+
+    if (!bound) {
+      contextReset = Boolean(session.acpSessionId);
+      bound = await conn.createSession({
+        cwd: session.cwd,
+        localSessionId: session.sessionId,
+        mode: effectiveMode,
+        modelId: effectiveModel,
+      });
+      sessionStore.update(session.sessionId, { acpSessionId: bound.acpSessionId });
+    }
+
+    let modelWarning = bound?.modelWarning || null;
+    if (loadedFromAgent && effectiveModel) {
+      const knownModels = bound.models?.length ? bound.models : agentMetaCache.get(session.agentId)?.models || [];
+      const modelRes = await applyModelToBoundSession(
+        conn,
+        bound.acpSessionId,
+        session.agentId,
+        effectiveModel,
+        bound.currentModelId || null,
+        knownModels,
+      );
+      bound.currentModelId = modelRes.modelId;
+      modelWarning = modelRes.modelWarning;
+    }
+
+    const latestBoundMeta = conn.sessionMeta?.get(bound.acpSessionId) || bound;
+    const actualModelId = latestBoundMeta.currentModelId || bound.currentModelId || null;
+    const initialEffort = resolveEffort(latestBoundMeta);
+    const appliedEffort = await applyDesiredEffortToBoundSession(
+      conn,
+      bound.acpSessionId,
+      session,
+      session.agentId,
+      actualModelId,
+      initialEffort,
+    );
+    const finalBoundMeta = conn.sessionMeta?.get(bound.acpSessionId) || latestBoundMeta;
+    const finalConfigOptions = finalBoundMeta.configOptions?.length
+      ? finalBoundMeta.configOptions
+      : bound.configOptions || [];
+    // #68: a `session/load` (or respawned binding) that reports no configOptions leaves
+    // the effort state unknown, not empty. Preserve the cached effort and the persisted
+    // session selection instead of clobbering them with null; buildSessionCapabilities()
+    // then falls back to the cache.
+    const configOptionsReported = finalConfigOptions.length > 0;
+    const prevCache = agentMetaCache.get(session.agentId) || {};
+    const resolvedEffort = configOptionsReported ? appliedEffort : (prevCache.effort ?? null);
+
+    agentMetaCache.set(session.agentId, {
+      ...prevCache,
+      probed: true,
+      models: bound.models?.length ? bound.models : prevCache.models || [],
+      modes: bound.modes?.length ? bound.modes : prevCache.modes || [],
+      configOptions: configOptionsReported ? finalConfigOptions : prevCache.configOptions || [],
+      effort: resolvedEffort,
+    });
+
+    sessionRuntime.set(session.sessionId, {
+      acpSessionId: bound.acpSessionId,
+      agentId: session.agentId,
+      cwd: session.cwd,
+      mode: effectiveMode,
+      modelId: actualModelId,
+      configOptions: configOptionsReported ? finalConfigOptions : prevCache.configOptions || [],
+      // Leave effort undefined when it was not reported so capabilities fall back to the cache.
+      ...(configOptionsReported ? { effort: appliedEffort } : {}),
+    });
+
+    if (configOptionsReported) {
+      const nextEffortConfigId = appliedEffort?.configId || null;
+      const nextEffortValue = appliedEffort?.currentValue || null;
+      if (
+        nextEffortConfigId !== (session.effortConfigId ?? null) ||
+        nextEffortValue !== (session.effortValue ?? null)
+      ) {
+        sessionStore.update(session.sessionId, {
+          effortConfigId: nextEffortConfigId,
+          effortValue: nextEffortValue,
+        });
+      }
+    }
+
+    // #68: binding or respawning after a crash must refresh already-open tabs without a reload.
+    const boundCapabilities = buildSessionCapabilities(session.sessionId, session.agentId);
+    eventBus.push('session/meta', {
+      sessionId: session.sessionId,
+      agentId: session.agentId,
+      configOptions: boundCapabilities.configOptions,
+      modes: boundCapabilities.modes,
+      models: boundCapabilities.models,
+      effort: boundCapabilities.effort,
+      currentModeId: boundCapabilities.currentModeId,
+      currentModelId: boundCapabilities.currentModelId,
+    });
+
+    return {
+      conn,
+      acpSessionId: bound.acpSessionId,
+      contextReset,
+      modelId: actualModelId,
+      ...(modelWarning ? { modelWarning } : {}),
+    };
+  }
+
+  async function createSession({ agentId, cwd, modelId, mode, title, focus = true, persistPrefs = false } = {}) {
+    const prefs = prefsStore.load();
+    const ws = workspaceStore.getActiveState();
+    const resolvedAgent = agentId || prefs.agent;
+    const resolvedCwd = cwd ? path.resolve(cwd) : ws.cwd;
+    const resolvedMode = mode || prefs.mode;
+    const resolvedModel = modelId !== undefined ? modelId : prefs.modelsByAgent[resolvedAgent] || null;
+    const resolvedConversationId =
+      path.resolve(resolvedCwd) === path.resolve(ws.cwd) ? (ws.conversationId || null) : null;
+
+    const session = sessionStore.create({
+      agentId: resolvedAgent,
+      cwd: resolvedCwd,
+      conversationId: resolvedConversationId,
+      title: title || 'New session',
+      modelId: resolvedModel,
+      modeId: resolvedMode,
+    });
+
+    if (persistPrefs) {
+      prefsStore.save({
+        agent: resolvedAgent,
+        mode: resolvedMode,
+        ...(resolvedModel ? { modelsByAgent: { [resolvedAgent]: resolvedModel } } : {}),
+      });
+    }
+
+    let capabilities = buildSessionCapabilities(null, resolvedAgent);
+    let agentError = null;
+    let modelWarning = null;
+    try {
+      const bound = await ensureAcpSessionBound(session, { modeOverride: resolvedMode, modelOverride: resolvedModel });
+      capabilities = buildSessionCapabilities(session.sessionId, resolvedAgent);
+      if (bound.modelWarning) {
+        modelWarning = bound.modelWarning;
+        if (bound.modelId !== session.modelId) {
+          sessionStore.update(session.sessionId, { modelId: bound.modelId });
+        }
+      }
+    } catch (err) {
+      // Allow creating an empty session shell even if agent isn't ready yet, but surface the error
+      agentError = err?.message || String(err);
+    }
+
+    if (focus) shared.focusedSessionId = session.sessionId;
+    const updated = sessionStore.get(session.sessionId) || session;
+    eventBus.push('session/created', { session: updated });
+    return {
+      session: updated,
+      capabilities,
+      ...(modelWarning ? { modelWarning } : {}),
+      ...(agentError ? { agentError } : {}),
+    };
+  }
+
+  async function openSession(sessionId, { focus = true } = {}) {
+    const session = sessionStore.get(sessionId);
+    if (!session) throw new Error(`Session not found: ${sessionId}`);
+    if (focus) shared.focusedSessionId = session.sessionId;
+    const transcript = sessionStore.readTranscript(session.sessionId);
+    let contextReset = false;
+    let agentError = null;
+    try {
+      const bound = await ensureAcpSessionBound(session);
+      contextReset = bound.contextReset;
+    } catch (err) {
+      // Still return persisted transcript if agent cannot start yet, and surface the error
+      agentError = err?.message || String(err);
+    }
+    const capabilities = buildSessionCapabilities(session.sessionId, session.agentId);
+    return {
+      session: sessionStore.get(session.sessionId) || session,
+      transcript,
+      capabilities,
+      contextReset,
+      stagedDraft: stagedDrafts.get(session.sessionId) || null,
+      ...(agentError ? { agentError } : {}),
+    };
+  }
+
+  async function deleteSession(sessionId, { localOnly = false } = {}) {
+    const session = sessionStore.get(sessionId);
+    const rt = sessionRuntime.get(sessionId);
+    const acpSessionId = rt?.acpSessionId || session?.acpSessionId || null;
+    const agentId = rt?.agentId || session?.agentId || null;
+
+    if (activeTurns.has(sessionId)) {
+      const turn = activeTurns.get(sessionId);
+      await ctx.cancelTurn(sessionId).catch(() => {});
+      await Promise.race([turn.donePromise, new Promise((r) => setTimeout(r, 2000))]);
+    }
+
+    // Close any post-turn background stream before the transcript is removed.
+    finalizeBackgroundStream(sessionId);
+
+    eventBus.cancelSessionPermissions(sessionId, 'session deleted');
+    if (agentId) {
+      connections.get(agentId)?.terminalManager?.killAllForSession?.(sessionId);
+    }
+    sessionRuntime.delete(sessionId);
+    lastTurnResults.delete(sessionId);
+    stagedDrafts.delete(sessionId);
+    queuedPrompts.delete(sessionId);
+    if (shared.focusedSessionId === sessionId) shared.focusedSessionId = null;
+
+    let agentDeleted = false;
+    let agentClosed = false;
+    let warning;
+
+    if (!localOnly && acpSessionId && agentId) {
+      let conn = connections.get(agentId) || null;
+      let startErr = null;
+      if (!conn || conn.getStatus().state !== 'ready') {
+        try {
+          conn = getOrCreateConnection(agentId);
+          await conn.ensureStarted();
+        } catch (err) {
+          startErr = err?.message || String(err);
+          conn = null;
+        }
+      }
+
+      if (conn) {
+        const caps = conn.getCapabilities?.() || {};
+        if (caps.sessionCapabilities?.delete && typeof conn.deleteSession === 'function') {
+          const d = await conn.deleteSession(acpSessionId);
+          if (d?.ok) agentDeleted = true;
+          else warning = d?.error || `Failed to delete session on agent "${agentId}"; removed local history only.`;
+        } else if (caps.sessionCapabilities?.close && typeof conn.closeSession === 'function') {
+          const c = await conn.closeSession(acpSessionId);
+          if (c?.ok) agentClosed = true;
+          else warning = c?.error || `Failed to close session on agent "${agentId}"; removed local history only.`;
+        } else {
+          conn.sessionMeta?.delete(acpSessionId);
+          conn.acpToLocalSession?.delete(acpSessionId);
+          warning = `Agent "${agentId}" does not advertise session delete or close; removed local history only (agent-side session may still exist).`;
+        }
+      } else if (startErr) {
+        warning = `Could not connect to agent "${agentId}" to remove remote session (${startErr}); removed local history only.`;
+      }
+    }
+
+    const res = sessionStore.delete(sessionId);
+    eventBus.push('session/deleted', { sessionId });
+    return {
+      ok: res.ok,
+      agentDeleted,
+      agentClosed,
+      ...(warning ? { warning } : {}),
+    };
+  }
+
+  async function configureSession({ sessionId, agentId, modelId, mode, configId, value } = {}) {
+    const targetSession = sessionId ? sessionStore.get(sessionId) : shared.focusedSessionId ? sessionStore.get(shared.focusedSessionId) : null;
+    const targetAgent = agentId || targetSession?.agentId || prefsStore.load().agent;
+
+    const patch = {};
+    if (agentId) patch.agent = agentId;
+    if (mode) patch.mode = mode;
+    if (modelId !== undefined && targetAgent) {
+      patch.modelsByAgent = { [targetAgent]: modelId };
+    }
+    let prefs = prefsStore.save(patch);
+
+    let updatedSession = targetSession;
+    let metaChanged = false;
+    if (targetSession) {
+      updatedSession = sessionStore.update(targetSession.sessionId, {
+        ...(mode ? { modeId: mode } : {}),
+        ...(modelId !== undefined ? { modelId } : {}),
+      });
+      const rt = sessionRuntime.get(targetSession.sessionId);
+      const conn = connections.get(targetSession.agentId);
+      if (rt && conn && conn.getStatus().state === 'ready') {
+        if (mode) {
+          const meta = agentMetaCache.get(targetSession.agentId);
+          const resolved = agentRegistry.resolveModeForAgent(mode, meta?.modes || []);
+          rt.mode = mode;
+          if (resolved.nativeModeId) {
+            try {
+              await conn.setMode(rt.acpSessionId, resolved.nativeModeId);
+            } catch {
+              // Fallback handled client-side
+            }
+          }
+        }
+        if (modelId) {
+          try {
+            await conn.setModel(rt.acpSessionId, modelId);
+            const connMeta = conn.sessionMeta?.get(rt.acpSessionId);
+            rt.modelId = connMeta?.currentModelId || modelId;
+            const refreshedEffort = resolveEffort(connMeta);
+            const syncedEffort = await applyDesiredEffortToBoundSession(
+              conn,
+              rt.acpSessionId,
+              updatedSession,
+              targetSession.agentId,
+              rt.modelId,
+              refreshedEffort,
+              { preferSavedForModel: true },
+            );
+            const finalMeta = conn.sessionMeta?.get(rt.acpSessionId) || connMeta;
+            rt.configOptions = finalMeta?.configOptions || [];
+            rt.effort = syncedEffort;
+            const prevCache = agentMetaCache.get(targetSession.agentId) || {};
+            agentMetaCache.set(targetSession.agentId, {
+              ...prevCache,
+              configOptions: rt.configOptions,
+              effort: syncedEffort,
+              currentModelId: rt.modelId,
+            });
+            updatedSession = sessionStore.update(targetSession.sessionId, {
+              modelId: rt.modelId,
+              effortConfigId: syncedEffort?.configId || null,
+              effortValue: syncedEffort?.currentValue || null,
+            });
+            metaChanged = true;
+          } catch {
+            // Keep existing rt.modelId if model switch fails
+          }
+        }
+        if (configId && value !== undefined) {
+          try {
+            await conn.setConfigOption(rt.acpSessionId, configId, value);
+            const connMeta = conn.sessionMeta?.get(rt.acpSessionId);
+            const refreshedEffort = resolveEffort(connMeta);
+            const isEffortConfig =
+              refreshedEffort?.configId === configId ||
+              rt.effort?.configId === configId ||
+              ['thought_level', 'reasoning_effort', 'effort'].includes(String(configId).toLowerCase());
+            if (connMeta?.configOptions) {
+              rt.configOptions = connMeta.configOptions;
+            }
+            if (isEffortConfig) {
+              const nextEffort = refreshedEffort
+                ? { ...refreshedEffort, currentValue: refreshedEffort.currentValue || String(value) }
+                : rt.effort
+                  ? { ...rt.effort, currentValue: String(value) }
+                  : null;
+              rt.effort = nextEffort;
+              const prevCache = agentMetaCache.get(targetSession.agentId) || {};
+              agentMetaCache.set(targetSession.agentId, {
+                ...prevCache,
+                ...(connMeta?.configOptions ? { configOptions: connMeta.configOptions } : {}),
+                effort: nextEffort,
+              });
+              const effModel = rt.modelId || updatedSession?.modelId || null;
+              const effKey = effModel ? `${targetAgent}:${effModel}` : targetAgent;
+              prefs = prefsStore.save({ effortByKey: { [effKey]: String(value) } });
+              updatedSession = sessionStore.update(targetSession.sessionId, {
+                effortConfigId: nextEffort?.configId || configId,
+                effortValue: nextEffort?.currentValue || String(value),
+              });
+              metaChanged = true;
+            }
+          } catch {
+            // Ignore
+          }
+        }
+      } else if (configId && value !== undefined) {
+        const prevCache = agentMetaCache.get(targetAgent);
+        const isEffortConfig =
+          targetSession.effortConfigId === configId ||
+          prevCache?.effort?.configId === configId ||
+          ['thought_level', 'reasoning_effort', 'effort'].includes(String(configId).toLowerCase());
+        if (isEffortConfig) {
+          const effModel = updatedSession?.modelId || prefs.modelsByAgent?.[targetAgent] || null;
+          const effKey = effModel ? `${targetAgent}:${effModel}` : targetAgent;
+          prefs = prefsStore.save({ effortByKey: { [effKey]: String(value) } });
+          if (prevCache?.effort) {
+            agentMetaCache.set(targetAgent, {
+              ...prevCache,
+              effort: { ...prevCache.effort, currentValue: String(value) },
+            });
+          }
+          updatedSession = sessionStore.update(targetSession.sessionId, {
+            effortConfigId: configId,
+            effortValue: String(value),
+          });
+          metaChanged = true;
+        }
+      }
+    } else if (configId && value !== undefined) {
+      const prevCache = agentMetaCache.get(targetAgent);
+      const isEffortConfig =
+        prevCache?.effort?.configId === configId ||
+        ['thought_level', 'reasoning_effort', 'effort'].includes(String(configId).toLowerCase());
+      if (isEffortConfig && targetAgent) {
+        const effModel = prefs.modelsByAgent?.[targetAgent] || null;
+        const effKey = effModel ? `${targetAgent}:${effModel}` : targetAgent;
+        prefs = prefsStore.save({ effortByKey: { [effKey]: String(value) } });
+        if (prevCache?.effort) {
+          agentMetaCache.set(targetAgent, {
+            ...prevCache,
+            effort: { ...prevCache.effort, currentValue: String(value) },
+          });
+        }
+      }
+    }
+
+    const capabilities = buildSessionCapabilities(updatedSession?.sessionId || null, targetAgent);
+    if (metaChanged && updatedSession) {
+      eventBus.push('session/meta', {
+        sessionId: updatedSession.sessionId,
+        agentId: updatedSession.agentId,
+        configOptions: capabilities.configOptions,
+        modes: capabilities.modes,
+        models: capabilities.models,
+        effort: capabilities.effort,
+        currentModeId: capabilities.currentModeId,
+        currentModelId: capabilities.currentModelId,
+      });
+    }
+    eventBus.push('prefs/updated', { prefs, session: updatedSession });
+    if (updatedSession) {
+      eventBus.push('session/updated', { session: updatedSession });
+    }
+    return { prefs, session: updatedSession, capabilities };
+  }
+
+  return {
+    resolveEffort,
+    buildSessionCapabilities,
+    applyModelToBoundSession,
+    applyDesiredEffortToBoundSession,
+    ensureAcpSessionBound,
+    createSession,
+    openSession,
+    deleteSession,
+    configureSession,
+  };
+}

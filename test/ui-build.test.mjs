@@ -24,7 +24,13 @@ test('build.mjs produces a CSP-clean self-contained dist/app.html under 1 MiB', 
 });
 
 test('App.tsx gates acp_poll on bootstrap completion and handles session/updated, session/meta, and open_acp tool results', () => {
-  const appSrc = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
+  // #80: the per-event if/else chain moved into the pure sessionEventReducer;
+  // these source assertions cover App.tsx plus the reducer that now owns the
+  // event-batch state mutations.
+  const appSrc =
+    readFileSync(path.resolve('src/ui/App.tsx'), 'utf8') +
+    '\n' +
+    readFileSync(path.resolve('src/ui/sessionEventReducer.ts'), 'utf8');
   assert.match(appSrc, /bootstrapped/);
   assert.match(appSrc, /session\/updated/);
   assert.match(appSrc, /session\/meta/);
@@ -322,13 +328,18 @@ test('permission banner uses neutral monochrome tokens instead of amber/blue (#6
 });
 
 test('App.tsx wires session/draft events and staged drafts into the composer insert (#66)', () => {
-  const appSrc = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
+  // #80: session/draft handling lives in the pure reducer; App keeps the staged
+  // draft ref hydration and the composer insert application.
+  const appSrc =
+    readFileSync(path.resolve('src/ui/App.tsx'), 'utf8') +
+    '\n' +
+    readFileSync(path.resolve('src/ui/sessionEventReducer.ts'), 'utf8');
   // Live drop-off event fills the active tab's composer.
   assert.match(appSrc, /session\/draft/);
   assert.match(appSrc, /stagedDraftsRef/);
-  assert.match(appSrc, /setComposerInsert\(\(prev\) => \(\{ seq: prev\.seq \+ 1, text: draftText \}\)\)/);
+  assert.match(appSrc, /st\.composerInsert = \{ seq: st\.composerInsert\.seq \+ 1, text: draftText \}/);
   // Drafts for other tabs are remembered until the user switches to them.
-  assert.match(appSrc, /stagedDraftsRef\.current\[draftSessionId\] = draftText/);
+  assert.match(appSrc, /\[draftSessionId\]: draftText/);
   // Bootstrap/session-open rehydrate a staged draft.
   assert.match(appSrc, /applyStagedDraft\(nextActive\?\.sessionId \|\| null, data\.stagedDraft \|\| null\)/);
   assert.match(appSrc, /applyStagedDraft\(sessionId, opened\.stagedDraft/);

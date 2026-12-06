@@ -874,6 +874,9 @@ export function parseCliArgs(argv) {
       opts.initialWidth = Number(argv[++i]);
     } else if (arg === '--no-mock') {
       opts.includeMock = false;
+    } else if (arg === '--mock') {
+      // #80: explicit no-op twin of --no-mock; the mock agent is on by default.
+      opts.includeMock = true;
     } else if (arg === '--no-sse') {
       opts.enableSse = false;
     }
@@ -901,6 +904,7 @@ Options:
                      under os.tmpdir(), removed on shutdown)
   --agent <id>        Initial default agent (default: mock, or claude/codex/opencode)
   --no-mock           Do not register test/mock-acp-agent.mjs
+  --mock              Explicitly register test/mock-acp-agent.mjs (default)
   --no-sse            Disable loopback SSE server (forces acp_poll fallback)
   --theme <mode>      Initial host theme: dark | light (default: dark)
   --surface <type>    Initial surface: aux_pane | global (default: aux_pane)

@@ -1,0 +1,405 @@
+#!/usr/bin/env node
+// #80: Playwright E2E for the dogfood UI host (scripts/dogfood-ui.mjs --mock).
+//
+// Verifies real layout and interaction invariants in a headless browser:
+//   1. Active tab stays visible/scrolled into view on a 360px narrow pane.
+//   2. Crash error dedup + Retry / Restart agent recovery UI works.
+//   3. Inline permission decision records render cleanly.
+//   4. Jump-to-latest pill scroll clearance: never overlaps the composer, and
+//      bottom-most content scrolls clear above the pill's footprint (#74).
+//
+// Browser detection (first hit wins):
+//   $CHROME_PATH -> $PLAYWRIGHT_EXECUTABLE_PATH -> ms-playwright Chromium cache
+//   -> system Google Chrome. No browser is downloaded; playwright-core only
+//   drives an existing executable.
+
+import { execFileSync } from 'node:child_process';
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
+import { startDogfoodHost } from './dogfood-ui.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PLUGIN_ROOT = path.resolve(__dirname, '..');
+
+function log(msg) {
+  console.log(`[dogfood:e2e] ${msg}`);
+}
+
+function fail(msg) {
+  throw new Error(msg);
+}
+
+function ok(cond, msg) {
+  if (!cond) fail(msg);
+}
+
+/** Candidate executables inside one ms-playwright cache entry. */
+function chromiumCandidates(cacheRoot, dir) {
+  return [
+    path.join(cacheRoot, dir, 'chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
+    path.join(cacheRoot, dir, 'chrome-mac-arm64', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
+    path.join(cacheRoot, dir, 'chrome-mac-x64', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
+    path.join(cacheRoot, dir, 'chrome-linux', 'chrome'),
+    path.join(cacheRoot, dir, 'chrome-win', 'chrome.exe'),
+    path.join(cacheRoot, dir, 'chrome-win64', 'chrome.exe'),
+  ];
+}
+
+export function detectBrowserExecutable() {
+  const overrides = [
+    ['CHROME_PATH', process.env.CHROME_PATH],
+    ['PLAYWRIGHT_EXECUTABLE_PATH', process.env.PLAYWRIGHT_EXECUTABLE_PATH],
+  ];
+  for (const [name, value] of overrides) {
+    if (!value) continue;
+    if (!existsSync(value)) {
+      fail(`${name} is set but does not exist: ${value}`);
+    }
+    return { executablePath: value, source: `${name} override` };
+  }
+
+  // ms-playwright cache: prefer full Chromium builds (highest build first),
+  // then headless-shell builds (headless-only but launchable by playwright).
+  const cacheRoot = path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright');
+  if (existsSync(cacheRoot)) {
+    const byVersion = (a, b) => (Number(a.match(/(\d+)/)?.[1] || 0) - Number(b.match(/(\d+)/)?.[1] || 0));
+    const groups = [
+      readdirSync(cacheRoot).filter((d) => /^chromium-\d+/.test(d)).sort(byVersion).reverse(),
+      readdirSync(cacheRoot).filter((d) => /^chromium_headless_shell-\d+/.test(d)).sort(byVersion).reverse(),
+    ];
+    for (const dirs of groups) {
+      for (const dir of dirs) {
+        for (const candidate of chromiumCandidates(cacheRoot, dir)) {
+          if (existsSync(candidate) && statSync(candidate).isFile()) {
+            return { executablePath: candidate, source: `ms-playwright cache (${dir})` };
+          }
+        }
+      }
+    }
+  }
+
+  for (const candidate of [
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ]) {
+    if (existsSync(candidate)) {
+      return { executablePath: candidate, source: 'system Chrome/Chromium' };
+    }
+  }
+
+  fail(
+    'No Chromium/Chrome executable found. Tried $CHROME_PATH, $PLAYWRIGHT_EXECUTABLE_PATH, ' +
+      `${cacheRoot} (ms-playwright cache), and the usual system Chrome locations. ` +
+      'Install Google Chrome, run `npx playwright install chromium`, or set CHROME_PATH.',
+  );
+}
+
+async function findAppFrame(page) {
+  for (let i = 0; i < 100; i += 1) {
+    const frame = page.frames().find((f) => f.url().includes('/app.html'));
+    if (frame) return frame;
+    await page.waitForTimeout(100);
+  }
+  fail('dogfood app iframe (/app.html) never appeared');
+}
+
+function boxesOf() {
+  const box = (el) => {
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height };
+  };
+  const main = document.querySelector('main.transcript');
+  const rows = main
+    ? Array.from(main.children).filter((c) =>
+        /^(user-row|assistant-block|tool-group|thought-card|error-inline|perm-record|plan-card)/.test(c.className || ''),
+      )
+    : [];
+  return {
+    pill: box(document.querySelector('.jump-latest-pill')),
+    wrap: box(document.querySelector('.transcript-wrap')),
+    composer: box(document.querySelector('.composer-card')),
+    main: box(main),
+    lastRow: box(rows[rows.length - 1]),
+  };
+}
+
+function noOverlap(a, b) {
+  if (!a || !b) return false;
+  return a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+}
+
+async function sendPrompt(appFrame, text) {
+  const textarea = appFrame.locator('textarea[aria-label^="Message"]').first();
+  await textarea.fill(text);
+  await appFrame.locator('button[aria-label="Send"]').first().click();
+}
+
+async function waitForReply(appFrame, text, timeoutMs = 20_000) {
+  await appFrame
+    .locator('.assistant-prose', { hasText: text })
+    .first()
+    .waitFor({ state: 'visible', timeout: timeoutMs });
+}
+
+async function checkActiveTabVisibleAt360(appFrame) {
+  log('check 1/4: active tab scrolled into view at 360px');
+  const addBtn = appFrame.locator('button[aria-label="New session"]').first();
+  const TAB_COUNT = 8;
+  for (let i = 0; i < TAB_COUNT; i += 1) {
+    await addBtn.click();
+    await appFrame.waitForFunction(
+      (n) => document.querySelectorAll('.tab-strip .tab-pill').length >= n,
+      i + 1,
+      { timeout: 15_000 },
+    );
+  }
+  const stripState = await appFrame.evaluate(() => {
+    const strip = document.querySelector('.tab-strip');
+    return { scrollWidth: strip.scrollWidth, clientWidth: strip.clientWidth };
+  });
+  ok(
+    stripState.scrollWidth > stripState.clientWidth + 8,
+    `tab strip must overflow at 360px (scrollWidth ${stripState.scrollWidth} vs clientWidth ${stripState.clientWidth}); add more tabs`,
+  );
+
+  // DOM clicks (not Playwright's actionability click) so the strip position is
+  // only restored by the app's own scrollIntoView effect, which is the invariant
+  // under test (#71).
+  await appFrame.evaluate(() => {
+    document.querySelectorAll('.tab-strip .tab-pill')[0].click();
+  });
+  await appFrame.waitForFunction(
+    () => {
+      const strip = document.querySelector('.tab-strip');
+      const pill = strip?.querySelector('.tab-pill.active');
+      return Boolean(
+        strip &&
+          pill &&
+          pill.getAttribute('aria-selected') === 'true' &&
+          pill.offsetLeft >= strip.scrollLeft - 1 &&
+          pill.offsetLeft + pill.offsetWidth <= strip.scrollLeft + strip.clientWidth + 1,
+      );
+    },
+    null,
+    { timeout: 10_000 },
+  );
+
+  await appFrame.evaluate(() => {
+    const pills = document.querySelectorAll('.tab-strip .tab-pill');
+    pills[pills.length - 1].click();
+  });
+  await appFrame.waitForFunction(
+    () => {
+      const strip = document.querySelector('.tab-strip');
+      const pill = strip?.querySelector('.tab-pill.active');
+      return Boolean(
+        strip &&
+          pill &&
+          pill.getAttribute('aria-selected') === 'true' &&
+          pill.offsetLeft >= strip.scrollLeft - 1 &&
+          pill.offsetLeft + pill.offsetWidth <= strip.scrollLeft + strip.clientWidth + 1,
+      );
+    },
+    null,
+    { timeout: 10_000 },
+  );
+  log('  ok: first and last (active) tab pills are fully visible inside the overflowing strip');
+}
+
+async function checkCrashDedupAndRecovery(appFrame) {
+  log('check 2/4: crash error dedup + Retry / Restart agent');
+  await sendPrompt(appFrame, '[crash]');
+  await appFrame.locator('.error-inline').first().waitFor({ state: 'visible', timeout: 20_000 });
+  ok(
+    (await appFrame.locator('.error-inline').count()) === 1,
+    'the crashed turn must produce exactly one inline error row',
+  );
+  // Give the dedupled agent/status crash event a moment to land; the banner must
+  // stay suppressed because the transcript already ends with the error row.
+  await appFrame.waitForTimeout(800);
+  ok(
+    (await appFrame.locator('.error-banner').count()) === 0,
+    'crash banner must be deduplicated away behind the inline error row (#73)',
+  );
+  const retryBtn = appFrame.locator('.error-recovery-btn', { hasText: 'Retry' });
+  const restartBtn = appFrame.locator('.error-recovery-btn', { hasText: 'Restart agent' });
+  await retryBtn.first().waitFor({ state: 'visible', timeout: 10_000 });
+  await restartBtn.first().waitFor({ state: 'visible', timeout: 10_000 });
+
+  // Retry re-sends the last prompt ([crash]) which crashes the mock agent again.
+  await retryBtn.first().click();
+  await appFrame.waitForFunction(
+    () => document.querySelectorAll('.error-inline').length >= 2,
+    null,
+    { timeout: 20_000 },
+  );
+  await appFrame.waitForTimeout(800);
+  ok(
+    (await appFrame.locator('.error-banner').count()) === 0,
+    'second crash must stay deduplicated too',
+  );
+
+  // Restart agent force-probes a fresh connection; the next prompt must succeed.
+  await restartBtn.first().click();
+  await appFrame.waitForTimeout(500);
+  await sendPrompt(appFrame, 'hello after crash');
+  await waitForReply(appFrame, 'Mock reply: hello after crash');
+  log('  ok: inline-only crash surface, Retry re-sends, Restart agent recovers');
+}
+
+async function checkPermissionRecord(appFrame) {
+  log('check 3/4: inline permission decision record');
+  await sendPrompt(appFrame, '[ask]');
+  const allowBtn = appFrame.locator('.perm-banner .perm-btn', { hasText: 'Allow once' }).first();
+  await allowBtn.waitFor({ state: 'visible', timeout: 20_000 });
+  await allowBtn.click();
+
+  const record = appFrame.locator('.perm-record.allowed', { hasText: 'Allowed once: Run shell command: npm test' }).first();
+  await record.waitFor({ state: 'visible', timeout: 20_000 });
+  ok(
+    (await appFrame.locator('.perm-record').count()) === 1,
+    'exactly one permission record row must render',
+  );
+  await appFrame
+    .locator('.assistant-prose', { hasText: 'Approved via allow_once' })
+    .first()
+    .waitFor({ state: 'visible', timeout: 20_000 });
+
+  // "renders cleanly": the one-line record stays inside the transcript's box at
+  // the 360px pane width — no horizontal overflow.
+  const fit = await appFrame.evaluate(() => {
+    const rec = document.querySelector('.perm-record');
+    const main = document.querySelector('main.transcript');
+    if (!rec || !main) return null;
+    const r = rec.getBoundingClientRect();
+    const m = main.getBoundingClientRect();
+    return { left: r.left, right: r.right, mainLeft: m.left, mainRight: m.right, height: r.height };
+  });
+  ok(fit, 'permission record box measurable');
+  ok(fit.right <= fit.mainRight + 1 && fit.left >= fit.mainLeft - 1, `record must fit inside the transcript (got ${JSON.stringify(fit)})`);
+  ok(fit.height < 48, `record must stay a compact one-liner (height ${fit.height}px)`);
+  ok(
+    (await appFrame.locator('.perm-banner').count()) === 0,
+    'permission banner must disappear after the decision',
+  );
+  log('  ok: Allowed once record renders once, fits the 360px transcript, banner clears');
+}
+
+async function checkJumpPillClearance(appFrame) {
+  log('check 4/4: jump-to-latest pill scroll clearance');
+  // Grow the transcript until it overflows the pane.
+  for (let i = 1; i <= 6; i += 1) {
+    await sendPrompt(appFrame, `filler turn ${i}`);
+    await waitForReply(appFrame, `Mock reply: filler turn ${i}`);
+  }
+  const overflowing = await appFrame.evaluate(() => {
+    const main = document.querySelector('main.transcript');
+    return Boolean(main && main.scrollHeight - main.clientHeight > 120);
+  });
+  ok(overflowing, 'transcript must overflow the pane before the scroll checks');
+
+  // Scroll up like a user reading history; the pill must appear.
+  await appFrame.evaluate(() => {
+    const main = document.querySelector('main.transcript');
+    main.scrollTop = Math.max(0, main.scrollHeight - main.clientHeight - 400);
+  });
+  const pill = appFrame.locator('.jump-latest-pill');
+  await pill.first().waitFor({ state: 'visible', timeout: 10_000 });
+  const boxes = await appFrame.evaluate(boxesOf);
+  ok(boxes.pill && boxes.wrap && boxes.composer, 'pill/wrap/composer boxes measurable');
+  ok(
+    boxes.pill.top >= boxes.wrap.top - 1 &&
+      boxes.pill.bottom <= boxes.wrap.bottom + 1 &&
+      boxes.pill.left >= boxes.wrap.left - 1 &&
+      boxes.pill.right <= boxes.wrap.right + 1,
+    `pill must stay inside the transcript area (got ${JSON.stringify(boxes.pill)} vs wrap ${JSON.stringify(boxes.wrap)})`,
+  );
+  ok(
+    noOverlap(boxes.pill, boxes.composer),
+    `pill must never overlap the composer (pill ${JSON.stringify(boxes.pill)} composer ${JSON.stringify(boxes.composer)})`,
+  );
+
+  // Jump back: pill hides and the transcript pins to the bottom again.
+  await pill.first().click();
+  await appFrame.waitForFunction(
+    () => document.querySelectorAll('.jump-latest-pill').length === 0,
+    null,
+    { timeout: 10_000 },
+  );
+  await appFrame.waitForFunction(
+    () => {
+      const main = document.querySelector('main.transcript');
+      return Boolean(main && main.scrollHeight - main.scrollTop - main.clientHeight <= 36);
+    },
+    null,
+    { timeout: 10_000 },
+  );
+
+  // #74 clearance: fully scrolled, the bottom-most row must sit clear above the
+  // pill's footprint (pill ≈ 26px tall + 10px offset inside the wrap).
+  const bottom = await appFrame.evaluate(boxesOf);
+  ok(bottom.lastRow, 'a bottom-most transcript row must exist');
+  const pillZoneTop = bottom.main.bottom - 36;
+  ok(
+    bottom.lastRow.bottom <= pillZoneTop + 2,
+    `bottom content must scroll clear above the pill footprint (last row bottom ${bottom.lastRow.bottom} vs pill zone top ${pillZoneTop})`,
+  );
+  log('  ok: pill inside transcript, clear of the composer, and bottom content clears its footprint');
+}
+
+async function main() {
+  if (!existsSync(path.join(PLUGIN_ROOT, 'src', 'ui', 'sessionEventReducer.ts'))) {
+    // Sanity guard: the script must run from the repo checkout.
+    fail(`run this from the acp-agy repo (expected under ${PLUGIN_ROOT})`);
+  }
+  // Always rebuild so the E2E exercises the current src/ui bundle.
+  log('building dist/app.html');
+  execFileSync(process.execPath, [path.join(PLUGIN_ROOT, 'build.mjs')], { stdio: 'inherit' });
+
+  const { executablePath, source } = detectBrowserExecutable();
+  log(`browser: ${source} -> ${executablePath}`);
+
+  // Equivalent to `scripts/dogfood-ui.mjs --mock` (mock agent on, 360px pane).
+  const host = await startDogfoodHost({
+    port: 0,
+    includeMock: true,
+    initialWidth: 360,
+    enableSse: true,
+  });
+  log(`dogfood host: ${host.url} (cwd ${host.cwd}, sse ${host.sseOrigin || 'off'})`);
+
+  const browser = await chromium.launch({ executablePath, headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 420, height: 640 } });
+    page.on('pageerror', (err) => fail(`uncaught page error in app iframe: ${err.message}`));
+    await page.goto(host.url);
+    const appFrame = await findAppFrame(page);
+    await appFrame
+      .locator('textarea[aria-label^="Message"]')
+      .first()
+      .waitFor({ state: 'visible', timeout: 20_000 });
+    log('app booted inside the 360px pane');
+
+    await checkActiveTabVisibleAt360(appFrame);
+    await checkCrashDedupAndRecovery(appFrame);
+    await checkPermissionRecord(appFrame);
+    await checkJumpPillClearance(appFrame);
+
+    log('all dogfood E2E checks passed');
+  } finally {
+    await browser.close().catch(() => {});
+    await host.close();
+  }
+}
+
+main().catch((err) => {
+  console.error(`[dogfood:e2e] FAILED: ${err?.message || err}`);
+  process.exitCode = 1;
+});

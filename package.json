@@ -13,7 +13,8 @@
     "install:plugin": "node scripts/install-plugin.mjs",
     "issues": "node scripts/gh-issues.mjs",
     "acp": "node scripts/acp-run.mjs",
-    "dogfood:ui": "node scripts/dogfood-ui.mjs"
+    "dogfood:ui": "node scripts/dogfood-ui.mjs",
+    "dogfood:e2e": "node scripts/dogfood-e2e.mjs"
   },
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "^0.114.0",
@@ -30,6 +31,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "esbuild": "^0.28.0",
+    "playwright-core": "^1.65.2",
     "typescript": "^5.8.0"
   }
 }
