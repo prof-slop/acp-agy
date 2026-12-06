@@ -133,10 +133,16 @@ export interface StripDrag {
   sessionId?: string;
   startX: number;
   startScrollLeft: number;
+  /** #91: strip viewport left at drag start so any container shift never offsets the dragged tab. */
+  startStripLeft?: number;
   dragging: boolean;
   /** #86: tab slots measured once at pointer-down, before any sibling slides. */
   slots?: TabSlot[];
   fromIndex?: number;
+  /** Latest pointer clientX for smooth rAF edge auto-scroll (#91). */
+  lastClientX?: number;
+  autoScrollRaf?: number | null;
+  autoScrollLastTs?: number;
   /** Latest rendered drag state; read on drop so stale closures never commit old data. */
   view?: TabDragView;
 }
@@ -152,13 +158,54 @@ export interface TabDragView {
   shift: number;
 }
 
-/** #86: keep the dragged tab inside the row of tabs. */
-export function clampDragOffset(offset: number, slots: TabSlot[], fromIndex: number): number {
+/** #86/#91: keep the dragged tab inside both the row of tabs and the visible strip viewport. */
+export function clampDragOffset(
+  offset: number,
+  slots: TabSlot[],
+  fromIndex: number,
+  viewport?: { scrollLeft: number; clientWidth: number },
+): number {
   const from = slots[fromIndex];
   if (!from || slots.length === 0) return 0;
-  const min = slots[0].left - from.left;
-  const max = slots[slots.length - 1].right - from.right;
+  const contentMin = slots[0].left - from.left;
+  const contentMax = slots[slots.length - 1].right - from.right;
+  let min = contentMin;
+  let max = contentMax;
+  if (viewport && viewport.clientWidth > 0) {
+    const visLeft = viewport.scrollLeft - from.left;
+    const visRight = viewport.scrollLeft + viewport.clientWidth - from.right;
+    // When the tab fits in the visible strip, keep the whole tab inside it; when wider than
+    // a narrow strip, keep it spanning the visible strip instead of clipping to a sliver.
+    const vMin = Math.min(visLeft, visRight);
+    const vMax = Math.max(visLeft, visRight);
+    min = Math.max(min, vMin);
+    max = Math.min(max, vMax);
+    if (min > max) {
+      return Math.max(contentMin, Math.min(contentMax, vMin));
+    }
+  }
   return Math.max(min, Math.min(max, offset));
+}
+
+/** #91: time-scaled horizontal scroll delta (px) when dragging near the strip edges. */
+export function autoScrollStep(clientX: number, stripLeft: number, stripRight: number, dtMs: number): number {
+  const width = stripRight - stripLeft;
+  if (width <= 0 || dtMs <= 0) return 0;
+  const edge = Math.min(28, Math.max(12, width * 0.18));
+  let dir = 0;
+  let depth = 0;
+  if (clientX < stripLeft + edge) {
+    dir = -1;
+    depth = stripLeft + edge - clientX;
+  } else if (clientX > stripRight - edge) {
+    dir = 1;
+    depth = clientX - (stripRight - edge);
+  } else {
+    return 0;
+  }
+  const ratio = Math.min(1, Math.max(0, depth / edge));
+  const speedPxPerSec = 90 + ratio * 190;
+  return dir * speedPxPerSec * (Math.min(dtMs, 50) / 1000);
 }
 
 /** #86: px a sibling slides so the dragged tab has a gap at `targetIndex`. */
@@ -499,6 +546,8 @@ export function TopBar({
       return Math.min(box.right, strip.right) - Math.max(box.left, strip.left) >= Math.min(box.width, strip.width) - 1;
     };
     const measure = () => {
+      // #91: never mount/unmount ‹ / › mid-drag; shifting .tab-strip by ±22px makes dragging jump.
+      if (dragRef.current?.dragging) return;
       const next = stripOverflowState(el);
       setOverflow((prev) =>
         prev.canScrollLeft === next.canScrollLeft && prev.canScrollRight === next.canScrollRight ? prev : next,
@@ -604,9 +653,91 @@ export function TopBar({
     });
   };
 
+  const stopAutoScroll = (drag: StripDrag | null) => {
+    if (!drag || drag.autoScrollRaf == null) return;
+    const cancel = (globalThis as { cancelAnimationFrame?: (id: number) => void }).cancelAnimationFrame;
+    if (typeof cancel === 'function') cancel(drag.autoScrollRaf);
+    drag.autoScrollRaf = null;
+    drag.autoScrollLastTs = undefined;
+  };
+
+  useEffect(() => () => stopAutoScroll(dragRef.current), []);
+
+  const updateReorderView = (strip: HTMLDivElement, drag: StripDrag, clientX: number) => {
+    const slots = drag.slots;
+    const fromIndex = drag.fromIndex;
+    if (!slots || fromIndex === undefined || !drag.sessionId) return;
+    const from = slots[fromIndex];
+    if (!from) return;
+    const stripRect = strip.getBoundingClientRect?.();
+    const stripLeft = stripRect?.left ?? 0;
+    const stripRight = stripRect?.right ?? stripLeft + strip.clientWidth;
+    const rawOffset =
+      clientX - drag.startX + (strip.scrollLeft - drag.startScrollLeft) - (stripLeft - (drag.startStripLeft ?? stripLeft));
+    const viewport = strip.clientWidth > 0 ? { scrollLeft: strip.scrollLeft, clientWidth: strip.clientWidth } : undefined;
+    const offset = clampDragOffset(rawOffset, slots, fromIndex, viewport);
+    const clampedClientX =
+      stripRight > stripLeft ? Math.max(stripLeft, Math.min(stripRight, clientX)) : clientX;
+    // The pointer picks the slot (crossing a neighbour's midpoint), so the gap that
+    // opens is always under the cursor, whatever the tab widths.
+    const pointerX = clampedClientX - stripLeft + strip.scrollLeft;
+    const targetIndex = tabDropIndex(slots, pointerX, fromIndex);
+    const gap = slots.length > 1 ? Math.max(0, slots[1].left - slots[0].right) : 0;
+    const view: TabDragView = {
+      sessionId: drag.sessionId,
+      fromIndex,
+      targetIndex,
+      offset,
+      shift: from.right - from.left + gap,
+    };
+    drag.view = view;
+    setDragView(view);
+  };
+
+  const syncAutoScroll = (strip: HTMLDivElement, drag: StripDrag) => {
+    const raf = (globalThis as { requestAnimationFrame?: (cb: (ts: number) => void) => number }).requestAnimationFrame;
+    if (strip.scrollWidth <= strip.clientWidth + 1 || typeof raf !== 'function') {
+      stopAutoScroll(drag);
+      return;
+    }
+    const rect = strip.getBoundingClientRect?.();
+    const stripLeft = rect?.left ?? 0;
+    const stripRight = rect?.right ?? stripLeft + strip.clientWidth;
+    if (autoScrollStep(drag.lastClientX ?? drag.startX, stripLeft, stripRight, 16) === 0) {
+      stopAutoScroll(drag);
+      return;
+    }
+    if (drag.autoScrollRaf != null) return;
+    drag.autoScrollLastTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const tick = (now: number) => {
+      if (dragRef.current !== drag || !drag.dragging) {
+        drag.autoScrollRaf = null;
+        return;
+      }
+      const dt = Math.max(1, now - (drag.autoScrollLastTs ?? now));
+      drag.autoScrollLastTs = now;
+      const r = strip.getBoundingClientRect?.();
+      const sLeft = r?.left ?? 0;
+      const sRight = r?.right ?? sLeft + strip.clientWidth;
+      const step = autoScrollStep(drag.lastClientX ?? drag.startX, sLeft, sRight, dt);
+      if (step === 0) {
+        drag.autoScrollRaf = null;
+        return;
+      }
+      const prevScroll = strip.scrollLeft;
+      strip.scrollTo?.({ left: prevScroll + step, behavior: 'instant' });
+      if (strip.scrollLeft !== prevScroll) {
+        updateReorderView(strip, drag, drag.lastClientX ?? drag.startX);
+      }
+      drag.autoScrollRaf = raf(tick);
+    };
+    drag.autoScrollRaf = raf(tick);
+  };
+
   // #86: the order is committed once, on drop. `commit: false` (pointer cancel) snaps back.
   const endDrag = (commit = true) => {
     const drag = dragRef.current;
+    stopAutoScroll(drag);
     const wasDragging = Boolean(drag?.dragging);
     dragRef.current = null;
     const view = drag?.view ?? null;
@@ -621,6 +752,14 @@ export function TopBar({
       nextFrame(() => nextFrame(() => setSettle(null)));
     }
     if (wasDragging) {
+      // #91: overflow buttons stay frozen during drag; refresh them once the drag ends.
+      const strip = stripRef.current;
+      if (strip) {
+        const next = stripOverflowState(strip);
+        setOverflow((prev) =>
+          prev.canScrollLeft === next.canScrollLeft && prev.canScrollRight === next.canScrollRight ? prev : next,
+        );
+      }
       // Clear click suppression after the trailing click tick so releasing outside
       // the strip can never swallow the next real click (#83).
       setTimeout(() => {
@@ -670,6 +809,7 @@ export function TopBar({
                 sessionId,
                 startX: e.clientX,
                 startScrollLeft: e.currentTarget.scrollLeft,
+                startStripLeft: e.currentTarget.getBoundingClientRect?.().left ?? 0,
                 dragging: false,
               };
             } else {
@@ -693,13 +833,17 @@ export function TopBar({
               const strip = e.currentTarget;
               if (!drag.dragging && Math.abs(e.clientX - drag.startX) <= DRAG_THRESHOLD_PX) return;
               if (!drag.dragging) {
-                // #86: measure every tab once, before siblings start sliding, in content
-                // coordinates so auto-scroll during the drag does not skew the math.
+                // #86/#91: measure every tab once in layout coordinates (immune to any
+                // mid-transition CSS transform or later auto-scroll).
                 const wraps = Array.from(strip.querySelectorAll<HTMLElement>('.tab-pill-wrap[data-session-id]'));
                 const fromIndex = wraps.findIndex((w) => w.getAttribute('data-session-id') === drag.sessionId);
                 if (fromIndex < 0) return;
-                const base = (strip.getBoundingClientRect?.().left ?? 0) - strip.scrollLeft;
+                const stripLeft = strip.getBoundingClientRect?.().left ?? 0;
+                const base = stripLeft - strip.scrollLeft;
                 drag.slots = wraps.map((w) => {
+                  if (w.offsetParent === strip && typeof w.offsetWidth === 'number' && w.offsetWidth > 0) {
+                    return { left: w.offsetLeft, right: w.offsetLeft + w.offsetWidth };
+                  }
                   const r = w.getBoundingClientRect();
                   return { left: r.left - base, right: r.right - base };
                 });
@@ -710,37 +854,9 @@ export function TopBar({
                 setSettle(null);
                 strip.setPointerCapture?.(e.pointerId);
               }
-              const slots = drag.slots!;
-              const fromIndex = drag.fromIndex!;
-              // Auto-scroll gently near strip edges when dragging across an overflowing strip.
-              if (strip.scrollWidth > strip.clientWidth + 1) {
-                const stripRect = strip.getBoundingClientRect();
-                if (e.clientX < stripRect.left + 20) {
-                  strip.scrollTo?.({ left: strip.scrollLeft - 12, behavior: 'instant' });
-                } else if (e.clientX > stripRect.right - 20) {
-                  strip.scrollTo?.({ left: strip.scrollLeft + 12, behavior: 'instant' });
-                }
-              }
-              const from = slots[fromIndex];
-              const offset = clampDragOffset(
-                e.clientX - drag.startX + (strip.scrollLeft - drag.startScrollLeft),
-                slots,
-                fromIndex,
-              );
-              // The pointer picks the slot (crossing a neighbour's midpoint), so the gap that
-              // opens is always under the cursor, whatever the tab widths.
-              const pointerX = e.clientX - (strip.getBoundingClientRect?.().left ?? 0) + strip.scrollLeft;
-              const targetIndex = tabDropIndex(slots, pointerX, fromIndex);
-              const gap = slots.length > 1 ? Math.max(0, slots[1].left - slots[0].right) : 0;
-              const view: TabDragView = {
-                sessionId: drag.sessionId,
-                fromIndex,
-                targetIndex,
-                offset,
-                shift: from.right - from.left + gap,
-              };
-              drag.view = view;
-              setDragView(view);
+              drag.lastClientX = e.clientX;
+              updateReorderView(strip, drag, e.clientX);
+              syncAutoScroll(strip, drag);
               return;
             }
             if (e.currentTarget.scrollWidth <= e.currentTarget.clientWidth + 1) return;

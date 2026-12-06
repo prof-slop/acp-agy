@@ -109,6 +109,7 @@ button:disabled {
   min-width: 0;
   flex: 0 1 auto;
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: none;
   /* #71: keep the selected tab in view when the strip overflows at narrow widths. */
   scroll-behavior: smooth;
@@ -129,16 +130,17 @@ button:disabled {
   }
 }
 
-/* #81: edge fades only on the side that still hides tabs. */
-.tab-strip.has-overflow-left:not(.has-overflow-right) {
+/* #81/#91: edge fades only on the side that still hides tabs, disabled while dragging so the
+   dragged pill's accent border stays crisp at the edges. */
+.tab-strip:not(.is-dragging).has-overflow-left:not(.has-overflow-right) {
   -webkit-mask-image: linear-gradient(to right, transparent, #000 14px);
   mask-image: linear-gradient(to right, transparent, #000 14px);
 }
-.tab-strip.has-overflow-right:not(.has-overflow-left) {
+.tab-strip:not(.is-dragging).has-overflow-right:not(.has-overflow-left) {
   -webkit-mask-image: linear-gradient(to left, transparent, #000 14px);
   mask-image: linear-gradient(to left, transparent, #000 14px);
 }
-.tab-strip.has-overflow-left.has-overflow-right {
+.tab-strip:not(.is-dragging).has-overflow-left.has-overflow-right {
   -webkit-mask-image: linear-gradient(to right, transparent, #000 14px, #000 calc(100% - 14px), transparent);
   mask-image: linear-gradient(to right, transparent, #000 14px, #000 calc(100% - 14px), transparent);
 }
@@ -214,10 +216,11 @@ button:disabled {
   pointer-events: none;
 }
 .tab-strip.is-dragging .tab-pill-wrap.dragging {
-  z-index: 1;
+  z-index: 2;
   transition: none;
   background: var(--surface-subtle);
   border-color: var(--accent);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
   cursor: grabbing;
 }
 .tab-strip.is-dragging .tab-pill-wrap.dragging .tab-close-btn {

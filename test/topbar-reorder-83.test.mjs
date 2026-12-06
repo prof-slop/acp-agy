@@ -395,3 +395,96 @@ test('pointer cancel mid-drag snaps back without reordering (#86)', async () => 
   assert.ok(wraps.every((w) => w.props.style === undefined));
   assert.doesNotMatch(fx.strip().props.className, /\bis-dragging\b|\bis-settling\b/);
 });
+
+test('clampDragOffset keeps the dragged tab inside the visible strip viewport when overflowing (#91)', async () => {
+  const mod = await loadTopBarModule();
+  const slots = [
+    { left: 0, right: 108 },
+    { left: 112, right: 204 },
+    { left: 208, right: 352 },
+    { left: 356, right: 448 },
+  ];
+  // Narrow visible viewport [40, 228] (clientWidth 188): tab 0 (width 108) must stay inside [40, 228] -> offset in [40, 120].
+  assert.equal(mod.clampDragOffset(240, slots, 0, { scrollLeft: 40, clientWidth: 188 }), 120);
+  assert.equal(mod.clampDragOffset(10, slots, 0, { scrollLeft: 40, clientWidth: 188 }), 40);
+  assert.equal(mod.clampDragOffset(80, slots, 0, { scrollLeft: 40, clientWidth: 188 }), 80);
+
+  // Tab wider than strip (width 144 in 128px viewport [100, 228]): stays spanning the viewport, never clipped to a sliver.
+  assert.equal(mod.clampDragOffset(-200, slots, 2, { scrollLeft: 100, clientWidth: 128 }), -124);
+  assert.equal(mod.clampDragOffset(200, slots, 2, { scrollLeft: 100, clientWidth: 128 }), -108);
+});
+
+test('autoScrollStep produces bounded, time-scaled edge scrolling (#91)', async () => {
+  const mod = await loadTopBarModule();
+  assert.equal(typeof mod.autoScrollStep, 'function');
+  // Middle of strip [10, 198]: no scroll.
+  assert.equal(mod.autoScrollStep(100, 10, 198, 16), 0);
+  // Right edge: positive, smooth, bounded even for huge dt spikes.
+  const r16 = mod.autoScrollStep(195, 10, 198, 16);
+  const r500 = mod.autoScrollStep(195, 10, 198, 500);
+  assert.ok(r16 > 0 && r16 < 8, `16ms step should be gentle, got ${r16}`);
+  assert.ok(r500 > r16 && r500 <= 20, `dt spike must be capped, got ${r500}`);
+  // Left edge: negative, symmetric.
+  const l16 = mod.autoScrollStep(13, 10, 198, 16);
+  assert.ok(l16 < 0 && l16 > -8, `16ms left step should be gentle, got ${l16}`);
+});
+
+test('overflowing strip drag compensates for stripRect.left shift and clamps tab inside visible strip (#91)', async () => {
+  const mod = await loadTopBarModule();
+  const mk = (id, n) => ({ sessionId: id, conversationId: 'c1', createdAt: n, updatedAt: n, agentId: 'claude', modelId: `m${n}`, title: `Tab ${n}` });
+  const tabs = [mk('a', 1), mk('b', 2), mk('c', 3), mk('d', 4)];
+  const render = mountTopBar(mod, {
+    sessions: tabs,
+    activeSession: tabs[0],
+    workspace: { cwd: '/repo', workspacePaths: ['/repo'], conversationId: 'c1', pinned: false, autoSynced: false, hookCwd: null, recentWorkspaces: [], updatedAt: null },
+    backgroundRuns: [],
+    onSelectSession: () => {},
+    onNewSession: () => {},
+    onDeleteSession: () => {},
+    onPinWorkspace: () => {},
+    onFollowActiveWorkspace: () => {},
+  });
+  const rects = { a: [10, 118], b: [122, 214], c: [218, 362], d: [366, 458] };
+  let stripLeft = 10;
+  const stripEl = {
+    scrollLeft: 0,
+    scrollWidth: 448,
+    clientWidth: 188,
+    setPointerCapture() {},
+    scrollTo({ left }) { this.scrollLeft = Math.max(0, Math.min(this.scrollWidth - this.clientWidth, left)); },
+    getBoundingClientRect: () => ({ left: stripLeft, right: stripLeft + stripEl.clientWidth }),
+    querySelectorAll: () => fakeWraps,
+  };
+  const fakeWraps = ['a', 'b', 'c', 'd'].map((id) => ({
+    getAttribute: (k) => (k === 'data-session-id' ? id : null),
+    offsetParent: stripEl,
+    offsetLeft: rects[id][0] - 10,
+    offsetWidth: rects[id][1] - rects[id][0],
+    getBoundingClientRect: () => ({ left: rects[id][0] - stripEl.scrollLeft + (stripLeft - 10), right: rects[id][1] - stripEl.scrollLeft + (stripLeft - 10) }),
+  }));
+  const strip = () => findAll(render(), (n) => n.props?.role === 'tablist')[0];
+  const wraps = () => findAll(render(), (n) => String(n.props?.className || '').includes('tab-pill-wrap'));
+
+  const s = strip();
+  s.props.onPointerDown({
+    button: 0,
+    isPrimary: true,
+    clientX: 60,
+    target: { closest: (sel) => (sel === '.tab-pill-wrap' ? fakeWraps[0] : null) },
+    currentTarget: stripEl,
+  });
+  // Simulate stripRect.left shifting +22px and scrollLeft advancing +20px mid-drag:
+  // pointer moved +20px (60 -> 80), so screen position of tab a must shift by +20px, NOT +42px.
+  stripLeft = 32;
+  stripEl.scrollLeft = 20;
+  s.props.onPointerMove({ buttons: 1, pointerId: 1, clientX: 80, currentTarget: stripEl });
+  // Content offset = (80 - 60) + (20 - 0) - (32 - 10) = 20 + 20 - 22 = 18; clamped to viewport min (20) -> 20px.
+  assert.equal(wraps()[0].props.style?.transform, 'translateX(20px)');
+
+  // Dragging far past strip right edge (clientX = 400) must clamp tab inside visible strip [20, 208],
+  // so tab a (width 108) stops at offset 208 - 108 = 100px instead of vanishing off-screen!
+  s.props.onPointerMove({ buttons: 1, pointerId: 1, clientX: 400, currentTarget: stripEl });
+  assert.equal(wraps()[0].props.style?.transform, 'translateX(100px)');
+
+  strip().props.onPointerCancel();
+});
