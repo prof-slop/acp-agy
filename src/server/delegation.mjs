@@ -268,7 +268,7 @@ export function createDelegation(ctx) {
   }
 
   function buildTurnResult(turn) {
-    const cwd = sessionStore.get(turn.sessionId)?.cwd || null;
+    const cwd = turn.source !== 'user' ? sessionStore.get(turn.sessionId)?.cwd || null : null;
     const gitChangeset = cwd ? getGitChangesetSummary(cwd) : null;
     return {
       status: turn.status,
