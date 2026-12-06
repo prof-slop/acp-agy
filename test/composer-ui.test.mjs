@@ -886,7 +886,7 @@ test('#76/#87 composer renders a compact circular usage ring (Claude/Codex usage
   }
 
   const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
-  assert.match(css, /\.usage-meter\s*\{[^}]*width:\s*22px/);
+  assert.match(css, /\.usage-meter\s*\{[^}]*width:\s*24px/);
   assert.match(css, /\.usage-ring-fill\s*\{[^}]*stroke:\s*currentColor/);
   assert.match(css, /\.usage-meter\.usage-meter--warn[^{]*\{[^}]*var\(--warning/);
   assert.match(css, /\.usage-meter\.usage-meter--danger[^{]*\{[^}]*var\(--danger/);

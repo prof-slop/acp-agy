@@ -242,13 +242,10 @@ async function checkActiveTabVisibleAt360(appFrame) {
     () => {
       const strip = document.querySelector('.tab-strip');
       const pill = strip?.querySelector('.tab-pill.active');
-      return Boolean(
-        strip &&
-          pill &&
-          pill.getAttribute('aria-selected') === 'true' &&
-          pill.offsetLeft >= strip.scrollLeft - 1 &&
-          pill.offsetLeft + pill.offsetWidth <= strip.scrollLeft + strip.clientWidth + 1,
-      );
+      if (!strip || !pill || pill.getAttribute('aria-selected') !== 'true') return false;
+      const pr = pill.getBoundingClientRect();
+      const sr = strip.getBoundingClientRect();
+      return pr.left >= sr.left - 1 && pr.right <= sr.right + 1;
     },
     null,
     { timeout: 10_000 },
@@ -262,13 +259,10 @@ async function checkActiveTabVisibleAt360(appFrame) {
     () => {
       const strip = document.querySelector('.tab-strip');
       const pill = strip?.querySelector('.tab-pill.active');
-      return Boolean(
-        strip &&
-          pill &&
-          pill.getAttribute('aria-selected') === 'true' &&
-          pill.offsetLeft >= strip.scrollLeft - 1 &&
-          pill.offsetLeft + pill.offsetWidth <= strip.scrollLeft + strip.clientWidth + 1,
-      );
+      if (!strip || !pill || pill.getAttribute('aria-selected') !== 'true') return false;
+      const pr = pill.getBoundingClientRect();
+      const sr = strip.getBoundingClientRect();
+      return pr.left >= sr.left - 1 && pr.right <= sr.right + 1;
     },
     null,
     { timeout: 10_000 },
@@ -427,12 +421,24 @@ async function checkTabSlidingAt360(appFrame) {
   // #83: drag-to-reorder tabs (dragging the first visible tab past the second swaps their order
   // without switching the active tab or swallowing the next click).
   await page.keyboard.press('Home');
-  await waitFor(
-    'Home returns to first tab and scrolls strip to start',
-    () =>
-      document.querySelectorAll('.tab-strip [role="tab"]')[0]?.getAttribute('aria-selected') === 'true' &&
-      document.querySelector('.tab-strip').scrollLeft < 2,
-  );
+  await appFrame
+    .waitForFunction(
+      () =>
+        document.querySelectorAll('.tab-strip [role="tab"]')[0]?.getAttribute('aria-selected') === 'true' &&
+        document.querySelector('.tab-strip').scrollLeft < 2,
+      null,
+      { timeout: 5_000 },
+    )
+    .catch(async () => {
+      const st = await appFrame.evaluate(() => ({
+        active: document.activeElement?.className,
+        selIdx: Array.from(document.querySelectorAll('.tab-strip [role="tab"]')).findIndex((t) => t.getAttribute('aria-selected') === 'true'),
+        sl: document.querySelector('.tab-strip')?.scrollLeft,
+        cw: document.querySelector('.tab-strip')?.clientWidth,
+        sw: document.querySelector('.tab-strip')?.scrollWidth,
+      }));
+      fail(`timed out waiting for: Home returns to first tab and scrolls strip to start (${JSON.stringify(st)})`);
+    });
   const orderBefore = await appFrame.evaluate(() =>
     Array.from(document.querySelectorAll('.tab-strip .tab-pill-wrap')).map((w) => w.getAttribute('data-session-id')),
   );

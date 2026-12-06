@@ -553,14 +553,20 @@ export function TopBar({
   // end up off-screen at narrow widths (e.g. 360px). Keep it in view on every switch.
   useEffect(() => {
     userSlidRef.current = false;
+    const strip = stripRef.current;
     const el =
       activeTabRef.current ||
       activeTabButtonRef.current ||
       (typeof document !== 'undefined'
         ? document.querySelector?.('.tab-strip [role="tab"][aria-selected="true"]')
         : null);
+    const behavior = stripScrollBehavior(prefersReducedMotion());
+    if (strip && activeSession?.sessionId && visibleTabs[0]?.sessionId === activeSession.sessionId && strip.scrollTo) {
+      strip.scrollTo({ left: 0, behavior });
+      return;
+    }
     el?.scrollIntoView?.({
-      behavior: stripScrollBehavior(prefersReducedMotion()),
+      behavior,
       block: 'nearest',
       inline: 'nearest',
     });
