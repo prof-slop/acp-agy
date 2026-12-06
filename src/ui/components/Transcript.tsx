@@ -333,6 +333,30 @@ export const PlanRow = memo(function PlanRow({ item }: { item: TranscriptItem })
   );
 });
 
+/** #77: compact one-line inline record of a resolved permission decision. */
+const PermissionRecordRow = memo(function PermissionRecordRow({ item }: { item: TranscriptItem }) {
+  const allowed = item.decision === 'allowed';
+  const cancelled = item.decision === 'cancelled';
+  const label =
+    item.decision === 'denied'
+      ? 'Denied'
+      : cancelled
+        ? 'Cancelled'
+        : item.optionKind === 'allow_always'
+          ? 'Allowed always'
+          : 'Allowed once';
+  return (
+    <div className={`perm-record${allowed ? ' allowed' : ''}`}>
+      <span className="perm-record-glyph" aria-hidden="true">
+        {allowed ? '✓' : '✗'}
+      </span>
+      <span className="perm-record-text">
+        {label}: {item.title}
+      </span>
+    </div>
+  );
+});
+
 type ThoughtViewMode = 'live' | 'expanded' | 'collapsed';
 
 export const ThoughtRow = memo(function ThoughtRow({ item }: { item: TranscriptItem }) {
@@ -869,6 +893,7 @@ export function Transcript({
           if (item.kind === 'user') return <UserRow key={item.id} item={item} />;
           if (item.kind === 'thought') return <ThoughtRow key={item.id} item={item} />;
           if (item.kind === 'plan') return <PlanRow key={item.id} item={item} />;
+          if (item.kind === 'permission') return <PermissionRecordRow key={item.id} item={item} />;
           if (item.kind === 'error') {
             const latest = item.id === lastErrorId;
             return (

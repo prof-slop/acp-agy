@@ -1235,6 +1235,39 @@ button:disabled {
   background: var(--bg-3);
 }
 
+/* #77: inline transcript record of a resolved permission decision —
+   compact monochrome one-liner, success/danger glyphs only. */
+.perm-record {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--fg-2);
+  min-width: 0;
+}
+
+.perm-record-glyph {
+  flex: 0 0 auto;
+  font-weight: 700;
+  color: var(--danger);
+}
+
+.perm-record.allowed .perm-record-glyph {
+  color: var(--success);
+}
+
+.perm-record-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Floating Bottom Composer */
 .composer-wrap {
   flex: 0 0 auto;

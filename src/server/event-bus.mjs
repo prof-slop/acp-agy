@@ -2,13 +2,20 @@
 // Everything else (permissions, agent status, turn lifecycle, session changes) wakes pollers immediately.
 const COALESCED_EVENT_TYPES = new Set(['session/delta', 'session/item']);
 
-export function createEventBus({ maxEvents = 1000, wakeDelayMs = 40, pollerTtlMs = 5 * 60_000 } = {}) {
+export function createEventBus({ maxEvents = 1000, wakeDelayMs = 40, pollerTtlMs = 5 * 60_000, onPermissionRecord } = {}) {
   let seq = 0;
   let nextPermId = 1;
   const events = [];
   const waiters = new Set();
   const pendingPermissions = new Map();
   const pollerLastSeen = new Map();
+  // #77: optional hook (wired by the hub) that persists a compact transcript record
+  // for each resolved permission and emits it as `session/item`.
+  let permissionRecorder = typeof onPermissionRecord === 'function' ? onPermissionRecord : null;
+
+  function setPermissionRecorder(fn) {
+    permissionRecorder = typeof fn === 'function' ? fn : null;
+  }
 
   let wakeTimer = null;
 
@@ -130,6 +137,47 @@ export function createEventBus({ maxEvents = 1000, wakeDelayMs = 40, pollerTtlMs
     return { permissionId, promise };
   }
 
+  // #77: classify a selected option into 'allowed' | 'denied' from the option kind
+  // (falling back to the option's id/name when the kind is missing).
+  function decisionFromOption(option, optionId) {
+    const kind = String(option?.kind || '').toLowerCase();
+    if (kind.startsWith('allow')) return 'allowed';
+    if (kind.startsWith('reject') || kind.startsWith('deny')) return 'denied';
+    const label = String(option?.name || optionId || '').toLowerCase();
+    return /reject|deny|don'?t/.test(label) ? 'denied' : 'allowed';
+  }
+
+  function permissionMetaFor(entry, normalized) {
+    if (normalized.outcome !== 'selected') {
+      return { decision: 'cancelled', optionId: null, optionName: null, optionKind: null };
+    }
+    const option = entry.options.find((o) => o && o.optionId === normalized.optionId) || null;
+    return {
+      decision: decisionFromOption(option, normalized.optionId),
+      optionId: normalized.optionId,
+      optionName: option?.name ? String(option.name) : normalized.optionId,
+      optionKind: option?.kind ? String(option.kind) : null,
+    };
+  }
+
+  function emitPermissionRecord(entry, meta) {
+    if (!permissionRecorder || !entry.sessionId) return;
+    const item = {
+      id: `permrec_${entry.createdAt}_${entry.permissionId}`,
+      kind: 'permission',
+      title: entry.title,
+      decision: meta.decision,
+      optionName: meta.optionName,
+      optionKind: meta.optionKind,
+      ts: Date.now(),
+    };
+    try {
+      permissionRecorder(entry.sessionId, item);
+    } catch {
+      // Recording is best-effort; never break permission resolution.
+    }
+  }
+
   function respondPermission(permissionId, outcome) {
     const key = String(permissionId || '').trim();
     const entry = pendingPermissions.get(key);
@@ -142,11 +190,20 @@ export function createEventBus({ maxEvents = 1000, wakeDelayMs = 40, pollerTtlMs
         ? { outcome: 'selected', optionId: outcome.optionId.trim() }
         : { outcome: 'cancelled', reason: outcome?.reason || 'cancelled' };
     entry.resolve(normalized);
+    const meta = permissionMetaFor(entry, normalized);
+    // #77: additive metadata on top of the original shape (permissionId/sessionId/outcome stay intact).
     push('permission/resolved', {
       permissionId: key,
       sessionId: entry.sessionId,
       outcome: normalized,
+      title: entry.title,
+      kind: entry.kind,
+      decision: meta.decision,
+      optionId: meta.optionId,
+      optionName: meta.optionName,
+      optionKind: meta.optionKind,
     });
+    emitPermissionRecord(entry, meta);
     return { ok: true, outcome: normalized };
   }
 
@@ -157,11 +214,19 @@ export function createEventBus({ maxEvents = 1000, wakeDelayMs = 40, pollerTtlMs
         pendingPermissions.delete(key);
         const outcome = { outcome: 'cancelled', reason };
         entry.resolve(outcome);
+        const meta = permissionMetaFor(entry, outcome);
         push('permission/resolved', {
           permissionId: key,
           sessionId: entry.sessionId,
           outcome,
+          title: entry.title,
+          kind: entry.kind,
+          decision: meta.decision,
+          optionId: meta.optionId,
+          optionName: meta.optionName,
+          optionKind: meta.optionKind,
         });
+        emitPermissionRecord(entry, meta);
       }
     }
   }
@@ -220,6 +285,7 @@ export function createEventBus({ maxEvents = 1000, wakeDelayMs = 40, pollerTtlMs
     markPollerSeen,
     hasActiveUiPoller,
     getPollerCount,
+    setPermissionRecorder,
     enqueuePermission,
     respondPermission,
     cancelSessionPermissions,

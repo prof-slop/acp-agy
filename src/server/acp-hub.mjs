@@ -105,6 +105,16 @@ export function createAcpHub({
   const connections = new Map();
   const agentMetaCache = new Map();
   const activeTurns = new Map();
+
+  // #77: persist resolved permission decisions as compact transcript items so they
+  // survive reloads/tab switches, and emit them live as `session/item`.
+  if (eventBus && typeof eventBus.setPermissionRecorder === 'function') {
+    eventBus.setPermissionRecorder((sessionId, item) => {
+      if (!sessionId || !sessionStore) return;
+      sessionStore.appendItem(sessionId, item);
+      eventBus.push('session/item', { sessionId, item });
+    });
+  }
   // Sessions whose `session/load` replay is in flight; content chunks emitted during that window are historical.
   const loadingSessions = new Set();
   // Post-turn / unsolicited streams (background subagents, background shell wakes) keyed by local session.

@@ -103,7 +103,7 @@ export interface PlanEntry {
 export interface TranscriptItem {
   id: string;
   turnId?: string | null;
-  kind: 'user' | 'thought' | 'tool' | 'assistant' | 'error' | 'plan';
+  kind: 'user' | 'thought' | 'tool' | 'assistant' | 'error' | 'plan' | 'permission';
   source?: 'user' | 'gemini' | string;
   agentId?: string;
   text?: string;
@@ -124,6 +124,10 @@ export interface TranscriptItem {
   /** #75: checklist steps of a `plan` item. */
   entries?: PlanEntry[];
   ts?: number;
+  /** #77: resolved-permission transcript record fields. */
+  decision?: 'allowed' | 'denied' | 'cancelled';
+  optionName?: string | null;
+  optionKind?: string | null;
 }
 
 export interface PermissionOption {
