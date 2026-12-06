@@ -108,8 +108,9 @@ test('Transcript renders attribution once per turn and polished tool rows (#45)'
   assert.match(html, /class="tool-elapsed">0\.3s</);
   assert.match(html, /tool-item failed/);
 
+  // #79: streaming turns now keep the agent/model label AND a live elapsed timer.
   const fallback = render([{ id: 'a', turnId: 't', kind: 'assistant', text: 'x', streaming: true }]);
-  assert.match(fallback, /class="turn-attribution">Mock Agent</);
+  assert.match(fallback, /class="turn-attribution">Mock Agent · 0\.0s</);
 });
 
 test('reading hierarchy CSS tokens and no new motion (#45)', () => {

@@ -2,8 +2,8 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from '
 import type { StarterChip } from '../starterChips';
 import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
 import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS, moreLines } from '../truncate';
-import { formatToolDuration, isToolRunning, normalizeToolKind, splitToolTitle, toolGroupSummary, toolKindGlyph, turnAttribution } from '../toolFormat';
-import type { AgentModel, PlanEntry, TranscriptItem } from '../types';
+import { formatToolDuration, isToolRunning, liveTurnAttribution, normalizeToolKind, sessionMetaLabel, splitToolTitle, toolGroupSummary, toolKindGlyph, turnAttribution } from '../toolFormat';
+import type { AgentModel, PlanEntry, SessionRecord, TranscriptItem } from '../types';
 
 interface TranscriptProps {
   items: TranscriptItem[];
@@ -26,6 +26,11 @@ interface TranscriptProps {
   /** #73: crash-recovery controls rendered on the latest inline error row. */
   onRetry?: () => void;
   onRestart?: () => void;
+  /** #79: start time of the active turn, used for the live elapsed timer. */
+  activeTurnStartedAt?: number | null;
+  /** #79: most recently updated sessions, shown on the empty tab. */
+  recentSessions?: SessionRecord[];
+  onSelectSession?: (sessionId: string) => void;
 }
 
 type RenderBlock =
@@ -650,6 +655,9 @@ export function Transcript({
   onPickStarter,
   onRetry,
   onRestart,
+  activeTurnStartedAt,
+  recentSessions,
+  onSelectSession,
 }: TranscriptProps) {
   const scrollRef = useRef<HTMLElement | null>(null);
   const stickyRef = useRef(true);
@@ -665,6 +673,21 @@ export function Transcript({
   const itemsCountRef = useRef(items.length);
   itemsCountRef.current = items.length;
   const [showJumpPill, setShowJumpPill] = useState(false);
+
+  // #79: tick once a second while a reply streams so its header keeps a live timer.
+  const hasStreamingTurn = items.some((it) => it.kind === 'assistant' && it.streaming);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const fallbackStartRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!hasStreamingTurn) {
+      fallbackStartRef.current = null;
+      return;
+    }
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    // Node test harnesses may not unmount; unref keeps the ticker from holding the process open.
+    (timer as unknown as { unref?: () => void }).unref?.();
+    return () => clearInterval(timer);
+  }, [hasStreamingTurn]);
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -848,6 +871,25 @@ export function Transcript({
                 ))}
               </div>
             )}
+            {recentSessions && recentSessions.length > 0 && onSelectSession && (
+              <div className="recent-sessions" role="group" aria-label="Recent sessions">
+                <div className="recent-label">Recent sessions</div>
+                {recentSessions.slice(0, 3).map((s) => (
+                  <button
+                    key={s.sessionId}
+                    type="button"
+                    className="recent-session"
+                    title={`${s.title} · ${sessionMetaLabel(s)}`}
+                    aria-label={`Open session ${s.title}`}
+                    onClick={() => onSelectSession(s.sessionId)}
+                  >
+                    <span className={`dot ${s.agentId}`} />
+                    <span className="recent-session-title">{s.title}</span>
+                    <span className="recent-session-meta">{sessionMetaLabel(s)}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </main>
       </div>
@@ -921,7 +963,17 @@ export function Transcript({
           if (firstReplyByTurn.get(turnKey) === item.id) {
             const last = lastReplyByTurn.get(turnKey) || item;
             const label = modelName(item.modelId) || (item.modelId ? item.modelId : modelName(activeModelId) || activeAgentName);
-            attribution = turnAttribution(label, last.turnDurationMs, last.streaming);
+            if (last.streaming) {
+              // #79: keep the model name AND a live timer for the whole stream, not just on completion.
+              const start = last.startedAt ?? activeTurnStartedAt ?? (() => {
+                const fallback = fallbackStartRef.current ?? nowMs;
+                fallbackStartRef.current = fallback;
+                return fallback;
+              })();
+              attribution = liveTurnAttribution(label, nowMs - start);
+            } else {
+              attribution = turnAttribution(label, last.turnDurationMs, false);
+            }
           }
           return (
             <AssistantRow

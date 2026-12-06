@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { rankFiles } from '../fileRank';
 import { useMenuKeyboard } from '../hooks/useMenuKeyboard';
 import type { AgentDescriptor, AgentMode, AgentModel, EffortConfig, SessionUsage, SlashCommand } from '../types';
 
@@ -86,7 +87,7 @@ export function Composer({
   const [openMenu, setOpenMenu] = useState<'agent' | 'model' | 'effort' | 'mode' | null>(null);
   const [acKind, setAcKind] = useState<'file' | 'command' | null>(null);
   const [acQuery, setAcQuery] = useState('');
-  const [acItems, setAcItems] = useState<Array<{ value: string; label: string; sub?: string }>>([]);
+  const [acItems, setAcItems] = useState<Array<{ value: string; label: string; sub?: string; dir?: boolean }>>([]);
   const [acIndex, setAcIndex] = useState(0);
   const [modelQuery, setModelQuery] = useState('');
 
@@ -158,7 +159,8 @@ export function Composer({
         try {
           const files = await onSearchFiles(acQuery);
           if (!cancelled) {
-            setAcItems(files.map((f) => ({ value: f, label: f })));
+            // #79: re-rank server candidates (prefix/segment/subsequence), mark directories by trailing slash.
+            setAcItems(rankFiles(files, acQuery).map((f) => ({ value: f, label: f, dir: f.endsWith('/') })));
             setAcIndex(0);
           }
         } catch {
@@ -322,7 +324,11 @@ export function Composer({
                 applyAutocomplete(item);
               }}
             >
+              {acKind === 'file' && (
+                <span className="ac-file-icon" aria-hidden="true">{item.dir ? '▸' : '▤'}</span>
+              )}
               <span className="popover-item-title">{item.label}</span>
+              {acKind === 'file' && item.dir && <span className="ac-file-badge">dir</span>}
               {item.sub && <span className="popover-item-sub">{item.sub}</span>}
             </button>
           ))}

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useMenuKeyboard } from '../hooks/useMenuKeyboard';
+import { sessionMetaLabel } from '../toolFormat';
 import type { BackgroundRun, SessionRecord, WorkspaceState } from '../types';
 
 interface TopBarProps {
@@ -307,7 +308,9 @@ export function TopBar({
             title="All workspace sessions"
             aria-label="All workspace sessions"
           >
-            <span className="chevron">▾</span>
+            <span className="history-glyph" aria-hidden="true">◷</span>
+            <span className="history-label">History</span>
+            <span className="chevron" aria-hidden="true">▾</span>
           </button>
 
           {openMenu === 'sessions' && (
@@ -373,7 +376,10 @@ export function TopBar({
                         >
                           <span className="popover-item-main">
                             <span className={`dot ${runningIds.has(s.sessionId) ? 'busy' : s.agentId}`} />
-                            <span className="popover-item-title">{s.title}</span>
+                            <span className="popover-item-text">
+                              <span className="popover-item-title">{s.title}</span>
+                              <span className="popover-item-detail">{sessionMetaLabel(s)}</span>
+                            </span>
                           </span>
                           <span className="popover-item-sub">{relativeTime(s.updatedAt)}</span>
                         </button>

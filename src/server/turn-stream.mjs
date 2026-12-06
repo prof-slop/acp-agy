@@ -115,6 +115,7 @@ export function createTurnStream({
         agentId,
         text: turn.currentAssistantText,
         streaming: false,
+        startedAt: turn.startedAt,
         modelId: turn.modelId ?? null,
         turnDurationMs: Math.max(0, Date.now() - turn.startedAt),
       },
@@ -152,6 +153,7 @@ export function createTurnStream({
       stream = {
         idPrefix: `bg_${randomUUID().replace(/-/g, '').slice(0, 10)}`,
         turnId: null,
+        startedAt: Date.now(),
         sessionId: localSessionId,
         agentId: agentId || session?.agentId || null,
         seq: 1,
@@ -429,6 +431,7 @@ export function createTurnStream({
             agentId,
             text: stream.currentAssistantText,
             streaming: true,
+            startedAt: stream.startedAt,
           },
           { flush: false, touchIndex: false },
         );

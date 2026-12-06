@@ -111,6 +111,35 @@ export function turnAttribution(label: string, durationMs?: number | null, strea
   return dur ? `${label} · ${dur}` : label;
 }
 
+/** #79: live line above a streaming reply: `Model · 4.2s` (counts from the turn start). */
+export function liveTurnAttribution(label: string, elapsedMs: number): string {
+  const ms = Number.isFinite(elapsedMs) && elapsedMs > 0 ? elapsedMs : 0;
+  const dur = ms < 10_000 ? `${(ms / 1000).toFixed(1)}s` : formatToolDuration(ms);
+  return `${label} · ${dur}`;
+}
+
+const SESSION_AGENTS: Record<string, string> = {
+  claude: 'Claude',
+  codex: 'Codex',
+  opencode: 'OpenCode',
+};
+
+/** #79: compact `Agent · Model` label for history and recent-session rows. */
+export function sessionMetaLabel(session: { agentId: string; modelId?: string | null }): string {
+  const agent = SESSION_AGENTS[session.agentId] || session.agentId;
+  const raw = (session.modelId || '').trim().split('/').pop() || '';
+  if (!raw) return agent;
+  const lower = raw.toLowerCase();
+  const short =
+    lower.includes('opus') ? 'Opus'
+      : lower.includes('sonnet') ? 'Sonnet'
+        : lower.includes('haiku') ? 'Haiku'
+          : lower.includes('deepseek') ? 'DeepSeek'
+            : lower.includes('gemini') ? 'Gemini'
+              : raw.replace(/\[[^\]]*\]$/, '').replace(/:free$/i, '').slice(0, 18);
+  return `${agent} · ${short}`;
+}
+
 // ---- Collapsed tool group summaries (#78) ----
 
 /** Minimal shape a tool row exposes to the summary helpers. */

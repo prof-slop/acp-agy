@@ -39,19 +39,8 @@ const rawCss = readFileSync(path.join(__dirname, 'src', 'ui', 'styles.css'), 'ut
 const minifiedCss = await transform(rawCss, { loader: 'css', minify: true });
 const css = minifiedCss.code.replace(/<\/style/gi, '<\\/style');
 
-const html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ACP</title>
-  <style>${css}</style>
-</head>
-<body>
-  <div id="root"></div>
-  <script>${js}</script>
-</body>
-</html>`;
+// Keep the shell on one line: whitespace between tags is the only remaining slack (#79).
+const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>ACP</title><style>${css}</style></head><body><div id="root"></div><script>${js}</script></body></html>`;
 
 mkdirSync(path.join(__dirname, 'dist'), { recursive: true });
 writeFileSync(path.join(__dirname, 'dist', 'app.html'), html, 'utf8');

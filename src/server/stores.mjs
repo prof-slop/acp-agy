@@ -25,6 +25,17 @@ const IGNORED_DIRS = new Set([
   '.turbo',
 ]);
 
+/** #79: true when every query character appears in order (fuzzy @-picker candidates). */
+function isSubsequence(needle, haystack) {
+  let at = 0;
+  for (const ch of needle) {
+    at = haystack.indexOf(ch, at);
+    if (at < 0) return false;
+    at += 1;
+  }
+  return true;
+}
+
 function compileGitignorePattern(rawLine) {
   let line = String(rawLine || '').replace(/\r$/, '');
   if (!line.trim() || line.trimStart().startsWith('#')) return null;
@@ -371,6 +382,9 @@ export function createWorkspaceStore(
         const relPath = relDir ? `${relDir}/${name}` : name;
         if (entry.isDirectory()) {
           if (IGNORED_DIRS.has(name) || isIgnored(relPath, name, true)) continue;
+          // #79: directories are selectable in the @ picker; trailing slash marks their kind.
+          const dirPath = `${relPath}/`;
+          files.push({ relPath: dirPath, lowerRel: dirPath.toLowerCase(), lowerBase: name.toLowerCase(), dir: true });
           stack.push(relPath);
         } else if (entry.isFile() || entry.isSymbolicLink()) {
           if (isIgnored(relPath, name, false)) continue;
@@ -417,19 +431,28 @@ export function createWorkspaceStore(
 
     for (const file of files) {
       if (!q) {
-        matches.push({ relPath: file.relPath, score: 3 });
+        matches.push({ relPath: file.relPath, dir: Boolean(file.dir), score: 3 });
       } else if (file.lowerBase === q) {
-        matches.push({ relPath: file.relPath, score: 0 });
+        matches.push({ relPath: file.relPath, dir: Boolean(file.dir), score: 0 });
       } else if (file.lowerBase.startsWith(q)) {
-        matches.push({ relPath: file.relPath, score: 1 });
+        matches.push({ relPath: file.relPath, dir: Boolean(file.dir), score: 1 });
       } else if (file.lowerBase.includes(q)) {
-        matches.push({ relPath: file.relPath, score: 2 });
+        matches.push({ relPath: file.relPath, dir: Boolean(file.dir), score: 2 });
       } else if (file.lowerRel.includes(q)) {
-        matches.push({ relPath: file.relPath, score: 3 });
+        matches.push({ relPath: file.relPath, dir: Boolean(file.dir), score: 3 });
+      } else if (isSubsequence(q, file.lowerBase) || isSubsequence(q, file.lowerRel)) {
+        // #79: loose subsequence candidates are re-ranked by the UI's fuzzy scorer.
+        matches.push({ relPath: file.relPath, dir: Boolean(file.dir), score: 4 });
       }
     }
 
-    matches.sort((a, b) => a.score - b.score || a.relPath.length - b.relPath.length || a.relPath.localeCompare(b.relPath));
+    matches.sort(
+      (a, b) =>
+        a.score - b.score ||
+        Number(Boolean(a.dir)) - Number(Boolean(b.dir)) ||
+        a.relPath.length - b.relPath.length ||
+        a.relPath.localeCompare(b.relPath),
+    );
     return matches.slice(0, maxResults).map((m) => m.relPath);
   }
 

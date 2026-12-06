@@ -827,6 +827,15 @@ export function App() {
       ? sessionEffortMap[activeSession.sessionId]
       : resolvedFallbackEffort;
   const starterChips = buildStarterChips(composerCommands);
+  // #79: server-side turn start keeps the live elapsed timer accurate across polls/reloads.
+  const activeTurnStartedAt =
+    backgroundRuns.find((r) => r.sessionId === activeSession?.sessionId)?.startedAt ?? null;
+  // #79: three most recently updated sessions for the empty tab (sessions are already sorted by updatedAt).
+  const recentSessions = sessions
+    .slice()
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .filter((s) => s.sessionId !== activeSession?.sessionId)
+    .slice(0, 3);
   const selectedModelId =
     switchingAgentId && switchingAgentId !== activeSession?.agentId
       ? prefs.modelsByAgent[switchingAgentId] || null
@@ -917,6 +926,9 @@ export function App() {
         onPickStarter={(text) => setComposerInsert((prev) => ({ seq: prev.seq + 1, text }))}
         onRetry={canRetryLastPrompt ? handleRetryLastPrompt : undefined}
         onRestart={handleRestartAgent}
+        activeTurnStartedAt={activeTurnStartedAt}
+        recentSessions={recentSessions}
+        onSelectSession={handleSelectSession}
       />
 
       <PermissionBanner
