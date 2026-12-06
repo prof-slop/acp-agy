@@ -212,7 +212,8 @@ Built with React and `@modelcontextprotocol/ext-apps/react` (`useApp`, `useHostS
      - Left: Session title trigger (`<current title> ▾`) opening a compact floating popover listing sessions in the active workspace (showing agent dot/label, title, active-running dot if streaming, relative timestamp, delete icon).
      - Right: Workspace chip (`● <repo-basename>`) — green dot when auto-synced, accent dot when manually pinned; clicking opens a popover showing the full path, recent workspaces, manual path input, and "Follow active conversation" toggle — plus a `+` new session icon button.
   2. **Contextual Status Strip (conditional, zero height when idle):**
-     - Appears only when: (a) a Gemini delegation is streaming in a different session (`✦ Gemini running in Claude Code · View ↗`), or (b) Antigravity switched repos while the current turn was streaming (`Workspace changed to <repo> · Switch when ready`).
+     - Appears only when: (a) a Gemini delegation is streaming in a different session of the active workspace/conversation (`✦ Gemini running in Claude Code · View ↗`), or (b) Antigravity switched repos while the current turn was streaming (`Workspace changed to <repo> · Switch when ready`).
+     - User-initiated side-pane turns never raise the banner (the pulsing `.dot.busy` tab dot already marks them), and the `✦` sparkle is reserved for Gemini delegations. Background runs from other folders or Antigravity conversations are out of scope for the current pane.
   3. **Transcript Stream (scrollable center):**
      - **User messages:** Right-aligned subtle rounded bubble (`--color-background-secondary` + subtle border). If `source === "gemini"`, displays a subtle `✦ Delegated by Gemini` pill above the prompt text.
      - **Thoughts:** Collapsible minimal row (`▸ Thought for 4s`), streaming smoothly while active (`Thinking…`) and collapsing neatly once done.
