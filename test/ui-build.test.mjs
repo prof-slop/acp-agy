@@ -5,9 +5,11 @@ import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 // Tight budget after stripping zod locales (#14); was ~833KB before.
-// #79/#81/#82/#83/#87: UI polish, slidable/reorderable tabs, optimistic tab switching,
-// and circular usage ring + popover keep dist/app.html ~640 KB, still well under 1 MiB.
-const SIZE_BUDGET = 650_000;
+// #97: dead zod shims stripped and react/react-dom aliased to preact/compat took
+// dist/app.html from ~647 KB to ~376 KB. Budget keeps ~45 KB headroom for UI work
+// while catching a regression to react-dom (~195 KB) or the zod shims (~60 KB).
+// Must match SIZE_BUDGET in build.mjs.
+const SIZE_BUDGET = 420_000;
 
 test('build.mjs produces a CSP-clean self-contained dist/app.html under 1 MiB', () => {
   execFileSync(process.execPath, [path.resolve('build.mjs')], { stdio: 'pipe' });
@@ -23,6 +25,41 @@ test('build.mjs produces a CSP-clean self-contained dist/app.html under 1 MiB', 
   assert.ok(!html.includes('Eingabe: erwartet'), 'German zod locale must be stripped');
   assert.ok(!/Ung(\\xFC|\u00fc)ltige/.test(html), 'German zod locale must be stripped');
   assert.ok(html.includes('Invalid input'), 'English zod locale must remain');
+});
+
+test('build prints size + budget headroom and --analyze prints a package/module breakdown (#97)', () => {
+  const plain = execFileSync(process.execPath, [path.resolve('build.mjs')], { encoding: 'utf8' });
+  const size = statSync(path.resolve('dist/app.html')).size;
+  assert.match(plain, new RegExp(`Built dist/app\\.html \\(${size} bytes\\)`));
+  assert.match(plain, /JS [\d,]+ B · CSS [\d,]+ B · shell [\d,]+ B/);
+  const budget = plain.match(/Budget ([\d,]+) B · headroom ([\d,]+) B/);
+  assert.ok(budget, `expected budget/headroom line, got:\n${plain}`);
+  assert.equal(Number(budget[1].replace(/,/g, '')), SIZE_BUDGET, 'build.mjs and test SIZE_BUDGET must match');
+  assert.equal(Number(budget[2].replace(/,/g, '')), SIZE_BUDGET - size);
+  assert.doesNotMatch(plain, /Bundle breakdown/, 'breakdown only with --analyze');
+
+  const analyzed = execFileSync(process.execPath, [path.resolve('build.mjs'), '--analyze'], { encoding: 'utf8' });
+  assert.match(analyzed, /Bundle breakdown by package\/layer/);
+  assert.match(analyzed, /Top 15 modules/);
+  for (const layer of ['zod', 'src/ui', 'marked', 'preact', '@modelcontextprotocol/ext-apps']) {
+    assert.ok(analyzed.includes(layer), `analyze output must list ${layer}`);
+  }
+});
+
+test('dead server-only zod shims and react-dom are not bundled (#97)', () => {
+  execFileSync(process.execPath, [path.resolve('build.mjs')], { stdio: 'pipe' });
+  const html = readFileSync(path.resolve('dist/app.html'), 'utf8');
+  // Stubbed modules keep their export names but throw if ever called.
+  assert.ok(html.includes('is not bundled in the browser UI (#97)'), 'stubs must be present');
+  for (const marker of ['z.compile does not support', 'BigInt cannot be represented in JSON Schema', 'Symbols cannot be represented in JSON Schema']) {
+    assert.ok(!html.includes(marker), `server-only zod code must be stripped: ${marker}`);
+  }
+  // react-dom's scheduler/dev error decoder and React internals must be replaced by preact/compat.
+  assert.ok(!html.includes('react.transitional.element'), 'react should be aliased to preact/compat');
+  assert.ok(!html.includes('__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED'), 'react-dom must not be bundled');
+  // MCP App runtime parsing and English zod messages must still work.
+  assert.ok(html.includes('Invalid input'), 'English zod locale must remain');
+  assert.ok(html.includes('ui/initialize'), 'ext-apps request schemas must remain');
 });
 
 test('App.tsx gates acp_poll on bootstrap completion and handles session/updated, session/meta, and open_acp tool results', () => {
