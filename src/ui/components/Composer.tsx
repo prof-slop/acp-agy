@@ -216,6 +216,21 @@ export function Composer({
     saveTimerRef.current = setTimeout(flushDraftSave, DRAFT_SAVE_DELAY_MS);
   };
 
+  // Pick up drafts for tabs this composer has not seen yet (bootstrap/reload); never clobber local edits.
+  // Runs before the sessionId effect so an initial bootstrap setting both `drafts` and `sessionId`
+  // in the same render loads the active tab's persisted draft immediately.
+  useEffect(() => {
+    const store = draftsRef.current!;
+    for (const [sid, d] of Object.entries(drafts || {})) {
+      if (sid in store) continue;
+      store[sid] = d;
+      if (sid === loadedSessionRef.current && !text && attachedFiles.length === 0 && (d.text || d.files.length > 0)) {
+        setText(d.text);
+        setAttachedFiles(d.files);
+      }
+    }
+  }, [drafts]);
+
   // Tab switch: flush the outgoing draft, then load the incoming tab's own draft.
   useEffect(() => {
     const prev = loadedSessionRef.current;
@@ -233,14 +248,6 @@ export function Composer({
     setText(next?.text || '');
     setAttachedFiles(next?.files || []);
   }, [sessionId]);
-
-  // Pick up drafts for tabs this composer has not seen yet (later bootstraps); never clobber local edits.
-  useEffect(() => {
-    const store = draftsRef.current!;
-    for (const [sid, d] of Object.entries(drafts || {})) {
-      if (!(sid in store)) store[sid] = d;
-    }
-  }, [drafts]);
 
   useEffect(() => {
     const sid = loadedSessionRef.current;

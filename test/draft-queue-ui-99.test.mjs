@@ -69,6 +69,25 @@ test('composer drafts are isolated per tab and flushed to the server on switch (
   } finally { h.cleanup(); }
 });
 
+test('composer hydrates active tab draft when bootstrap arrives after mount (#99)', async () => {
+  const saves = [];
+  const h = await mountComposerHarness(baseProps({
+    sessionId: null,
+    drafts: {},
+    onDraftChange: (sid, text, files) => saves.push({ sid, text, files }),
+  }));
+  const textarea = () => h.findOne((n) => n.type === 'textarea');
+  try {
+    assert.equal(textarea().props.value, '');
+    // Pane reload: bootstrap resolves with both activeSession and persisted drafts in one render.
+    h.render({ sessionId: 'A', drafts: { A: { text: 'restored on reload', files: ['a.ts'] } } });
+    h.render();
+    assert.equal(textarea().props.value, 'restored on reload');
+    assert.equal(h.findAll((n) => n.props?.className === 'attached-chip').length, 1);
+    assert.equal(saves.length, 0, 'hydrating persisted draft must not echo acp_draft_save');
+  } finally { h.cleanup(); }
+});
+
 test('composer queue chip shows N queued with Clear, and Resume only when paused (#99)', async () => {
   const calls = [];
   const h = await mountComposerHarness(baseProps({
