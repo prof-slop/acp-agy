@@ -222,16 +222,99 @@ test('formatTabLabel derives concise model/agent labels and disambiguates duplic
   });
   try {
     assert.equal(typeof h.mod.formatTabLabel, 'function');
-    const opus = { sessionId: 's1', agentId: 'claude', modelId: 'anthropic/claude-opus-5-5', title: 'A' };
-    const ds1 = { sessionId: 's2', agentId: 'opencode', modelId: 'opencode-go/deepseek-v4.1-flash', title: 'B' };
-    const ds2 = { sessionId: 's3', agentId: 'opencode', modelId: 'opencode-go/deepseek-v4.1-flash', title: 'C' };
-    const fallback = { sessionId: 's4', agentId: 'codex', modelId: null, title: 'D' };
+    const opus = { sessionId: 's1', agentId: 'claude', modelId: 'anthropic/claude-opus-5-5', title: 'New session' };
+    const ds1 = { sessionId: 's2', agentId: 'opencode', modelId: 'opencode-go/deepseek-v4.1-flash', title: 'New chat' };
+    const ds2 = { sessionId: 's3', agentId: 'opencode', modelId: 'opencode-go/deepseek-v4.1-flash', title: '' };
+    const fallback = { sessionId: 's4', agentId: 'codex', modelId: null, title: 'New session' };
     const all = [opus, ds1, ds2, fallback];
 
     assert.equal(h.mod.formatTabLabel(opus, all), 'Opus');
     assert.equal(h.mod.formatTabLabel(ds1, all), 'DeepSeek');
     assert.equal(h.mod.formatTabLabel(ds2, all), 'DeepSeek · 2');
     assert.equal(h.mod.formatTabLabel(fallback, all), 'Codex');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('formatTabLabel prefers distinct session titles and keeps untitled tabs on the model label (#71)', async () => {
+  const h = await mountTopBarHarness({
+    sessions: [],
+    activeSession: null,
+    workspace: { cwd: '/repo', workspacePaths: ['/repo'], conversationId: null, pinned: false, autoSynced: false, hookCwd: null, recentWorkspaces: [], updatedAt: null },
+    backgroundRuns: [],
+    onSelectSession: () => {},
+    onNewSession: () => {},
+    onDeleteSession: () => {},
+    onPinWorkspace: () => {},
+    onFollowActiveWorkspace: () => {},
+  });
+  try {
+    assert.equal(typeof h.mod.formatTabLabel, 'function');
+    const titled1 = { sessionId: 's1', agentId: 'mock-a', modelId: 'mock-model', title: 'Refactor the login flow' };
+    const titled2 = { sessionId: 's2', agentId: 'mock-a', modelId: 'mock-model', title: 'Fix flaky search test' };
+    const untitled1 = { sessionId: 's3', agentId: 'mock-a', modelId: 'mock-model', title: 'New session' };
+    const untitled2 = { sessionId: 's4', agentId: 'mock-a', modelId: 'mock-model', title: 'New chat' };
+    const all = [titled1, titled2, untitled1, untitled2];
+
+    // Titled sessions show their own title instead of "Mock · 2" (#71).
+    assert.equal(h.mod.formatTabLabel(titled1, all), 'Refactor the logi…');
+    assert.equal(h.mod.formatTabLabel(titled2, all), 'Fix flaky search …');
+
+    // Untitled sessions keep the compact model label and are only numbered among themselves.
+    assert.equal(h.mod.formatTabLabel(untitled1, all), 'mock-model');
+    assert.equal(h.mod.formatTabLabel(untitled2, all), 'mock-model · 2');
+
+    // A title that only differs in case from the default title is still "untitled".
+    const defaultish = { sessionId: 's5', agentId: 'mock-a', modelId: 'mock-model', title: 'new session' };
+    assert.equal(h.mod.formatTabLabel(defaultish, [untitled1, untitled2, defaultish]), 'mock-model · 3');
+
+    // A titled session never inherits the untitled counter.
+    assert.equal(h.mod.formatTabLabel(titled1, [untitled1, untitled2, titled1]), 'Refactor the logi…');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('the active tab is scrolled into view when it changes (#71)', async () => {
+  const s1 = { sessionId: 's1', conversationId: 'conv_1', createdAt: 100, updatedAt: 500, agentId: 'claude', modelId: 'opus', title: 'First task', cwd: '/repo', modeId: 'auto', acpSessionId: null, lastSource: 'user' };
+  const s2 = { sessionId: 's2', conversationId: 'conv_1', createdAt: 200, updatedAt: 400, agentId: 'opencode', modelId: 'opencode-go/deepseek-v4.1-flash', title: 'Second task', cwd: '/repo', modeId: 'auto', acpSessionId: null, lastSource: 'user' };
+  const h = await mountTopBarHarness({
+    sessions: [s1, s2],
+    activeSession: s1,
+    workspace: { cwd: '/repo', workspacePaths: ['/repo'], conversationId: 'conv_1', pinned: false, autoSynced: true, hookCwd: '/repo', recentWorkspaces: ['/repo'], updatedAt: 900 },
+    backgroundRuns: [],
+    onSelectSession: () => {},
+    onNewSession: () => {},
+    onDeleteSession: () => {},
+    onPinWorkspace: () => {},
+    onFollowActiveWorkspace: () => {},
+  });
+
+  const byClass = (node, name) => h.findAll(node, (n) => String(n.props?.className || '').split(' ').includes(name));
+
+  try {
+    let tree = h.render();
+    const activeWrap = byClass(tree, 'tab-pill-wrap').find((w) => String(w.props?.className || '').split(' ').includes('active'));
+    assert.ok(activeWrap, 'the active tab must render a pill wrapper');
+    assert.ok(activeWrap.props.ref, 'the active pill wrapper must carry a ref');
+
+    const calls = [];
+    activeWrap.props.ref.current = { scrollIntoView: (opts) => calls.push(opts) };
+
+    // Switching tabs scrolls the newly active pill into view (#71).
+    tree = h.render({ activeSession: s2 });
+    assert.equal(calls.length, 1, 'the active tab must be scrolled into view');
+    assert.deepEqual(calls[0], { behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+
+    // Re-rendering with the same active tab must not scroll again.
+    tree = h.render();
+    assert.equal(calls.length, 1, 'scrollIntoView must not repeat for an unchanged active tab');
+
+    // The tab button itself is also reachable as a scroll target.
+    const activeTab = h.findAll(tree, (n) => n.props?.role === 'tab' && n.props?.['aria-selected'] === true)[0];
+    assert.ok(activeTab, 'the active tab button must exist');
+    assert.ok(activeTab.props.ref, 'the active tab button must carry a ref');
   } finally {
     h.cleanup();
   }
@@ -354,7 +437,7 @@ test('tab close button sits inside the pill and confirms through a vertical drop
     const popover = popovers()[0];
     assert.ok(popover.props.className.split(' ').includes('popover'));
     assert.equal(popover.props.style.left, 10);
-    assert.match(h.textOf(popover), /Delete "Opus"\?/);
+    assert.match(h.textOf(popover), /Delete "First task"\?/);
     assert.equal(h.textOf(byClass(popover, 'tab-delete-confirm')[0]), 'Delete session');
     assert.equal(h.textOf(byClass(popover, 'tab-delete-cancel')[0]), 'Cancel');
 
@@ -405,7 +488,7 @@ test('tab close button sits inside the pill and confirms through a vertical drop
     for (const [wrapLeft, expected] of [[180, 80], [420, 134], [40, 6]]) {
       open(1, clickAt(wrapLeft));
       assert.equal(popovers()[0].props.style.left, expected, `wrap at ${wrapLeft}`);
-      assert.match(h.textOf(popovers()[0]), /Delete "DeepSeek"\?/);
+      assert.match(h.textOf(popovers()[0]), /Delete "Second task"\?/);
     }
     assert.deepEqual(deleted, []);
 

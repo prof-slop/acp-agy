@@ -298,6 +298,19 @@ export function createAcpHub({
       return;
     }
 
+    // Agent-provided session title (#71). Titles that arrive while a `session/load`
+    // replay is in flight are historical, so they must never overwrite the current title.
+    if (kind === 'session_info_update') {
+      if (loadingSessions.has(localSessionId)) return;
+      if (typeof update.title !== 'string') return;
+      const title = update.title.replace(/\s+/g, ' ').trim();
+      if (!title) return;
+      const capped = title.length > 120 ? `${title.slice(0, 119)}…` : title;
+      const session = sessionStore.update(localSessionId, { title: capped });
+      if (session) eventBus.push('session/updated', { session });
+      return;
+    }
+
     if (kind === 'config_option_update' && Array.isArray(update.configOptions)) {
       const prev = agentMetaCache.get(agentId) || {};
       const extracted = extractSessionMeta({ configOptions: update.configOptions });

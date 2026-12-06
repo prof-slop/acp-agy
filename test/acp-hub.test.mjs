@@ -11,7 +11,7 @@ import { createAcpHub } from '../src/server/acp-hub.mjs';
 // Scripted ACP connection used by the #42 post-turn / session-load replay tests.
 // `emitRef.current` is the push function for the most recent `sendPrompt`, so a test can
 // deliver unsolicited `session/update` notifications after the prompt RPC has resolved.
-function makeScriptedMockAgent({ replayOnLoad = false } = {}) {
+function makeScriptedMockAgent({ replayOnLoad = false, titleOnLoad = null } = {}) {
   const emitRef = { current: null };
   let seq = 1;
   const meta = () => ({
@@ -38,6 +38,11 @@ function makeScriptedMockAgent({ replayOnLoad = false } = {}) {
       loadSession: async ({ acpSessionId, localSessionId } = {}) => {
         if (localSessionId) acpToLocal.set(acpSessionId, localSessionId);
         connection.sessionMeta.set(acpSessionId, meta());
+        if (titleOnLoad) {
+          // A title replayed while `session/load` is in flight is historical (#71).
+          const push = (update) => opts.onSessionUpdate({ acpSessionId, localSessionId, agentId: opts.agent.id, update });
+          push({ sessionUpdate: 'session_info_update', title: titleOnLoad });
+        }
         if (replayOnLoad) {
           const push = (update) => opts.onSessionUpdate({ acpSessionId, localSessionId, agentId: opts.agent.id, update });
           push({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Replayed load thought' } });
@@ -70,7 +75,7 @@ function makeScriptedMockAgent({ replayOnLoad = false } = {}) {
   return { factory, emitRef };
 }
 
-function makeScriptedEnv({ replayOnLoad = false, backgroundIdleMs } = {}) {
+function makeScriptedEnv({ replayOnLoad = false, backgroundIdleMs, titleOnLoad } = {}) {
   const dataDir = mkdtempSync(path.join(os.tmpdir(), 'acp-scripted-'));
   const repo = path.join(dataDir, 'repo');
   writeFileSync(
@@ -85,7 +90,7 @@ function makeScriptedEnv({ replayOnLoad = false, backgroundIdleMs } = {}) {
   const sessionStore = createSessionStore(dataDir);
   const agentRegistry = createAgentRegistry({ pluginRoot: path.resolve('.'), dataDir });
   const eventBus = createEventBus();
-  const scripted = makeScriptedMockAgent({ replayOnLoad });
+  const scripted = makeScriptedMockAgent({ replayOnLoad, titleOnLoad });
   const hub = createAcpHub({
     prefsStore,
     workspaceStore,
@@ -105,6 +110,7 @@ function makeScriptedEnv({ replayOnLoad = false, backgroundIdleMs } = {}) {
     eventBus,
     hub,
     emitRef: scripted.emitRef,
+    connectionFactory: scripted.factory,
   };
 }
 
@@ -1309,6 +1315,78 @@ test('post-turn background session/update chunks are accepted, persisted, stream
     );
   } finally {
     await hub.close();
+    rmSync(env.dataDir, { recursive: true, force: true });
+  }
+});
+
+test('session_info_update renames the session and emits session/updated (#71)', async () => {
+  const env = makeScriptedEnv();
+  const { hub, eventBus, sessionStore, emitRef } = env;
+  try {
+    const first = await hub.delegatePrompt({ prompt: 'name my session', waitSec: 5 });
+    assert.equal(first.status, 'completed');
+    assert.ok(emitRef.current, 'sendPrompt should expose a session/update emitter');
+
+    // Blank and non-string titles are ignored.
+    emitRef.current({ sessionUpdate: 'session_info_update', title: '   ' });
+    emitRef.current({ sessionUpdate: 'session_info_update', title: 42 });
+    emitRef.current({ sessionUpdate: 'session_info_update' });
+    emitRef.current({ sessionUpdate: 'session_info_update', title: '' });
+    assert.equal(
+      sessionStore.get(first.sessionId).title,
+      'name my session',
+      'blank or non-string titles must not rename the session',
+    );
+
+    // A valid title is whitespace-normalized, persisted, and pushed to the UI.
+    const seqBefore = eventBus.getSeq();
+    emitRef.current({ sessionUpdate: 'session_info_update', title: '  Investigate   flaky\nlogin test  ' });
+    assert.equal(sessionStore.get(first.sessionId).title, 'Investigate flaky login test');
+    const events = (await hub.poll({ afterSeq: seqBefore, timeoutMs: 60, viewId: 'title' })).events;
+    assert.ok(
+      events.some((e) => e.type === 'session/updated' && e.payload.session?.title === 'Investigate flaky login test'),
+      'a session_info_update must emit session/updated with the new title',
+    );
+
+    // Very long titles are capped so the tab strip stays compact.
+    emitRef.current({ sessionUpdate: 'session_info_update', title: 'x'.repeat(400) });
+    const capped = sessionStore.get(first.sessionId).title;
+    assert.equal(capped.length, 120, 'a session title must be capped at 120 characters');
+    assert.ok(capped.endsWith('…'), 'a capped session title ends with an ellipsis');
+  } finally {
+    await hub.close();
+    rmSync(env.dataDir, { recursive: true, force: true });
+  }
+});
+
+test('a session_info_update replayed during session/load does not rename the session (#71)', async () => {
+  const env = makeScriptedEnv({ titleOnLoad: 'Replayed title' });
+  const { hub, sessionStore, connectionFactory } = env;
+  let hub2 = null;
+  try {
+    const first = await hub.delegatePrompt({ prompt: 'first turn', waitSec: 5 });
+    assert.equal(first.status, 'completed');
+    assert.equal(sessionStore.get(first.sessionId).title, 'first turn');
+    await hub.close();
+
+    // A fresh hub resumes the session through `session/load`; titles replayed there are historical.
+    hub2 = createAcpHub({
+      prefsStore: env.prefsStore,
+      workspaceStore: env.workspaceStore,
+      sessionStore: env.sessionStore,
+      agentRegistry: env.agentRegistry,
+      eventBus: env.eventBus,
+      connectionFactory,
+    });
+    const second = await hub2.delegatePrompt({ prompt: 'second turn', sessionId: first.sessionId, waitSec: 5 });
+    assert.equal(second.status, 'completed');
+    assert.equal(
+      sessionStore.get(first.sessionId).title,
+      'first turn',
+      'a title replayed while session/load is in flight must be ignored',
+    );
+  } finally {
+    if (hub2) await hub2.close();
     rmSync(env.dataDir, { recursive: true, force: true });
   }
 });

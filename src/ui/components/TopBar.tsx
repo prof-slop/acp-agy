@@ -55,6 +55,11 @@ function baseTabLabel(session: Pick<SessionRecord, 'agentId' | 'modelId'>): stri
   return stripped;
 }
 
+/** Titles the app assigns to brand-new sessions; they carry no information (#71). */
+const DEFAULT_SESSION_TITLES = new Set(['new session', 'new chat']);
+/** Tabs stay compact at 360px, so a session title is clipped to this many characters (#71). */
+const MAX_TAB_TITLE_LENGTH = 18;
+
 /** Matches `.tab-delete-popover` max-width; used to keep the dropdown inside the top bar. */
 const TAB_POPOVER_WIDTH = 220;
 const TAB_POPOVER_MARGIN = 6;
@@ -90,13 +95,36 @@ export function selectVisibleTabs(
   return filtered;
 }
 
+/** Minimal session shape a tab label needs; `title` is optional so untitled tabs work too. */
+export type TabLabelSource = Pick<SessionRecord, 'sessionId' | 'agentId' | 'modelId'> & {
+  title?: string | null;
+};
+
+/** The session's own title when it carries information, otherwise an empty string (#71). */
+export function meaningfulTabTitle(session: TabLabelSource): string {
+  const raw = typeof session.title === 'string' ? session.title : '';
+  const cleaned = raw.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  if (DEFAULT_SESSION_TITLES.has(cleaned.toLowerCase())) return '';
+  return cleaned;
+}
+
+function truncateTabTitle(title: string): string {
+  return title.length > MAX_TAB_TITLE_LENGTH ? `${title.slice(0, MAX_TAB_TITLE_LENGTH - 1)}…` : title;
+}
+
 export function formatTabLabel(
-  session: Pick<SessionRecord, 'sessionId' | 'agentId' | 'modelId'>,
-  visibleTabs: Array<Pick<SessionRecord, 'sessionId' | 'agentId' | 'modelId'>> = [],
+  session: TabLabelSource,
+  visibleTabs: TabLabelSource[] = [],
 ): string {
+  // A titled session shows its own title so tabs on the same model stay distinguishable (#71).
+  const title = meaningfulTabTitle(session);
+  if (title) return truncateTabTitle(title);
   const base = baseTabLabel(session);
   let occurrence = 0;
   for (const tab of visibleTabs) {
+    // Titled tabs never share the compact model-label counter.
+    if (meaningfulTabTitle(tab)) continue;
     if (baseTabLabel(tab) === base) {
       occurrence += 1;
       if (tab.sessionId === session.sessionId) break;
@@ -123,6 +151,8 @@ export function TopBar({
   const barRef = useRef<HTMLElement | null>(null);
   const tabPopoverRef = useRef<HTMLDivElement | null>(null);
   const tabCloseTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const activeTabRef = useRef<HTMLDivElement | null>(null);
+  const activeTabButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const sessionsMenu = useMenuKeyboard({ open: openMenu === 'sessions', onClose: () => setOpenMenu(null) });
   const workspaceMenu = useMenuKeyboard({
@@ -191,6 +221,18 @@ export function TopBar({
   const wsStateLabel =
     wsState === 'pinned' ? 'Pinned manually' : wsState === 'synced' ? 'Following Antigravity workspace' : 'Manual workspace';
 
+  // #71: the strip scrolls horizontally and hides its scrollbar, so the selected tab can
+  // end up off-screen at narrow widths (e.g. 360px). Keep it in view on every switch.
+  useEffect(() => {
+    const el =
+      activeTabRef.current ||
+      activeTabButtonRef.current ||
+      (typeof document !== 'undefined'
+        ? document.querySelector?.('.tab-strip [role="tab"][aria-selected="true"]')
+        : null);
+    el?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+  }, [activeSession?.sessionId, visibleTabs.length]);
+
   return (
     <header className="topbar" ref={barRef}>
       <div className="topbar-left">
@@ -201,11 +243,16 @@ export function TopBar({
             const label = formatTabLabel(s, visibleTabs);
             const tooltip = [s.title, s.agentId, s.modelId].filter(Boolean).join(' · ');
             return (
-              <div key={s.sessionId} className={`tab-pill-wrap${isActive ? ' active' : ''}`}>
+              <div
+                key={s.sessionId}
+                ref={isActive ? activeTabRef : undefined}
+                className={`tab-pill-wrap${isActive ? ' active' : ''}`}
+              >
                 <button
                   type="button"
                   role="tab"
                   aria-selected={isActive}
+                  ref={isActive ? activeTabButtonRef : undefined}
                   className={`tab-pill${isActive ? ' active' : ''}`}
                   title={tooltip}
                   onClick={() => {

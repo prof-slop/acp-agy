@@ -109,6 +109,9 @@ button:disabled {
   flex: 0 1 auto;
   overflow-x: auto;
   scrollbar-width: none;
+  /* #71: keep the selected tab in view when the strip overflows at narrow widths. */
+  scroll-behavior: smooth;
+  scroll-padding-inline: 8px;
 }
 
 .tab-strip::-webkit-scrollbar {
