@@ -23,6 +23,7 @@ const result = await build({
   entryPoints: [path.join(__dirname, 'src', 'ui', 'main.tsx')],
   bundle: true,
   minify: true,
+  legalComments: 'none',
   format: 'iife',
   jsx: 'automatic',
   platform: 'browser',
