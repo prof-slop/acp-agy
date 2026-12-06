@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { buildTurnSummary } from './turn-summary.mjs';
 
 function makeTitleFromText(text) {
   const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
@@ -286,6 +287,7 @@ export function createDelegation(ctx) {
         additions: f.additions || 0,
         deletions: f.deletions || 0,
       })),
+      summary: buildTurnSummary(turn),
       ...(turn.modelWarning ? { modelWarning: turn.modelWarning } : {}),
       ...(turn.error ? { error: turn.error } : {}),
     };

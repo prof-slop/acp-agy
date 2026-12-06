@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { buildTurnSummary } from './turn-summary.mjs';
 
 const TERMINAL = new Set(['completed', 'cancelled', 'error', 'server_exited']);
 const MAX_RESPONSE = 8000;
@@ -64,6 +65,7 @@ export function createTurnJournal(dataDir, { pid = process.pid, gcGraceMs = 10 *
     return {
       status, sessionId: turn.sessionId, turnId: turn.turnId, touchedFiles,
       responseText: String(turn.responseText || '').slice(0, MAX_RESPONSE),
+      summary: buildTurnSummary({ ...turn, status }),
       ...(turn.error ? { error: String(turn.error).slice(0, 2000) } : {}),
     };
   }
@@ -77,6 +79,7 @@ export function createTurnJournal(dataDir, { pid = process.pid, gcGraceMs = 10 *
     writeRunning: (turn) => write(turn, 'running'),
     writePermission: (turn, permission) => write(turn, 'needs_permission', {
       permission: { id: String(permission.id), title: String(permission.title || '').slice(0, 200), kind: String(permission.kind || 'other').slice(0, 80) },
+      summary: buildTurnSummary({ ...turn, status: 'needs_permission', pendingPermission: permission }),
     }),
     writeTerminal: (turn, status) => write(turn, status, { result: resultFor(turn, status) }, { forceTerminal: true }),
     markServerExited,

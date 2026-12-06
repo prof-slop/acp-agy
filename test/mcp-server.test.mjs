@@ -446,3 +446,23 @@ test('acp_delegate exposes stageOnly/queueIfBusy and formats staged + queued dro
     await ctx.cleanup();
   }
 });
+
+test('acp_delegate and acp_wait return a bounded summary for completed, failed-tool and needs_permission turns (#98)', async () => {
+  const ctx = await setupServer();
+  try {
+    const failed = await ctx.client.callTool({ name: 'acp_delegate', arguments: { prompt: '[tools:3][fail]', waitSec: 20 } });
+    const sc = failed.structuredContent;
+    assert.equal(sc.status, 'completed');
+    assert.ok(sc.summary.toolFailures.count >= 1);
+    assert.ok(sc.summary.toolFailures.labels.length >= 1);
+    assert.ok(sc.summary.lastAssistantExcerpt.length <= 1500);
+    assert.ok(Array.isArray(sc.touchedFiles), 'touchedFiles stays backward compatible');
+    assert.ok(Array.isArray(sc.summary.filesTouched));
+    const again = await ctx.client.callTool({ name: 'acp_wait', arguments: { sessionId: sc.sessionId, turnId: sc.turnId, waitSec: 0 } });
+    assert.deepEqual(again.structuredContent.summary, sc.summary);
+
+    const blocked = await ctx.client.callTool({ name: 'acp_delegate', arguments: { prompt: '[ask]', waitSec: 5 } });
+    assert.equal(blocked.structuredContent.status, 'needs_permission');
+    assert.ok(blocked.structuredContent.summary.pendingPermission, 'paused turns summarize the pending permission');
+  } finally { await ctx.cleanup(); }
+});

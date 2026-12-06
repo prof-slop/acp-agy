@@ -70,7 +70,7 @@ export function waitForTurnState({ file, afterSeq = 0, timeoutSec = 0, pollMs = 
       if (s.status === 'needs_permission' && Number(s.seq) > afterSeq) {
         const script = fileURLToPath(import.meta.url);
         const waitCmd = `node ${shellQuote(script)} --file ${shellQuote(file)} --after-seq ${s.seq}`;
-        finish({ status: s.status, seq: s.seq, pid: s.pid, instanceId: s.instanceId, sessionId: s.sessionId, turnId: s.turnId, stateFile: file, waitCmd, permission: s.permission }, 2);
+        finish({ status: s.status, seq: s.seq, pid: s.pid, instanceId: s.instanceId, sessionId: s.sessionId, turnId: s.turnId, stateFile: file, waitCmd, permission: s.permission, summary: s.summary }, 2);
         return;
       }
       if (checkLiveness && Number.isInteger(Number(s.pid))) {
