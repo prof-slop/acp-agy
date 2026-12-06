@@ -254,6 +254,32 @@ test('markdown tables use native table layout inside a .table-wrap scroll contai
   assert.ok(!tdRule || !/white-space: nowrap/.test(tdRule), 'prose cells must still wrap at spaces');
 });
 
+test('assistant markdown blockquotes are styled as quotes (#88)', () => {
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+
+  const quoteRule = css.match(/\.assistant-prose blockquote \{[^}]*\}/)?.[0] || '';
+  assert.ok(quoteRule, '.assistant-prose blockquote rule must exist');
+  assert.match(quoteRule, /margin: 8px 0/, 'blockquotes need the same vertical rhythm as code/tables');
+  assert.match(quoteRule, /border-left: 3px solid var\(--border-2\)/, 'blockquotes need a visible quote bar');
+  assert.match(quoteRule, /padding: 2px 0 2px 10px/, 'quote text must clear the bar');
+  assert.match(quoteRule, /color: var\(--fg-2\)/, 'quote text must be muted');
+
+  assert.match(
+    css,
+    /\.assistant-prose blockquote p:last-child \{[^}]*margin-bottom: 0/,
+    'a multi-paragraph quote must not add trailing space before its bar',
+  );
+});
+
+test('assistant markdown images scale to the prose column instead of overflowing (#89)', () => {
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+
+  const imgRule = css.match(/\.assistant-prose img \{[^}]*\}/)?.[0] || '';
+  assert.ok(imgRule, '.assistant-prose img rule must exist');
+  assert.match(imgRule, /max-width: 100%/, 'wide images must never exceed the pane width');
+  assert.match(imgRule, /height: auto/, 'scaled images must keep their aspect ratio');
+});
+
 test('renderSafeMarkdown wraps GFM tables in .table-wrap preserving alignment and escaping (#64)', async () => {
   const { build } = await import('esbuild');
   const out = await build({
