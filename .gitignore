@@ -7,3 +7,4 @@ dist/
 .env.*
 opencode.json
 .claude/
+.playwright-mcp/
