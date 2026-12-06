@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { randomUUID } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,6 +7,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { AcpConnection } from '../src/server/acp-connection.mjs';
 import { createAgentRegistry } from '../src/server/agent-registry.mjs';
 import { createEventBus } from '../src/server/event-bus.mjs';
+import {
+  makeHeadlessTitle,
+  resolveLocalSessionReadOnly,
+  writeHeadlessRunDrop,
+} from '../src/server/headless-runs.mjs';
+import { buildResumeCommand } from '../src/server/resume-command.mjs';
+
+export { buildResumeCommand };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
@@ -18,23 +27,16 @@ function defaultDataDir() {
   );
 }
 
-export function buildResumeCommand(agentId, sessionId) {
-  const id = typeof sessionId === 'string' ? sessionId.trim() : '';
-  if (!id) return null;
-  if (agentId === 'claude') return `claude --resume ${id}`;
-  if (agentId === 'codex') return `codex resume ${id}`;
-  if (agentId === 'opencode') return `opencode -s ${id}`;
-  return null;
-}
-
 export function parseRunArgs(argv = []) {
   const args = Array.isArray(argv) ? argv : [];
   const out = {
     command: 'run',
     agent: process.env.ACP_AGENT || 'claude',
+    agentExplicit: false,
     model: null,
     mode: 'auto',
     cwd: process.cwd(),
+    cwdExplicit: false,
     sessionId: null,
     files: [],
     timeoutSec: null,
@@ -74,7 +76,10 @@ export function parseRunArgs(argv = []) {
       out.quiet = true;
     } else if (token === '--agent' || token.startsWith('--agent=')) {
       const { value, nextIndex } = takeValue(token, i);
-      if (value) out.agent = String(value).trim();
+      if (value) {
+        out.agent = String(value).trim();
+        out.agentExplicit = true;
+      }
       i = nextIndex;
     } else if (token === '--model' || token.startsWith('--model=')) {
       const { value, nextIndex } = takeValue(token, i);
@@ -86,7 +91,10 @@ export function parseRunArgs(argv = []) {
       i = nextIndex;
     } else if (token === '--cwd' || token.startsWith('--cwd=')) {
       const { value, nextIndex } = takeValue(token, i);
-      if (value) out.cwd = path.resolve(String(value).trim());
+      if (value) {
+        out.cwd = path.resolve(String(value).trim());
+        out.cwdExplicit = true;
+      }
       i = nextIndex;
     } else if (token === '--session' || token.startsWith('--session=')) {
       const { value, nextIndex } = takeValue(token, i);
@@ -175,24 +183,52 @@ export async function listOrProbeAgents({ dataDir = defaultDataDir(), probeAgent
   }
 }
 
-export async function runHeadlessTurn({
-  agentId = 'claude',
-  prompt,
-  cwd = process.cwd(),
-  mode = 'auto',
-  modelId = null,
-  sessionId = null,
-  files = [],
-  timeoutSec = null,
-  dataDir = defaultDataDir(),
-  onLog = null,
-} = {}) {
+export async function runHeadlessTurn(opts = {}) {
+  const {
+    agentId: rawAgentId = 'claude',
+    prompt,
+    cwd: rawCwd = process.cwd(),
+    mode = 'auto',
+    modelId = null,
+    sessionId: rawSessionId = null,
+    files = [],
+    timeoutSec = null,
+    dataDir = defaultDataDir(),
+    onLog = null,
+  } = opts;
+  const agentExplicit = opts.agentExplicit ?? (opts.agentId !== undefined);
+  const cwdExplicit = opts.cwdExplicit ?? (opts.cwd !== undefined);
+
   const cleanedPrompt = String(prompt || '').trim();
   if (!cleanedPrompt) {
     throw new Error('Prompt text is required.');
   }
 
+  // #101: resolve local `sess_*` IDs read-only from sessions.json + pending drops.
+  let agentId = rawAgentId;
+  let cwd = rawCwd;
+  let sessionId = typeof rawSessionId === 'string' && rawSessionId.trim() ? rawSessionId.trim() : null;
+  let localSessionId = null;
+
+  if (sessionId && sessionId.startsWith('sess_')) {
+    const resolved = resolveLocalSessionReadOnly(dataDir, sessionId);
+    if (!resolved) {
+      throw new Error(`Local session "${sessionId}" not found.`);
+    }
+    if (!resolved.acpSessionId) {
+      throw new Error(`Local session "${sessionId}" has no native ACP session ID to resume.`);
+    }
+    localSessionId = resolved.localSessionId;
+    sessionId = resolved.acpSessionId;
+    if (!agentExplicit && resolved.agentId) agentId = resolved.agentId;
+    if (!cwdExplicit && resolved.cwd) cwd = resolved.cwd;
+  }
+  if (!localSessionId) {
+    localSessionId = `sess_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+  }
+
   const startedAt = Date.now();
+  const runId = `run_${startedAt}_${randomUUID().replace(/-/g, '').slice(0, 8)}`;
   const resolvedCwd = path.resolve(cwd);
   const registry = createAgentRegistry({ pluginRoot: PLUGIN_ROOT, dataDir });
   const agent = registry.getAgent(agentId);
@@ -368,6 +404,7 @@ export async function runHeadlessTurn({
     }
 
     const durationMs = Date.now() - startedAt;
+    const finishedAt = Date.now();
     const status = timedOut
       ? 'timeout'
       : headlessBlockedReason
@@ -381,6 +418,48 @@ export async function runHeadlessTurn({
       `[done] ${(durationMs / 1000).toFixed(1)}s | status=${status} | ${touchedList.length} files${resumeCommand ? ` | resume: ${resumeCommand}` : ''}`,
     );
 
+    const dropItems = [
+      {
+        id: `u_${runId}`,
+        kind: 'user',
+        source: 'headless',
+        text: cleanedPrompt,
+        files: (files || []).map(String),
+        ts: startedAt,
+      },
+      ...Array.from(tools.values()).map((t, i) => ({
+        id: `tool_${runId}_${i}`,
+        kind: 'tool',
+        toolCallId: t.toolCallId,
+        title: t.title,
+        status: t.status,
+        ts: startedAt,
+      })),
+      ...(headlessBlockedReason
+        ? [{ id: `perm_${runId}`, kind: 'permission', title: headlessBlockedReason, decision: 'denied', ts: finishedAt }]
+        : []),
+      ...(responseText
+        ? [{ id: `a_${runId}`, kind: 'assistant', agentId: agent.id, modelId: actualModel, text: responseText, durationMs, ts: finishedAt }]
+        : []),
+    ];
+    try {
+      writeHeadlessRunDrop(dataDir, {
+        runId,
+        sessionId: localSessionId,
+        acpSessionId: activeAcpSessionId,
+        agentId: agent.id,
+        modelId: actualModel,
+        modeId: mode,
+        cwd: resolvedCwd,
+        title: makeHeadlessTitle(cleanedPrompt),
+        createdAt: startedAt,
+        updatedAt: finishedAt,
+        items: dropItems,
+      });
+    } catch {
+      // Never fail a completed headless run if drop-dir write fails
+    }
+
     return {
       status,
       agent: agent.id,
@@ -388,6 +467,7 @@ export async function runHeadlessTurn({
       mode,
       cwd: resolvedCwd,
       sessionId: activeAcpSessionId,
+      localSessionId,
       resumeCommand,
       responseText,
       touchedFiles: touchedList,
@@ -397,10 +477,52 @@ export async function runHeadlessTurn({
     };
   } catch (err) {
     const durationMs = Date.now() - startedAt;
+    const finishedAt = Date.now();
     const status = timedOut ? 'timeout' : headlessBlockedReason ? 'needs_permission' : 'error';
     const error = headlessBlockedReason
       ? `Action requires approval (${headlessBlockedReason}).`
       : err?.message || String(err);
+    const dropItems = [
+      {
+        id: `u_${runId}`,
+        kind: 'user',
+        source: 'headless',
+        text: cleanedPrompt,
+        files: (files || []).map(String),
+        ts: startedAt,
+      },
+      ...Array.from(tools.values()).map((t, i) => ({
+        id: `tool_${runId}_${i}`,
+        kind: 'tool',
+        toolCallId: t.toolCallId,
+        title: t.title,
+        status: t.status,
+        ts: startedAt,
+      })),
+      ...(headlessBlockedReason
+        ? [{ id: `perm_${runId}`, kind: 'permission', title: headlessBlockedReason, decision: 'denied', ts: finishedAt }]
+        : [{ id: `err_${runId}`, kind: 'error', text: error, ts: finishedAt }]),
+      ...(responseText
+        ? [{ id: `a_${runId}`, kind: 'assistant', agentId: agent.id, modelId: modelId || null, text: responseText, durationMs, ts: finishedAt }]
+        : []),
+    ];
+    try {
+      writeHeadlessRunDrop(dataDir, {
+        runId,
+        sessionId: localSessionId,
+        acpSessionId: activeAcpSessionId,
+        agentId: agent.id,
+        modelId: modelId || null,
+        modeId: mode,
+        cwd: resolvedCwd,
+        title: makeHeadlessTitle(cleanedPrompt),
+        createdAt: startedAt,
+        updatedAt: finishedAt,
+        items: dropItems,
+      });
+    } catch {
+      // Ignore drop-dir write failure
+    }
     return {
       status,
       agent: agent.id,
@@ -408,6 +530,7 @@ export async function runHeadlessTurn({
       mode,
       cwd: resolvedCwd,
       sessionId: activeAcpSessionId,
+      localSessionId,
       resumeCommand: buildResumeCommand(agent.id, activeAcpSessionId),
       responseText,
       touchedFiles: Array.from(touchedFiles.values()),
@@ -432,7 +555,7 @@ Options:
   --model <id>       Model id override (optional)
   --mode <mode>      auto (workspace edits), plan (read-only), or ask (fail-fast) (default: auto)
   --cwd <path>       Working directory & write boundary (default: current directory)
-  --session <id>     Resume an existing ACP session id
+  --session <id>     Resume an existing ACP session id or local sess_* id
   --file <path>      Attach a workspace file (repeatable)
   --timeout <sec>    Cancel turn after N seconds
   --json             Output structured JSON to stdout (default when stdout is not a TTY)
@@ -487,8 +610,10 @@ if (isEntrypoint(import.meta.url)) {
 
     const result = await runHeadlessTurn({
       agentId: parsed.agent,
+      agentExplicit: parsed.agentExplicit,
       prompt,
       cwd: parsed.cwd,
+      cwdExplicit: parsed.cwdExplicit,
       mode: parsed.mode,
       modelId: parsed.model,
       sessionId: parsed.sessionId,

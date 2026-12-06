@@ -110,6 +110,8 @@ export interface SessionRecord {
   usage?: SessionUsage | null;
   createdAt: number;
   updatedAt: number;
+  source?: 'headless' | string;
+  resumeCommand?: string | null;
   lastSource: 'user' | 'gemini' | string;
 }
 

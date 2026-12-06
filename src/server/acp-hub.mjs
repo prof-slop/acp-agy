@@ -16,6 +16,7 @@ import { createTurnStream } from './turn-stream.mjs';
 import { createSessionConfig } from './session-config.mjs';
 import { createDelegation } from './delegation.mjs';
 import { readCodexRateLimits } from './rate-limits.mjs';
+import { buildResumeCommand } from './resume-command.mjs';
 
 const shellQuote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;
 const SERVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -43,6 +44,9 @@ export function createAcpHub({
   const agentMetaCache = new Map();
   const agentRateLimits = new Map(); // #87: latest account-level rateLimits per agent ('claude' | 'codex')
   const activeTurns = new Map();
+
+  // #101: ingest any headless runs dropped while the hub was offline.
+  sessionStore?.ingestHeadlessRuns?.();
 
   // #77: persist resolved permission decisions as compact transcript items so they
   // survive reloads/tab switches, and emit them live as `session/item`.
@@ -416,32 +420,36 @@ export function createAcpHub({
     }
   }
 
-  // #87: attach latest account-level rate limits for Claude/Codex tabs on bootstrap/open/create.
+  // #87/#101: attach latest account-level rate limits for Claude/Codex tabs and
+  // shell-safe native TUI resume command on bootstrap/open/create.
   function hydrateSessionUsage(session, { codexSnapshot } = {}) {
     if (!session) return session;
-    if (session.agentId !== 'claude' && session.agentId !== 'codex') return session;
+    const resumeCommand = buildResumeCommand(session.agentId, session.acpSessionId);
+    const withResume = session.resumeCommand === resumeCommand ? session : { ...session, resumeCommand };
+    if (withResume.agentId !== 'claude' && withResume.agentId !== 'codex') return withResume;
     let rateLimits = null;
-    if (session.agentId === 'codex') {
+    if (withResume.agentId === 'codex') {
       rateLimits =
         codexSnapshot !== undefined
           ? codexSnapshot
-          : readCodexRateLimits({ codexHome, acpSessionId: session.acpSessionId || null }) ||
+          : readCodexRateLimits({ codexHome, acpSessionId: withResume.acpSessionId || null }) ||
             agentRateLimits.get('codex') ||
             null;
       if (rateLimits) agentRateLimits.set('codex', rateLimits);
-    } else if (session.agentId === 'claude') {
+    } else if (withResume.agentId === 'claude') {
       rateLimits = agentRateLimits.get('claude') || null;
     }
-    if (!rateLimits) return session;
-    const existing = session.usage?.rateLimits || null;
+    if (!rateLimits) return withResume;
+    const existing = withResume.usage?.rateLimits || null;
     if (existing && (existing.updatedAt || 0) >= (rateLimits.updatedAt || 0) && existing.source === rateLimits.source) {
-      return session;
+      return withResume;
     }
-    const baseUsage = session.usage || { used: null, size: null, costAmount: null, costCurrency: null };
-    return { ...session, usage: { ...baseUsage, rateLimits } };
+    const baseUsage = withResume.usage || { used: null, size: null, costAmount: null, costCurrency: null };
+    return { ...withResume, usage: { ...baseUsage, rateLimits } };
   }
 
   function bootstrap({ cwd } = {}) {
+    sessionStore?.ingestHeadlessRuns?.();
     const workspace = checkWorkspaceChanged();
     const effectiveCwd = typeof cwd === 'string' && cwd.trim() ? path.resolve(cwd.trim()) : workspace.cwd;
     const overridden = effectiveCwd !== workspace.cwd;

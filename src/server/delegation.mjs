@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { buildTurnSummary } from './turn-summary.mjs';
+import { buildResumeCommand } from './resume-command.mjs';
 
 function makeTitleFromText(text) {
   const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
@@ -557,6 +558,7 @@ export function createDelegation(ctx) {
   }
 
   function readSession({ sessionId, maxTurns = 10 } = {}) {
+    sessionStore?.ingestHeadlessRuns?.();
     const activeCwd = workspaceStore.getActiveState().cwd;
     const focused = shared.focusedSessionId ? sessionStore.get(shared.focusedSessionId) : null;
     const validFocused = focused && path.resolve(focused.cwd) === path.resolve(activeCwd) ? focused.sessionId : null;
@@ -604,8 +606,10 @@ export function createDelegation(ctx) {
         }
       }
     }
+    const resumeCommand = buildResumeCommand(session.agentId, session.acpSessionId);
     return {
-      session,
+      session: { ...session, resumeCommand },
+      resumeCommand,
       status: activeTurns.has(targetId) ? 'running' : 'idle',
       turns: trimmed,
       touchedFiles,

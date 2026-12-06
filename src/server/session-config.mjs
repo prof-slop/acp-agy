@@ -417,6 +417,7 @@ export function createSessionConfig(ctx) {
   }
 
   async function openSession(sessionId, { focus = true, backgroundBind = false } = {}) {
+    sessionStore?.ingestHeadlessRuns?.();
     const session = sessionStore.get(sessionId);
     if (!session) throw new Error(`Session not found: ${sessionId}`);
     if (focus) shared.focusedSessionId = session.sessionId;

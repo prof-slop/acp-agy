@@ -434,6 +434,7 @@ export function TopBar({
 }: TopBarProps) {
   const [openMenu, setOpenMenu] = useState<'sessions' | 'workspace' | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [copiedResumeId, setCopiedResumeId] = useState<string | null>(null);
   const [tabDelete, setTabDelete] = useState<PendingTabDelete | null>(null);
   const [manualPath, setManualPath] = useState(workspace.cwd);
   const barRef = useRef<HTMLElement | null>(null);
@@ -474,8 +475,30 @@ export function TopBar({
   };
 
   useEffect(() => {
-    if (openMenu !== 'sessions') setConfirmDeleteId(null);
+    if (openMenu !== 'sessions') {
+      setConfirmDeleteId(null);
+      setCopiedResumeId(null);
+    }
   }, [openMenu]);
+
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+  }, []);
+
+  const copyResumeCommand = (sessionId: string, cmd: string) => {
+    void navigator.clipboard?.writeText(cmd).then(
+      () => {
+        setCopiedResumeId(sessionId);
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopiedResumeId((cur) => (cur === sessionId ? null : cur));
+        }, 1500);
+      },
+      () => {},
+    );
+  };
 
   useEffect(() => {
     setManualPath(workspace.cwd);
@@ -1062,12 +1085,32 @@ export function TopBar({
                           <span className="popover-item-main">
                             <span className={`dot ${runningIds.has(s.sessionId) ? 'busy' : s.agentId}`} />
                             <span className="popover-item-text">
-                              <span className="popover-item-title">{s.title}</span>
+                              <span className="popover-item-title-row">
+                                <span className="popover-item-title">{s.title}</span>
+                                {s.source === 'headless' && (
+                                  <span className="popover-badge-bg" title="Background headless run">
+                                    bg
+                                  </span>
+                                )}
+                              </span>
                               <span className="popover-item-detail">{sessionMetaLabel(s)}</span>
                             </span>
                           </span>
                           <span className="popover-item-sub">{relativeTime(s.updatedAt)}</span>
                         </button>
+                        {s.resumeCommand && (
+                          <button
+                            type="button"
+                            className={`popover-copy-resume${copiedResumeId === s.sessionId ? ' copied' : ''}`}
+                            role="menuitem"
+                            tabIndex={-1}
+                            title={copiedResumeId === s.sessionId ? 'Copied!' : `Copy resume command: ${s.resumeCommand}`}
+                            aria-label={`Copy resume command for ${s.title}`}
+                            onClick={() => copyResumeCommand(s.sessionId, s.resumeCommand!)}
+                          >
+                            {copiedResumeId === s.sessionId ? '✓' : '⎘'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="popover-delete"

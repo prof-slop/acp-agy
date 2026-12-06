@@ -413,10 +413,30 @@ button:disabled {
   flex: 1;
 }
 
+.popover-item-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
 .popover-item-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.popover-badge-bg {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--bg-3);
+  color: var(--fg-3);
+  font-size: 9.5px;
+  line-height: 1.4;
+  font-family: var(--mono);
+  letter-spacing: 0.02em;
 }
 
 .popover-item-sub {
@@ -438,6 +458,30 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.popover-copy-resume {
+  width: 22px;
+  flex: 0 0 22px;
+  margin-left: 2px;
+  padding: 2px 0;
+  border-radius: 4px;
+  text-align: center;
+  color: var(--fg-3);
+  font-size: 11px;
+  opacity: 0.45;
+}
+
+.popover-item:hover .popover-copy-resume,
+.popover-copy-resume:focus-visible,
+.popover-copy-resume.copied,
+.popover-row:focus-within .popover-copy-resume {
+  opacity: 1;
+}
+
+.popover-copy-resume:hover {
+  background: var(--bg-3);
+  color: var(--fg);
 }
 
 .popover-delete {
@@ -523,6 +567,7 @@ button:disabled {
 
 .popover-item:focus-visible,
 .popover-item-hit:focus-visible,
+.popover-copy-resume:focus-visible,
 .popover-delete:focus-visible,
 .popover-delete-confirm:focus-visible,
 .popover-delete-cancel:focus-visible {

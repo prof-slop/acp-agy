@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isEphemeralWorktreePath } from './ephemeral-workspace.mjs';
 import { sanitizeRateLimits } from './rate-limits.mjs';
+import { readPendingHeadlessDrops } from './headless-runs.mjs';
 
 const IGNORED_DIRS = new Set([
   '.git',
@@ -568,6 +569,7 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
       ...(input.isolateProcess ? { isolateProcess: true } : {}),
       createdAt: now,
       updatedAt: now,
+      ...(normalizeNonEmpty(input.source) ? { source: normalizeNonEmpty(input.source) } : {}),
       lastSource: normalizeNonEmpty(input.lastSource) || 'user',
     };
     const all = loadIndex().filter((s) => s.sessionId !== session.sessionId);
@@ -610,6 +612,9 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
               })()
             : null
           : current.usage,
+      ...(patch.source !== undefined
+        ? (normalizeNonEmpty(patch.source) ? { source: normalizeNonEmpty(patch.source) } : {})
+        : (current.source ? { source: current.source } : {})),
       lastSource: patch.lastSource !== undefined ? (normalizeNonEmpty(patch.lastSource) || current.lastSource) : current.lastSource,
       updatedAt: Date.now(),
     };
@@ -690,6 +695,92 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
     return stored;
   }
 
+  // #101: single-writer ingestion of atomic headless-run drop files into
+  // sessions.json + transcripts/. Called on hub startup and before read/open/
+  // bootstrap operations; never called on hot poll ticks (#15).
+  function ingestHeadlessRuns() {
+    const pending = readPendingHeadlessDrops(dataDir);
+    if (pending.length === 0) return 0;
+
+    const all = loadIndex().slice();
+    let ingested = 0;
+
+    for (const { filePath, record } of pending) {
+      const recSessionId = normalizeNonEmpty(record.sessionId);
+      if (!recSessionId) {
+        try { rmSync(filePath, { force: true }); } catch {}
+        continue;
+      }
+      const recAcpId = normalizeNonEmpty(record.acpSessionId);
+      const recAgentId = normalizeNonEmpty(record.agentId) || 'claude';
+      const recCwd = normalizeNonEmpty(record.cwd) ? path.resolve(record.cwd) : os.homedir();
+      const recCreatedAt = Number(record.createdAt) || Date.now();
+      const recUpdatedAt = Number(record.updatedAt) || recCreatedAt;
+
+      let idx = all.findIndex((s) => s.sessionId === recSessionId);
+      if (idx === -1 && recAcpId) {
+        idx = all.findIndex((s) => s.acpSessionId === recAcpId && s.agentId === recAgentId);
+      }
+
+      let targetSessionId = recSessionId;
+      if (idx !== -1) {
+        const cur = all[idx];
+        targetSessionId = cur.sessionId;
+        all[idx] = {
+          ...cur,
+          acpSessionId: recAcpId || cur.acpSessionId || null,
+          modelId: normalizeNonEmpty(record.modelId) || cur.modelId || null,
+          modeId: normalizeNonEmpty(record.modeId) || cur.modeId || 'auto',
+          title: cur.title && cur.title !== 'New session' ? cur.title : (normalizeNonEmpty(record.title) || cur.title || 'Headless run'),
+          source: cur.source || 'headless',
+          lastSource: 'headless',
+          updatedAt: Math.max(Number(cur.updatedAt) || 0, recUpdatedAt),
+        };
+      } else {
+        all.unshift({
+          sessionId: recSessionId,
+          acpSessionId: recAcpId,
+          agentId: recAgentId,
+          cwd: recCwd,
+          conversationId: null,
+          title: normalizeNonEmpty(record.title) || 'Headless run',
+          modelId: normalizeNonEmpty(record.modelId),
+          modeId: normalizeNonEmpty(record.modeId) || 'auto',
+          effortConfigId: null,
+          effortValue: null,
+          createdAt: recCreatedAt,
+          updatedAt: recUpdatedAt,
+          source: 'headless',
+          lastSource: 'headless',
+        });
+      }
+
+      const items = Array.isArray(record.items) ? record.items.filter((it) => it && typeof it === 'object') : [];
+      if (items.length > 0) {
+        for (const item of items) {
+          appendItem(targetSessionId, item, { flush: false, touchIndex: false });
+        }
+        flushTranscript(targetSessionId);
+      } else if (idx === -1) {
+        saveTranscript(targetSessionId, []);
+      }
+
+      ingested += 1;
+    }
+
+    if (ingested > 0) {
+      saveIndex(all);
+    }
+    for (const { filePath } of pending) {
+      try {
+        rmSync(filePath, { force: true });
+      } catch {
+        // Ignore already-removed drop file
+      }
+    }
+    return ingested;
+  }
+
   return {
     list,
     get,
@@ -701,6 +792,7 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
     appendItem,
     flushTranscript,
     flushAll,
+    ingestHeadlessRuns,
   };
 }
 
