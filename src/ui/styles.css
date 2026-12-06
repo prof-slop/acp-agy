@@ -13,7 +13,7 @@
   --fg: var(--color-text-primary, light-dark(#111827, #e8eaed));
   --fg-2: var(--color-text-secondary, light-dark(#4b5563, #a0a8b5));
   /* #47: light value darkened (host tertiary #6b7280 is 4.51:1 on #f6f7f9, <4.5 on tinted chips); dark keeps host/fallback. */
-  --fg-3: light-dark(#5b6472, var(--color-text-tertiary, #767f8e));
+  --fg-3: light-dark(#5b6472, var(--color-text-tertiary, #8b94a5));
   --fg-inv: var(--color-text-inverse, light-dark(#ffffff, #111317));
   --accent: var(--color-ring-primary, light-dark(#2563eb, #60a5fa));
   --info: var(--color-text-info, light-dark(#2563eb, #93c5fd));
@@ -902,7 +902,7 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  opacity: 0.7;
+  opacity: 1;
 }
 
 .thought-chev {
@@ -2063,7 +2063,7 @@ button:disabled {
   font-size: 11px;
   line-height: 1.2;
   color: var(--fg-3);
-  opacity: 0.85;
+  opacity: 1;
   letter-spacing: 0.01em;
   user-select: none;
 }
@@ -2183,7 +2183,7 @@ button:disabled {
   opacity: 0;
 }
 .tab-pill-wrap.active .tab-close-btn {
-  opacity: 0.55;
+  opacity: 0.85;
 }
 .tab-pill-wrap:hover .tab-close-btn,
 .tab-pill-wrap:focus-within .tab-close-btn,
@@ -2672,7 +2672,7 @@ button:disabled {
 
 .changes-pill-count {
   font-variant-numeric: tabular-nums;
-  opacity: 0.85;
+  opacity: 1;
 }
 
 .changes-drawer {
@@ -2720,6 +2720,32 @@ button:disabled {
 
 .changes-drawer-close:hover {
   color: var(--fg);
+}
+
+.ws-chip:focus-visible,
+.thought-head:focus-visible,
+.tool-group-toggle:focus-visible,
+.action-chip:focus-visible,
+.changes-pill:focus-visible,
+.changes-drawer-close:focus-visible,
+.tab-pill:focus-visible,
+.tab-close-btn:focus-visible,
+.tab-add-btn:focus-visible,
+.history-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .changes-drawer-scroll {

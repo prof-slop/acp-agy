@@ -775,8 +775,8 @@ export function Composer({
                 <button
                   key={m.id}
                   type="button"
-                  role="menuitemradio"
-                  aria-checked={checked}
+                  role="menuitem"
+                  aria-label={m.description ? `${m.name} — ${m.description}` : m.name}
                   tabIndex={-1}
                   className={`popover-item ${checked ? 'active' : ''}`}
                   title={m.description}
@@ -882,6 +882,7 @@ export function Composer({
               type="button"
               className="ctrl-pill ctrl-pill--shrink"
               title={activeAgent?.name || 'Agent'}
+              aria-label={`Agent: ${activeAgent?.name || 'Agent'}`}
               {...agentMenu.triggerProps}
               onClick={() => setOpenMenu(openMenu === 'agent' ? null : 'agent')}
             >
@@ -900,6 +901,7 @@ export function Composer({
                 type="button"
                 className="ctrl-pill ctrl-pill--quiet ctrl-pill--shrink-first"
                 title={activeModel?.name || 'Default model'}
+                aria-label={`Model: ${activeModel?.name || 'Default model'}`}
                 {...modelMenu.triggerProps}
                 onClick={() => setOpenMenu(openMenu === 'model' ? null : 'model')}
               >
@@ -946,6 +948,7 @@ export function Composer({
                 type="button"
                 className="ctrl-pill ctrl-pill--quiet effort"
                 title={`${effort.name || 'Effort'}: ${activeEffortLabel}`}
+                aria-label={`Effort: ${activeEffortLabel}`}
                 {...effortMenu.triggerProps}
                 onClick={() => setOpenMenu(openMenu === 'effort' ? null : 'effort')}
               >
@@ -958,6 +961,7 @@ export function Composer({
             <button
               type="button"
               className={`ctrl-pill ctrl-pill--quiet ${modeClass}`}
+              aria-label={`Mode: ${activeModeLabel}`}
               {...modeMenu.triggerProps}
               onClick={() => setOpenMenu(openMenu === 'mode' ? null : 'mode')}
             >

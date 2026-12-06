@@ -1133,6 +1133,9 @@ export function App() {
       />
 
       {toast && <div className="toast">{toast}</div>}
+      <div className="sr-only" role="status" aria-live="polite">
+        {toast || (isStreaming ? 'Generating response…' : '')}
+      </div>
     </div>
   );
 }

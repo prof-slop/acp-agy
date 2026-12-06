@@ -37,11 +37,9 @@ export function ModelLabel({ name }: { name: string }) {
         height="1em"
         fill="currentColor"
         fillRule="evenodd"
-        role="img"
-        aria-label={provider}
+        aria-hidden="true"
         data-provider={key}
       >
-        <title>{provider}</title>
         <path d={PATHS[key]} />
       </svg>
       {model}
@@ -73,11 +71,9 @@ export function AgentIcon({ agentId, label }: { agentId: string; label: string }
       height="1em"
       fill="currentColor"
       fillRule="evenodd"
-      role="img"
-      aria-label={label}
+      aria-hidden="true"
       data-agent={agentId}
     >
-      <title>{label}</title>
       <path d={d} />
     </svg>
   );
