@@ -122,17 +122,17 @@ export function createAcpHub({
     return state;
   }
 
-  // #92: background runs are scoped to the active workspace so turns started in
-  // another folder (or another Antigravity conversation) never leak into the
-  // side pane's status strip. Each entry carries its own `cwd`/`conversationId`
-  // so the UI can re-apply the same scope defensively.
+  // #92: background runs are scoped to the active workspace folder (matching
+  // `sessionStore.list(effectiveCwd)`) so turns in another repo never leak into
+  // the side pane, while same-workspace sessions from other conversations keep
+  // their `isStreaming` / history-popover `.dot.busy` state. Each entry carries
+  // its `cwd` and `conversationId` so `StatusStrip` can restrict banners to the
+  // active conversation as well.
   // `workspace` is passed in by the caller so a poll never has to recompute the
   // active workspace state (#15).
-  function listBackgroundRuns({ workspace = null, cwd, conversationId } = {}) {
+  function listBackgroundRuns({ workspace = null, cwd } = {}) {
     const ws = workspace || workspaceStore.getActiveState();
     const scopeCwd = path.resolve(cwd || ws.cwd || process.cwd());
-    const scopeConversationId =
-      conversationId === undefined ? ws.conversationId || null : conversationId || null;
     const out = [];
     for (const turn of activeTurns.values()) {
       const sess = sessionStore.get(turn.sessionId);
@@ -140,7 +140,6 @@ export function createAcpHub({
       const runCwd = path.resolve(sess.cwd || scopeCwd);
       if (runCwd !== scopeCwd) continue;
       const runConversationId = sess.conversationId || null;
-      if (scopeConversationId && runConversationId !== scopeConversationId) continue;
       out.push({
         sessionId: turn.sessionId,
         turnId: turn.turnId,
@@ -366,7 +365,7 @@ export function createAcpHub({
       transcript,
       stagedDraft: activeSession ? stagedDrafts.get(activeSession.sessionId) || null : null,
       pendingPermissions: eventBus.listPendingPermissions(),
-      backgroundRuns: listBackgroundRuns({ workspace }),
+      backgroundRuns: listBackgroundRuns({ workspace: effectiveWorkspace }),
       seq: eventBus.getSeq(),
     };
   }

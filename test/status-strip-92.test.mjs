@@ -406,7 +406,7 @@ function makeScopedEnv() {
   };
 }
 
-test('#92 listBackgroundRuns() is scoped to the active workspace and conversation', async () => {
+test('#92 listBackgroundRuns() is scoped to the active workspace folder and carries conversationId for StatusStrip', async () => {
   const ctx = makeScopedEnv();
   try {
     const inside = await ctx.hub.delegatePrompt({ prompt: '[slow:3000]', waitSec: 0 });
@@ -436,12 +436,40 @@ test('#92 listBackgroundRuns() is scoped to the active workspace and conversatio
     const ids = runs.map((r) => r.sessionId);
     assert.ok(ids.includes(inside.sessionId), 'the active workspace run must be listed');
     assert.ok(!ids.includes(otherWorkspace.sessionId), 'a run from another workspace must not leak');
-    assert.ok(!ids.includes(otherConversation.sessionId), 'a run from another conversation must not leak');
+    // Same-workspace sessions from another conversation remain in `backgroundRuns`
+    // so reopening them from the history popover preserves `isStreaming` and `.dot.busy`,
+    // while carrying their `conversationId` so `StatusStrip` suppresses them.
+    assert.ok(
+      ids.includes(otherConversation.sessionId),
+      'a same-workspace history session run must stay in backgroundRuns for isStreaming/dot.busy',
+    );
     for (const run of runs) {
       assert.equal(run.cwd, ctx.repoA, 'every listed run carries its workspace scope');
-      assert.equal(run.conversationId, 'conv-1', 'every listed run carries its conversation scope');
       assert.equal(run.source, 'gemini');
     }
+    const otherConvoRun = runs.find((r) => r.sessionId === otherConversation.sessionId);
+    assert.equal(otherConvoRun.conversationId, 'conv-2');
+
+    // StatusStrip still suppresses the other-conversation run even though it stays in backgroundRuns.
+    const mod = await loadStatusStrip();
+    const visibleInStrip = mod.selectStatusStripRuns(runs, {
+      activeSessionId: 's-viewer',
+      workspaceCwd: ctx.repoA,
+      conversationId: 'conv-1',
+    });
+    assert.deepEqual(
+      visibleInStrip.map((r) => r.sessionId),
+      [inside.sessionId],
+      'StatusStrip must only surface Gemini runs from the active conversation',
+    );
+
+    // Explicit `cwd` override in bootstrap() scopes backgroundRuns to effectiveWorkspace.
+    const overrideRuns = ctx.hub.bootstrap({ cwd: ctx.repoB }).backgroundRuns;
+    assert.deepEqual(
+      overrideRuns.map((r) => r.sessionId),
+      [otherWorkspace.sessionId],
+      'bootstrap({ cwd }) must scope backgroundRuns to effectiveWorkspace',
+    );
 
     // The live poll payload uses the same scope as the bootstrap payload.
     const polled = await ctx.hub.poll({ afterSeq: 0, timeoutMs: 50, viewId: 'scope-92' });
