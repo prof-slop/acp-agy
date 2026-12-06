@@ -1,9 +1,48 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { startDogfoodHost } from '../scripts/dogfood-ui.mjs';
+import { fileURLToPath } from 'node:url';
+import { parseCliArgs, startDogfoodHost } from '../scripts/dogfood-ui.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DOGFOOD_SCRIPT = path.resolve(__dirname, '..', 'scripts', 'dogfood-ui.mjs');
+
+function isUnder(child, parent) {
+  const a = realpathSync(child);
+  const b = realpathSync(parent);
+  return a === b || a.startsWith(b.endsWith(path.sep) ? b : b + path.sep);
+}
+
+function makeAppBundle(prefix) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
+  const appHtmlPath = path.join(dir, 'app.html');
+  writeFileSync(appHtmlPath, '<!DOCTYPE html><html><body><div id="root">hello</div></body></html>', 'utf8');
+  return { dir, appHtmlPath };
+}
+
+async function callTool(host, name, args = {}) {
+  const res = await fetch(`${host.url}/api/tools/call`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, arguments: args }),
+  });
+  assert.equal(res.status, 200, `tool call ${name} should succeed`);
+  const data = await res.json();
+  assert.notEqual(data.isError, true, `tool call ${name} should not error: ${JSON.stringify(data)}`);
+  return data;
+}
+
+async function waitFor(predicate, timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return predicate();
+}
 
 test('dogfood UI host serves host shell, app HTML with CSP, and proxies MCP tools/call', async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-dogfood-test-'));
@@ -120,4 +159,98 @@ test('dogfood host seeds active-workspace.json so bootstrap is auto-synced to a 
     await host.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('dogfood host defaults to an isolated temp workspace instead of the repo working tree (#72)', async () => {
+  const app = makeAppBundle('acp-dogfood-iso-app-');
+  const repoRelativeProbe = 'dogfood-isolation-probe.txt';
+  const repoProbePath = path.join(process.cwd(), repoRelativeProbe);
+
+  // No `cwd` option at all: the host must NOT fall back to process.cwd().
+  const host = await startDogfoodHost({
+    port: 0,
+    includeMock: true,
+    enableSse: false,
+    appHtmlPath: app.appHtmlPath,
+  });
+
+  const workspace = host.cwd;
+  try {
+    assert.notEqual(workspace, process.cwd(), 'default workspace must not be the real repo working tree');
+    assert.ok(
+      isUnder(workspace, os.tmpdir()),
+      `default workspace should live under ${os.tmpdir()}, got ${workspace}`,
+    );
+    assert.equal(existsSync(workspace), true, 'isolated temp workspace should exist while the host runs');
+
+    // The host advertises the isolated workspace as its active workspace.
+    const health = await (await fetch(`${host.url}/api/health`)).json();
+    assert.equal(health.cwd, workspace);
+    const seeded = JSON.parse(readFileSync(path.join(host.dataDir, 'active-workspace.json'), 'utf8'));
+    assert.equal(seeded.cwd, workspace);
+    assert.deepEqual(seeded.workspacePaths, [workspace]);
+
+    // Writes inside the workspace land in the isolated temp dir, never in the repo.
+    const created = await callTool(host, 'acp_session_create', { agentId: 'mock', cwd: workspace });
+    const sessionId = created.structuredContent.session.sessionId;
+    const target = path.join(workspace, 'src', 'demo.txt');
+    await callTool(host, 'acp_prompt_send', { sessionId, text: `[write:${target}]` });
+    const written = await waitFor(() => existsSync(target));
+    assert.equal(written, true, 'write inside the isolated workspace should succeed');
+    assert.equal(readFileSync(target, 'utf8'), 'written by mock agent\n');
+    assert.equal(existsSync(repoProbePath), false, 'the real repo working tree must stay untouched');
+
+    // A relative write (the [write:src/demo.txt] case from the issue) resolves against the
+    // server process cwd, so it must be rejected instead of landing in the repo.
+    await callTool(host, 'acp_prompt_send', { sessionId, text: `[write:${repoRelativeProbe}]` });
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    assert.equal(
+      existsSync(repoProbePath),
+      false,
+      'relative writes must not mutate the real repo working tree',
+    );
+    await callTool(host, 'acp_prompt_cancel', { sessionId }).catch(() => {});
+  } finally {
+    await host.close();
+    rmSync(repoProbePath, { force: true });
+    rmSync(app.dir, { recursive: true, force: true });
+  }
+
+  assert.equal(existsSync(workspace), false, 'isolated temp workspace should be removed on close()');
+});
+
+test('dogfood host honors an explicit cwd and leaves it intact on close (#72)', async () => {
+  const app = makeAppBundle('acp-dogfood-explicit-app-');
+  const explicitDir = mkdtempSync(path.join(os.tmpdir(), 'acp-dogfood-explicit-'));
+
+  const host = await startDogfoodHost({
+    port: 0,
+    cwd: explicitDir,
+    includeMock: true,
+    enableSse: false,
+    appHtmlPath: app.appHtmlPath,
+  });
+
+  try {
+    assert.equal(host.cwd, path.resolve(explicitDir), 'explicit cwd should be used as the workspace');
+    assert.equal(existsSync(host.cwd), true);
+  } finally {
+    await host.close();
+    rmSync(app.dir, { recursive: true, force: true });
+  }
+
+  assert.equal(existsSync(explicitDir), true, 'an explicit workspace must not be deleted on close()');
+  rmSync(explicitDir, { recursive: true, force: true });
+});
+
+test('dogfood CLI leaves cwd unset unless --cwd is passed, and --help documents the temp default (#72)', () => {
+  assert.equal(parseCliArgs([]).cwd, null, 'CLI must not default cwd to process.cwd()');
+  assert.equal(parseCliArgs(['--port', '0', '--no-sse']).cwd, null);
+  assert.equal(parseCliArgs(['--cwd', '/tmp/explicit-ws']).cwd, '/tmp/explicit-ws');
+
+  const help = spawnSync(process.execPath, [DOGFOOD_SCRIPT, '--help'], { encoding: 'utf8' });
+  assert.equal(help.status, 0, `--help should exit cleanly: ${help.stderr}`);
+  assert.match(help.stdout, /--cwd <path>/);
+  assert.match(help.stdout, /os\.tmpdir\(\)/, '--help should document the isolated temp workspace default');
+  assert.doesNotMatch(help.stdout, /--cwd <path>\s+Initial workspace directory \(default: current directory\)/);
 });

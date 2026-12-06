@@ -593,7 +593,7 @@ function renderHostHtml({ initialTheme, initialSurface, initialWidth, cwd, inclu
 
 export async function startDogfoodHost({
   port = 4317,
-  cwd = process.cwd(),
+  cwd = null,
   dataDir = null,
   includeMock = true,
   initialAgent = null,
@@ -604,9 +604,21 @@ export async function startDogfoodHost({
   appHtmlPath = DEFAULT_APP_HTML,
   conversationId = 'dogfood-conv-1',
 } = {}) {
-  const resolvedCwd = path.resolve(cwd);
   if (!existsSync(appHtmlPath)) {
     throw new Error(`UI bundle not found at ${appHtmlPath}. Run "npm run build" first.`);
+  }
+
+  // Without an explicit workspace we must never touch the real repo working tree:
+  // the mock agent can write files (e.g. [write:src/demo.txt]) straight into cwd.
+  // Instead we spin up an isolated temp workspace and delete it on close().
+  const explicitCwd = typeof cwd === 'string' ? cwd.trim() : '';
+  let resolvedCwd;
+  let ownsWorkspace = false;
+  if (explicitCwd) {
+    resolvedCwd = path.resolve(explicitCwd);
+  } else {
+    resolvedCwd = mkdtempSync(path.join(os.tmpdir(), 'acp-dogfood-ws-'));
+    ownsWorkspace = true;
   }
 
   let ownsDataDir = false;
@@ -802,6 +814,13 @@ export async function startDogfoodHost({
       httpServer.close(() => resolve());
     });
     await Promise.allSettled([mcpClient.close(), hub.close(), sseServer?.close()]);
+    if (ownsWorkspace) {
+      try {
+        rmSync(resolvedCwd, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup errors on exit
+      }
+    }
     if (ownsDataDir) {
       try {
         rmSync(effectiveDataDir, { recursive: true, force: true });
@@ -823,10 +842,10 @@ export async function startDogfoodHost({
   };
 }
 
-function parseCliArgs(argv) {
+export function parseCliArgs(argv) {
   const opts = {
     port: 4317,
-    cwd: process.cwd(),
+    cwd: null,
     dataDir: null,
     includeMock: true,
     initialAgent: null,
@@ -878,7 +897,8 @@ if (isEntrypoint(import.meta.url)) {
 
 Options:
   --port <n>          Loopback port to listen on (default: 4317, 0 for ephemeral)
-  --cwd <path>        Initial workspace directory (default: current directory)
+  --cwd <path>        Initial workspace directory (default: isolated temporary workspace
+                     under os.tmpdir(), removed on shutdown)
   --agent <id>        Initial default agent (default: mock, or claude/codex/opencode)
   --no-mock           Do not register test/mock-acp-agent.mjs
   --no-sse            Disable loopback SSE server (forces acp_poll fallback)
