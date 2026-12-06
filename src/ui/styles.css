@@ -2009,7 +2009,8 @@ button:disabled {
   color: var(--fg-3);
 }
 
-/* #56 tab close affordance + full-row history delete confirmation */
+/* #56 tab close affordance + full-row history delete confirmation.
+   #90: every tab gets a visible edge so inactive tabs read as tabs, not loose text. */
 .tab-pill-wrap {
   display: inline-flex;
   align-items: center;
@@ -2018,11 +2019,12 @@ button:disabled {
   gap: 2px;
   padding-right: 3px;
   border-radius: 6px;
-  border: 1px solid transparent;
+  border: 1px solid var(--border-subtle);
   background: transparent;
 }
 .tab-pill-wrap:hover {
   background: var(--bg-3);
+  border-color: var(--border-card);
 }
 .tab-pill-wrap.active {
   background: var(--surface-subtle);

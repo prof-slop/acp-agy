@@ -386,3 +386,14 @@ test('App.tsx disables ext-apps autoResize so dragging the pane does not reset t
   assert.match(appSrc, /#70/, 'App.tsx must reference issue #70');
   assert.doesNotMatch(appSrc, /autoResize:\s*true/, 'autoResize must never be enabled');
 });
+
+test('inactive session tabs draw a visible border, not a transparent one (#90)', () => {
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+  const base = css.match(/\n\.tab-pill-wrap \{[^}]*\}/);
+  assert.ok(base, 'base .tab-pill-wrap rule must exist');
+  assert.doesNotMatch(base[0], /border:\s*1px solid transparent/, 'inactive tabs must not have a transparent border');
+  assert.match(base[0], /border:\s*1px solid var\(--border-subtle\)/);
+  const hover = css.match(/\n\.tab-pill-wrap:hover \{[^}]*\}/);
+  assert.ok(hover, '.tab-pill-wrap:hover rule must exist');
+  assert.match(hover[0], /border-color:\s*var\(--border-card\)/);
+});

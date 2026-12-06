@@ -520,8 +520,8 @@ test('tab pill is one rounded surface and the delete dropdown stacks vertically 
     for (const decl of decls) assert.ok(actual.includes(decl), `${selector} must declare "${decl}"`);
   };
 
-  has('.tab-pill-wrap', 'border-radius: 6px', 'border: 1px solid transparent', 'background: transparent', 'gap: 2px', 'padding-right: 3px');
-  has('.tab-pill-wrap:hover', 'background: var(--bg-3)');
+  has('.tab-pill-wrap', 'border-radius: 6px', 'border: 1px solid var(--border-subtle)', 'background: transparent', 'gap: 2px', 'padding-right: 3px');
+  has('.tab-pill-wrap:hover', 'background: var(--bg-3)', 'border-color: var(--border-card)');
   has('.tab-pill-wrap.active', 'background: var(--surface-subtle)', 'border-color: var(--border-card)');
   // The inner tab button must not paint a second pill; this override has to follow .tab-pill.active.
   has('.tab-pill-wrap > .tab-pill', 'border: 0', 'background: transparent');
