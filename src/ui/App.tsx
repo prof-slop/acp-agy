@@ -448,7 +448,8 @@ export function App() {
   // and never on bootstrap or poll-driven session changes (#23).
   const requestComposerFocus = () => setComposerFocusSeq((n) => n + 1);
 
-  const handleSelectSession = async (sessionId: string) => {
+  // #81: keyboard tab switches pass focusComposer:false so arrow keys keep moving focus between tabs.
+  const handleSelectSession = async (sessionId: string, options: { focusComposer?: boolean } = {}) => {
     // #73: a session switch discards stale error banners for the previous tab.
     setErrorBanner(null);
     try {
@@ -459,7 +460,7 @@ export function App() {
       setPrefs((prev) =>
         prev.agent === opened.session.agentId ? prev : { ...prev, agent: opened.session.agentId },
       );
-      requestComposerFocus();
+      if (options.focusComposer !== false) requestComposerFocus();
       // #66: a staged drop-off draft lands in this tab's composer once, then clears.
       applyStagedDraft(sessionId, opened.stagedDraft || stagedDraftsRef.current[sessionId] || null);
       if (opened.agentError) setErrorBanner(opened.agentError);

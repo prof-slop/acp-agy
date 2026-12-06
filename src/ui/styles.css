@@ -118,6 +118,45 @@ button:disabled {
   display: none;
 }
 
+/* #81: drag-to-slide must not select label text. */
+.tab-strip {
+  user-select: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tab-strip {
+    scroll-behavior: auto;
+  }
+}
+
+/* #81: edge fades only on the side that still hides tabs. */
+.tab-strip.has-overflow-left:not(.has-overflow-right) {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 14px);
+  mask-image: linear-gradient(to right, transparent, #000 14px);
+}
+.tab-strip.has-overflow-right:not(.has-overflow-left) {
+  -webkit-mask-image: linear-gradient(to left, transparent, #000 14px);
+  mask-image: linear-gradient(to left, transparent, #000 14px);
+}
+.tab-strip.has-overflow-left.has-overflow-right {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 14px, #000 calc(100% - 14px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 14px, #000 calc(100% - 14px), transparent);
+}
+
+/* #81: compact ‹ / › buttons, rendered only while the strip overflows that side. */
+.icon-btn.tab-slide-btn {
+  width: 16px;
+  min-width: 16px;
+  height: 22px;
+  padding: 0;
+  flex: 0 0 auto;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--fg-3);
+}
+.icon-btn.tab-slide-btn:hover {
+  color: var(--fg);
+}
+
 .tab-pill {
   display: inline-flex;
   align-items: center;

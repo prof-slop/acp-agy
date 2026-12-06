@@ -7,6 +7,8 @@
 //   3. Inline permission decision records render cleanly.
 //   4. Jump-to-latest pill scroll clearance: never overlaps the composer, and
 //      bottom-most content scrolls clear above the pill's footprint (#74).
+//   1b. #81: tab strip slide buttons, wheel/drag sliding, tablist and Alt+Arrow
+//      switching, and no topbar control overlap at 360px.
 //
 // Browser detection (first hit wins):
 //   $CHROME_PATH -> $PLAYWRIGHT_EXECUTABLE_PATH -> ms-playwright Chromium cache
@@ -213,6 +215,179 @@ async function checkActiveTabVisibleAt360(appFrame) {
   log('  ok: first and last (active) tab pills are fully visible inside the overflowing strip');
 }
 
+/** #81: slide buttons, wheel, keyboard, Alt+Arrow, and drag at 360px with 8 tabs. */
+async function checkTabSlidingAt360(appFrame) {
+  log('check 1b/4: tab strip slides and switches left/right at 360px (#81)');
+  const page = appFrame.page();
+  // Named waits so a stall reports which step never settled.
+  const waitFor = (label, fn, arg = null) =>
+    appFrame.waitForFunction(fn, arg, { timeout: 5_000 }).catch(() => fail(`timed out waiting for: ${label}`));
+  const stripLeft = () => appFrame.evaluate(() => document.querySelector('.tab-strip').scrollLeft);
+  const selectedIndex = () =>
+    appFrame.evaluate(() => Array.from(document.querySelectorAll('.tab-strip [role="tab"]')).findIndex((t) => t.getAttribute('aria-selected') === 'true'));
+  const noOverlapInTopbar = () =>
+    appFrame.evaluate(() => {
+      const pick = (sel) => Array.from(document.querySelectorAll(sel)).map((el) => el.getBoundingClientRect());
+      const groups = {
+        strip: pick('.tab-strip'),
+        slide: pick('.tab-slide-btn'),
+        add: pick('.tab-add-btn'),
+        history: pick('.history-trigger'),
+        workspace: pick('.ws-chip'),
+      };
+      const items = Object.entries(groups).flatMap(([name, rects]) => rects.map((r) => ({ name, r })));
+      for (let i = 0; i < items.length; i += 1) {
+        for (let j = i + 1; j < items.length; j += 1) {
+          const a = items[i].r;
+          const b = items[j].r;
+          const apart = a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top || b.bottom <= a.top;
+          if (!apart) return `${items[i].name} overlaps ${items[j].name}`;
+        }
+      }
+      return null;
+    });
+  const slideButtons = () =>
+    appFrame.evaluate(() => ({
+      left: document.querySelectorAll('.tab-slide-btn[aria-label="Scroll tabs left"]').length,
+      right: document.querySelectorAll('.tab-slide-btn[aria-label="Scroll tabs right"]').length,
+    }));
+
+  // Active tab is the last one (check 1). Once the ‹ arrow takes room, the strip must settle
+  // with only ‹ showing and the active tab still in view (a tab wider than the strip cannot
+  // fit whole at this width, so it must cover the whole visible strip instead).
+  const settled = () => {
+    const strip = document.querySelector('.tab-strip');
+    const box = strip.querySelector('.tab-pill-wrap.active')?.getBoundingClientRect();
+    const bounds = strip.getBoundingClientRect();
+    if (!box) return false;
+    const visible = Math.min(box.right, bounds.right) - Math.max(box.left, bounds.left);
+    const hiddenLeft = strip.scrollLeft > 1;
+    const hiddenRight = strip.scrollWidth - strip.clientWidth - strip.scrollLeft > 1;
+    const hasLeft = document.querySelectorAll('.tab-slide-btn[aria-label="Scroll tabs left"]').length === 1;
+    const hasRight = document.querySelectorAll('.tab-slide-btn[aria-label="Scroll tabs right"]').length === 1;
+    return visible >= Math.min(box.width, bounds.width, 40) - 1 && hasLeft === hiddenLeft && hasRight === hiddenRight;
+  };
+  await appFrame.waitForFunction(settled, null, { timeout: 5_000 }).catch(async () => {
+    const state = await appFrame.evaluate(() => {
+      const strip = document.querySelector('.tab-strip');
+      return {
+        labels: Array.from(document.querySelectorAll('.tab-slide-btn')).map((b) => b.getAttribute('aria-label')),
+        scrollLeft: strip.scrollLeft,
+        scrollWidth: strip.scrollWidth,
+        clientWidth: strip.clientWidth,
+      };
+    });
+    fail(`slide buttons never settled at the strip end: ${JSON.stringify(state)}`);
+  });
+  // Arrows must match the scroll metrics: ‹ only when content is hidden on the left, › only
+  // when hidden on the right (the state depends on how far the strip is scrolled).
+  let buttons = await slideButtons();
+  const metrics = await appFrame.evaluate(() => {
+    const strip = document.querySelector('.tab-strip');
+    return { hiddenLeft: strip.scrollLeft > 1, hiddenRight: strip.scrollWidth - strip.clientWidth - strip.scrollLeft > 1 };
+  });
+  ok(buttons.left === Number(metrics.hiddenLeft) && buttons.right === Number(metrics.hiddenRight),
+    `slide arrows must match hidden edges (${JSON.stringify({ buttons, metrics })})`);
+  const activeCoverage = await appFrame.evaluate(() => {
+    const strip = document.querySelector('.tab-strip');
+    const box = strip.querySelector('.tab-pill-wrap.active').getBoundingClientRect();
+    const bounds = strip.getBoundingClientRect();
+    const visible = Math.min(box.right, bounds.right) - Math.max(box.left, bounds.left);
+    return { visible, need: Math.min(box.width, bounds.width, 40) };
+  });
+  ok(
+    activeCoverage.visible >= activeCoverage.need - 1,
+    `the active tab must stay in view after the ‹ arrow appears (${JSON.stringify(activeCoverage)})`,
+  );
+  let overlap = await noOverlapInTopbar();
+  ok(overlap === null, `topbar controls must not overlap at 360px: ${overlap}`);
+
+  // ‹ slides the strip left.
+  const before = await stripLeft();
+  await appFrame.locator('.tab-slide-btn[aria-label="Scroll tabs left"]').click();
+  await waitFor('‹ slides the strip left', (x) => document.querySelector('.tab-strip').scrollLeft < x - 4, before);
+  await appFrame
+    .waitForFunction(
+      () => document.querySelectorAll('.tab-slide-btn[aria-label="Scroll tabs right"]').length === 1,
+      null,
+      { timeout: 5_000 },
+    )
+    .catch(async () => {
+      const state = await appFrame.evaluate(() => {
+        const strip = document.querySelector('.tab-strip');
+        return {
+          labels: Array.from(document.querySelectorAll('.tab-slide-btn')).map((b) => b.getAttribute('aria-label')),
+          scrollLeft: strip.scrollLeft,
+          scrollWidth: strip.scrollWidth,
+          clientWidth: strip.clientWidth,
+        };
+      });
+      fail(`› never appeared after sliding left: ${JSON.stringify(state)}`);
+    });
+  overlap = await noOverlapInTopbar();
+  ok(overlap === null, `topbar controls must not overlap after sliding: ${overlap}`);
+
+  // › slides back right.
+  const mid = await stripLeft();
+  await appFrame.locator('.tab-slide-btn[aria-label="Scroll tabs right"]').click();
+  await waitFor('› slides the strip right', (x) => document.querySelector('.tab-strip').scrollLeft > x + 4, mid);
+
+  // Vertical wheel over the strip slides it horizontally.
+  const strip = appFrame.locator('.tab-strip');
+  const stripBox = await strip.boundingBox();
+  await page.mouse.move(stripBox.x + stripBox.width / 2, stripBox.y + stripBox.height / 2);
+  const wheelStart = await stripLeft();
+  await page.mouse.wheel(0, -120);
+  await waitFor('wheel slides the strip', (x) => document.querySelector('.tab-strip').scrollLeft < x - 20, wheelStart);
+
+  // Keyboard on the tablist: Home -> first, ArrowRight -> second, then Alt+Arrow steps.
+  await appFrame.locator('.tab-strip [role="tab"][aria-selected="true"]').focus();
+  await page.keyboard.press('Home');
+  await waitFor('Home selects the first tab', () => document.querySelector('.tab-strip [role="tab"][aria-selected="true"]') === document.querySelectorAll('.tab-strip [role="tab"]')[0]);
+  ok((await selectedIndex()) === 0, 'Home must select the first tab');
+  await page.keyboard.press('ArrowRight');
+  await waitFor('ArrowRight selects the next tab', () => document.querySelector('.tab-strip [role="tab"][aria-selected="true"]') === document.querySelectorAll('.tab-strip [role="tab"]')[1]);
+  ok((await selectedIndex()) === 1, 'ArrowRight must select the next tab');
+  await page.keyboard.press('Alt+ArrowLeft');
+  await waitFor('Home selects the first tab', () => document.querySelector('.tab-strip [role="tab"][aria-selected="true"]') === document.querySelectorAll('.tab-strip [role="tab"]')[0]);
+  ok((await selectedIndex()) === 0, 'Alt+ArrowLeft must select the previous tab');
+  await page.keyboard.press('Alt+ArrowRight');
+  await waitFor('ArrowRight selects the next tab', () => document.querySelector('.tab-strip [role="tab"][aria-selected="true"]') === document.querySelectorAll('.tab-strip [role="tab"]')[1]);
+  ok((await selectedIndex()) === 1, 'Alt+ArrowRight must select the next tab');
+  await waitFor('active tab stays in view after keyboard steps', () => {
+    const strip = document.querySelector('.tab-strip');
+    const box = strip.querySelector('.tab-pill-wrap.active')?.getBoundingClientRect();
+    const bounds = strip.getBoundingClientRect();
+    if (!box) return false;
+    const visible = Math.min(box.right, bounds.right) - Math.max(box.left, bounds.left);
+    return visible >= Math.min(box.width, bounds.width, 40) - 1;
+  });
+
+  // Drag: moving past 6px slides the strip and must not switch tabs.
+  const activeBeforeDrag = await selectedIndex();
+  // Start on the strip's own centre (always inside the visible strip, unlike a tab that may be scrolled off).
+  const stripBoxNow = await strip.boundingBox();
+  const cx = stripBoxNow.x + stripBoxNow.width / 2;
+  const cy = stripBoxNow.y + stripBoxNow.height / 2;
+  const dragStart = await stripLeft();
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  await page.mouse.move(cx - 3, cy, { steps: 1 });
+  await page.mouse.move(cx - 40, cy, { steps: 4 });
+  await page.mouse.up();
+  const dragEnd = await stripLeft();
+  ok(dragEnd > dragStart + 20, `dragging left past the threshold must slide the strip (start ${dragStart}, end ${dragEnd})`);
+  ok((await selectedIndex()) === activeBeforeDrag, 'a drag must not switch the selected tab');
+
+  // The click suppression must not swallow the next real click.
+  await appFrame.locator('.tab-strip .tab-pill').nth(0).click();
+  await appFrame.waitForFunction(() => document.querySelectorAll('.tab-strip [role="tab"]')[0]?.getAttribute('aria-selected') === 'true', null, { timeout: 5_000 });
+  ok((await selectedIndex()) === 0, 'a plain click after a drag must still select its tab');
+  overlap = await noOverlapInTopbar();
+  ok(overlap === null, `topbar controls must not overlap after drag: ${overlap}`);
+  log('  ok: slide buttons appear only on overflowing sides, wheel/drag slide, tablist + Alt+Arrow switch, no topbar overlap at 360px');
+}
+
 async function checkCrashDedupAndRecovery(appFrame) {
   log('check 2/4: crash error dedup + Retry / Restart agent');
   await sendPrompt(appFrame, '[crash]');
@@ -388,6 +563,7 @@ async function main() {
     log('app booted inside the 360px pane');
 
     await checkActiveTabVisibleAt360(appFrame);
+    await checkTabSlidingAt360(appFrame);
     await checkCrashDedupAndRecovery(appFrame);
     await checkPermissionRecord(appFrame);
     await checkJumpPillClearance(appFrame);

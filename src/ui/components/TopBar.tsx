@@ -8,7 +8,7 @@ interface TopBarProps {
   activeSession: SessionRecord | null;
   workspace: WorkspaceState;
   backgroundRuns: BackgroundRun[];
-  onSelectSession: (sessionId: string) => void;
+  onSelectSession: (sessionId: string, options?: { focusComposer?: boolean }) => void;
   onNewSession: () => void;
   onDeleteSession: (sessionId: string) => void;
   onPinWorkspace: (cwd: string) => void;
@@ -78,6 +78,95 @@ function tabPopoverLeft(trigger: Element | undefined, bar: HTMLElement | null): 
   if (!wrap || !bounds) return 10;
   const maxLeft = bounds.width - TAB_POPOVER_WIDTH - TAB_POPOVER_MARGIN;
   return Math.max(TAB_POPOVER_MARGIN, Math.min(wrap.left - bounds.left, maxLeft));
+}
+
+/** #81: pointer travel before a tab-strip click turns into a drag-slide. */
+const DRAG_THRESHOLD_PX = 6;
+/** #81: each slide button moves the strip by this share of its visible width. */
+const SLIDE_FRACTION = 0.7;
+
+export interface StripMetrics {
+  scrollLeft: number;
+  scrollWidth: number;
+  clientWidth: number;
+}
+
+/** Which edges of `.tab-strip` still hide tabs; sub-pixel slack never shows an arrow (#81). */
+export function stripOverflowState(m: StripMetrics): { canScrollLeft: boolean; canScrollRight: boolean } {
+  return {
+    canScrollLeft: m.scrollLeft > 1,
+    canScrollRight: m.scrollWidth - m.clientWidth - m.scrollLeft > 1,
+  };
+}
+
+export function slideDistance(clientWidth: number): number {
+  return Math.round(clientWidth * SLIDE_FRACTION);
+}
+
+export function stripScrollBehavior(reduceMotion: boolean): ScrollBehavior {
+  return reduceMotion ? 'auto' : 'smooth';
+}
+
+/** Vertical wheel turns into horizontal strip scroll only when the strip actually overflows (#81). */
+export function shouldSlideOnWheel(deltaX: number, deltaY: number, overflowing: boolean): boolean {
+  return overflowing && Math.abs(deltaY) > Math.abs(deltaX);
+}
+
+export function applyWheelToStrip(
+  strip: StripMetrics,
+  e: { deltaX: number; deltaY: number; preventDefault(): void },
+): boolean {
+  if (!shouldSlideOnWheel(e.deltaX, e.deltaY, strip.scrollWidth > strip.clientWidth + 1)) return false;
+  e.preventDefault();
+  strip.scrollLeft += e.deltaY;
+  return true;
+}
+
+export interface StripDrag {
+  startX: number;
+  startScrollLeft: number;
+  dragging: boolean;
+}
+
+/** New scrollLeft for a pointer drag, or null while the pointer is still a plain click (#81). */
+export function stripDragScroll(drag: StripDrag, clientX: number): number | null {
+  const dx = clientX - drag.startX;
+  if (!drag.dragging && Math.abs(dx) <= DRAG_THRESHOLD_PX) return null;
+  return drag.startScrollLeft - dx;
+}
+
+/**
+ * Index the tab-strip arrow keys / Home / End move to. Arrows wrap so quick cycling never
+ * dead-ends. Returns null for keys the tablist does not handle (#81).
+ */
+export function tabNavIndex(count: number, current: number, key: string): number | null {
+  if (count <= 0) return null;
+  switch (key) {
+    case 'ArrowRight':
+      return current < 0 ? 0 : (current + 1) % count;
+    case 'ArrowLeft':
+      return current < 0 ? count - 1 : (current - 1 + count) % count;
+    case 'Home':
+      return 0;
+    case 'End':
+      return count - 1;
+    default:
+      return null;
+  }
+}
+
+/** Alt+Arrow must not steal the caret or word-jump keys from text entry (#81). */
+export function isEditableTarget(target: unknown): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as { tagName?: unknown; isContentEditable?: unknown; closest?: unknown };
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (el.isContentEditable) return true;
+  return typeof el.closest === 'function' && Boolean(el.closest.call(target, '[contenteditable]:not([contenteditable="false"])'));
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
 }
 
 export function selectVisibleTabs(
@@ -154,6 +243,17 @@ export function TopBar({
   const tabCloseTriggerRef = useRef<HTMLButtonElement | null>(null);
   const activeTabRef = useRef<HTMLDivElement | null>(null);
   const activeTabButtonRef = useRef<HTMLButtonElement | null>(null);
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  const [overflow, setOverflow] = useState({ canScrollLeft: false, canScrollRight: false });
+  const dragRef = useRef<StripDrag | null>(null);
+  const suppressClickRef = useRef(false);
+  // Set by manual slides (buttons, wheel, drag); cleared when the active tab changes (#81).
+  const userSlidRef = useRef(false);
+  // Read by the document-level Alt+Arrow listener, which is registered once (#81).
+  const latestRef = useRef<{ overlayOpen: boolean; switchTab: (key: string) => void }>({
+    overlayOpen: false,
+    switchTab: () => {},
+  });
 
   const sessionsMenu = useMenuKeyboard({ open: openMenu === 'sessions', onClose: () => setOpenMenu(null) });
   const workspaceMenu = useMenuKeyboard({
@@ -225,19 +325,190 @@ export function TopBar({
   // #71: the strip scrolls horizontally and hides its scrollbar, so the selected tab can
   // end up off-screen at narrow widths (e.g. 360px). Keep it in view on every switch.
   useEffect(() => {
+    userSlidRef.current = false;
     const el =
       activeTabRef.current ||
       activeTabButtonRef.current ||
       (typeof document !== 'undefined'
         ? document.querySelector?.('.tab-strip [role="tab"][aria-selected="true"]')
         : null);
-    el?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+    el?.scrollIntoView?.({
+      behavior: stripScrollBehavior(prefersReducedMotion()),
+      block: 'nearest',
+      inline: 'nearest',
+    });
   }, [activeSession?.sessionId, visibleTabs.length]);
+
+  // #81: track which edges of the strip hide tabs. Re-measure on scroll, on strip resize,
+  // and when the tab count changes.
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    // The active tab "covers" the visible strip when it fills it (or fits whole inside it).
+    const activeCovers = (): boolean => {
+      const box = el.querySelector?.('.tab-pill-wrap.active')?.getBoundingClientRect();
+      if (!box) return true;
+      const strip = el.getBoundingClientRect();
+      return Math.min(box.right, strip.right) - Math.max(box.left, strip.left) >= Math.min(box.width, strip.width) - 1;
+    };
+    const measure = () => {
+      const next = stripOverflowState(el);
+      setOverflow((prev) =>
+        prev.canScrollLeft === next.canScrollLeft && prev.canScrollRight === next.canScrollRight ? prev : next,
+      );
+    };
+    // Slide buttons appearing shrink the strip. Re-align the active tab if it got clipped, unless
+    // the user slid the strip themselves (that must not snap back to the active tab).
+    const onResize = () => {
+      if (!userSlidRef.current && !activeCovers()) {
+        const box = el.querySelector?.('.tab-pill-wrap.active')?.getBoundingClientRect();
+        const strip = el.getBoundingClientRect();
+        if (box) {
+          const delta = box.right > strip.right ? box.right - strip.right : box.left - strip.left;
+          // 'instant' bypasses the CSS smooth scroll so a pending animation cannot leave the edge clipped.
+          el.scrollTo?.({ left: el.scrollLeft + delta, behavior: 'instant' });
+        }
+      }
+      measure();
+    };
+    measure();
+    el.addEventListener('scroll', measure, { passive: true });
+    const ResizeObserverCtor = (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
+    const observer = typeof ResizeObserverCtor === 'function' ? new ResizeObserverCtor(onResize) : null;
+    observer?.observe(el);
+    return () => {
+      el.removeEventListener('scroll', measure);
+      observer?.disconnect();
+    };
+  }, [visibleTabs.length]);
+
+  // #81: vertical wheel slides the strip sideways. Native listener so preventDefault works
+  // (React attaches wheel listeners as passive).
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (applyWheelToStrip(el, e)) userSlidRef.current = true;
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
+  // #81: Alt+ArrowLeft/Right step through conversation tabs from anywhere in the side pane,
+  // except while typing or while a menu/dialog is open.
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.altKey || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+      if (isEditableTarget(e.target)) return;
+      const latest = latestRef.current;
+      if (latest.overlayOpen) return;
+      if (typeof document.querySelector === 'function' && document.querySelector('[role="menu"], [role="dialog"]')) return;
+      e.preventDefault();
+      latest.switchTab(e.key);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const activeIndex = visibleTabs.findIndex((s) => s.sessionId === activeSession?.sessionId);
+  const tabEls = (): HTMLElement[] =>
+    Array.from<HTMLElement>(stripRef.current?.querySelectorAll?.('[role="tab"]') ?? []);
+
+  const selectTabAt = (index: number) => {
+    const tab = visibleTabs[index];
+    if (!tab) return;
+    setTabDelete(null);
+    // Keyboard moves keep focus on the tab; the composer would otherwise take it after each switch (#81).
+    onSelectSession(tab.sessionId, { focusComposer: false });
+    // The #71 effect scrolls the newly active tab into view once the session changes.
+    tabEls()[index]?.focus?.();
+  };
+
+  latestRef.current = {
+    overlayOpen: openMenu !== null || pendingTabDelete !== null,
+    switchTab: (key) => {
+      const next = tabNavIndex(visibleTabs.length, activeIndex, key);
+      if (next !== null) selectTabAt(next);
+    },
+  };
+
+  const slideStrip = (direction: -1 | 1) => {
+    const el = stripRef.current;
+    if (!el) return;
+    userSlidRef.current = true;
+    el.scrollBy?.({
+      left: direction * slideDistance(el.clientWidth),
+      behavior: stripScrollBehavior(prefersReducedMotion()),
+    });
+  };
 
   return (
     <header className="topbar" ref={barRef}>
       <div className="topbar-left">
-        <div className="tab-strip" role="tablist" aria-label="Conversation tabs">
+        {overflow.canScrollLeft && (
+          <button
+            type="button"
+            className="icon-btn tab-slide-btn"
+            title="Scroll tabs left"
+            aria-label="Scroll tabs left"
+            onClick={() => slideStrip(-1)}
+          >
+            ‹
+          </button>
+        )}
+        <div
+          ref={stripRef}
+          className={`tab-strip${overflow.canScrollLeft ? ' has-overflow-left' : ''}${overflow.canScrollRight ? ' has-overflow-right' : ''}`}
+          role="tablist"
+          aria-label="Conversation tabs"
+          onKeyDown={(e) => {
+            // Alt+Arrow is the global shortcut; let it bubble to the document listener.
+            if (e.altKey || e.ctrlKey || e.metaKey) return;
+            const focused = tabEls().indexOf(e.target as HTMLElement);
+            const next = tabNavIndex(visibleTabs.length, focused >= 0 ? focused : activeIndex, e.key);
+            if (next === null) return;
+            e.preventDefault();
+            selectTabAt(next);
+          }}
+          onPointerDown={(e) => {
+            if (e.button !== 0 || !e.isPrimary) return;
+            suppressClickRef.current = false;
+            dragRef.current = { startX: e.clientX, startScrollLeft: e.currentTarget.scrollLeft, dragging: false };
+          }}
+          onPointerMove={(e) => {
+            const drag = dragRef.current;
+            if (!drag) return;
+            // Primary button released outside the strip: stop tracking.
+            if (!(e.buttons & 1)) {
+              dragRef.current = null;
+              return;
+            }
+            const next = stripDragScroll(drag, e.clientX);
+            if (next === null) return;
+            if (!drag.dragging) {
+              drag.dragging = true;
+              suppressClickRef.current = true;
+              userSlidRef.current = true;
+              e.currentTarget.setPointerCapture?.(e.pointerId);
+            }
+            // Instant: a drag must follow the pointer 1:1, not chase a CSS smooth scroll.
+            e.currentTarget.scrollTo?.({ left: next, behavior: 'instant' });
+          }}
+          onPointerUp={() => {
+            dragRef.current = null;
+          }}
+          onPointerCancel={() => {
+            dragRef.current = null;
+          }}
+          onClickCapture={(e) => {
+            // A drag that crossed the threshold must never select a tab or open delete.
+            if (!suppressClickRef.current) return;
+            suppressClickRef.current = false;
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+        >
           {visibleTabs.map((s) => {
             const isActive = activeSession?.sessionId === s.sessionId;
             const isBusy = runningIds.has(s.sessionId);
@@ -253,6 +524,8 @@ export function TopBar({
                   type="button"
                   role="tab"
                   aria-selected={isActive}
+                  // Roving tabindex: Tab enters the tablist once; arrows move between tabs (#81).
+                  tabIndex={isActive ? 0 : -1}
                   ref={isActive ? activeTabButtonRef : undefined}
                   className={`tab-pill${isActive ? ' active' : ''}`}
                   title={tooltip}
@@ -287,6 +560,17 @@ export function TopBar({
             );
           })}
         </div>
+        {overflow.canScrollRight && (
+          <button
+            type="button"
+            className="icon-btn tab-slide-btn"
+            title="Scroll tabs right"
+            aria-label="Scroll tabs right"
+            onClick={() => slideStrip(1)}
+          >
+            ›
+          </button>
+        )}
         <button
           type="button"
           className="icon-btn tab-add-btn"
