@@ -177,6 +177,35 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         _meta: APP_ONLY,
       },
       {
+        name: 'acp_draft_save',
+        title: 'Save ACP Composer Draft',
+        description: 'App-only: persist a tab\'s composer draft (text + @file attachments) so it survives tab switches, reloads and restarts. Empty text and files clear it.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string' },
+            text: { type: 'string' },
+            files: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['sessionId'],
+        },
+        _meta: APP_ONLY,
+      },
+      {
+        name: 'acp_queue_resume',
+        title: 'Resume ACP Queued Prompts',
+        description: 'App-only: resume a paused prompt queue (restored after a server restart) and start its next prompt if the tab is idle.',
+        inputSchema: { type: 'object', properties: { sessionId: { type: 'string' } }, required: ['sessionId'] },
+        _meta: APP_ONLY,
+      },
+      {
+        name: 'acp_queue_clear',
+        title: 'Clear ACP Queued Prompts',
+        description: 'App-only: discard every queued prompt for a tab.',
+        inputSchema: { type: 'object', properties: { sessionId: { type: 'string' } }, required: ['sessionId'] },
+        _meta: APP_ONLY,
+      },
+      {
         name: 'acp_session_delete',
         title: 'Delete ACP Session',
         description:
@@ -392,7 +421,9 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
           const status = runningIds.has(s.sessionId) ? 'running' : 'idle';
           const agentPart = s.modelId ? `${s.agentId}/${s.modelId}` : s.agentId;
           const marker = s.sessionId === activeSessionId ? '[active] ' : '';
-          return `${marker}${s.sessionId} (${agentPart}, ${status}, "${s.title}")`;
+          const q = boot.queues?.[s.sessionId];
+          const queued = q?.count ? `, ${q.count} queued${q.paused ? ' paused' : ''}` : '';
+          return `${marker}${s.sessionId} (${agentPart}, ${status}${queued}, "${s.title}")`;
         };
         let tabsText = openTabs.length > 0 ? openTabs.map(formatTab).join(', ') : 'none';
         const otherSessions = boot.sessions.filter((s) => !openIds.has(s.sessionId)).slice(0, 5);
@@ -414,6 +445,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             sessions: boot.sessions.slice(0, 15),
             activeSessionId,
             runningSessionIds: [...runningIds],
+            queues: boot.queues || {},
           },
         };
       }
@@ -521,6 +553,20 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         return {
           content: [{ type: 'text', text: `Opened session ${data.session.sessionId}.` }],
           structuredContent: data,
+        };
+      }
+
+      if (name === 'acp_draft_save') {
+        const data = hub.saveDraft(args);
+        return { content: [{ type: 'text', text: data.ok ? 'Draft saved.' : data.error }], structuredContent: data, ...(data.ok ? {} : { isError: true }) };
+      }
+
+      if (name === 'acp_queue_resume' || name === 'acp_queue_clear') {
+        const data = name === 'acp_queue_resume' ? hub.resumeQueue(args.sessionId) : hub.clearQueue(args.sessionId);
+        return {
+          content: [{ type: 'text', text: data.ok ? `${data.queue.count} queued${data.queue.paused ? ' (paused)' : ''}.` : data.error }],
+          structuredContent: data,
+          ...(data.ok ? {} : { isError: true }),
         };
       }
 

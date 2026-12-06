@@ -56,7 +56,7 @@ async function setupServer() {
   };
 }
 
-test('MCP server exposes 5 model-visible tools, 12 app-only tools, and single UI entrypoint on open_acp', async () => {
+test('MCP server exposes 5 model-visible tools, 15 app-only tools, and single UI entrypoint on open_acp', async () => {
   const ctx = await setupServer();
   try {
     const { tools } = await ctx.client.listTools();
@@ -68,7 +68,7 @@ test('MCP server exposes 5 model-visible tools, 12 app-only tools, and single UI
       ['acp_delegate', 'acp_list_agents', 'acp_read_session', 'acp_wait', 'open_acp'],
     );
     assert.match(tools.find((t) => t.name === 'acp_wait').inputSchema.properties.waitSec.description, /max 300/);
-    assert.equal(appOnlyTools.length, 12);
+    assert.equal(appOnlyTools.length, 15);
 
     const uiTools = tools.filter((t) => t._meta?.ui?.resourceUri);
     assert.deepEqual(uiTools.map((t) => t.name), ['open_acp']);
@@ -464,5 +464,27 @@ test('acp_delegate and acp_wait return a bounded summary for completed, failed-t
     const blocked = await ctx.client.callTool({ name: 'acp_delegate', arguments: { prompt: '[ask]', waitSec: 5 } });
     assert.equal(blocked.structuredContent.status, 'needs_permission');
     assert.ok(blocked.structuredContent.summary.pendingPermission, 'paused turns summarize the pending permission');
+  } finally { await ctx.cleanup(); }
+});
+
+test('acp_list_agents exposes queue state; app-only draft/queue tools work (#99)', async () => {
+  const ctx = await setupServer();
+  try {
+    const first = await ctx.client.callTool({ name: 'acp_delegate', arguments: { prompt: '[slow:1500]', waitSec: 0 } });
+    const sid = first.structuredContent.sessionId;
+    const queued = await ctx.client.callTool({ name: 'acp_delegate', arguments: { prompt: 'later', sessionId: sid, queueIfBusy: true, waitSec: 0 } });
+    assert.equal(queued.structuredContent.status, 'queued');
+    const list = await ctx.client.callTool({ name: 'acp_list_agents', arguments: {} });
+    assert.deepEqual(list.structuredContent.queues[sid], { count: 1, paused: false, previews: ['later'] });
+    assert.match(list.content[0].text, /running, 1 queued/);
+
+    const saved = await ctx.client.callTool({ name: 'acp_draft_save', arguments: { sessionId: sid, text: 'wip', files: ['a.ts'] } });
+    assert.equal(saved.structuredContent.ok, true);
+    const missing = await ctx.client.callTool({ name: 'acp_draft_save', arguments: { sessionId: 'nope', text: 'x' } });
+    assert.equal(missing.isError, true);
+
+    const cleared = await ctx.client.callTool({ name: 'acp_queue_clear', arguments: { sessionId: sid } });
+    assert.equal(cleared.structuredContent.queue.count, 0);
+    await ctx.client.callTool({ name: 'acp_wait', arguments: { sessionId: sid, waitSec: 10 } });
   } finally { await ctx.cleanup(); }
 });

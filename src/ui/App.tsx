@@ -15,9 +15,11 @@ import type {
   AgentDescriptor,
   BackgroundRun,
   BootstrapPayload,
+  ComposerDraft,
   EffortConfig,
   PendingPermission,
   PrefsState,
+  QueueState,
   SessionRecord,
   TranscriptItem,
   WorkspaceState,
@@ -110,6 +112,9 @@ export function App() {
   // and never on bootstrap or poll-driven session changes (#23).
   const [composerFocusSeq, setComposerFocusSeq] = useState(0);
   // #46/#66: fills the composer draft without sending (starter chips, staged drop-offs).
+  // #99: persisted composer drafts (from bootstrap) and queued prompts per tab.
+  const [drafts, setDrafts] = useState<Record<string, ComposerDraft>>({});
+  const [queues, setQueues] = useState<Record<string, QueueState>>({});
   const [composerInsert, setComposerInsert] = useState<{ seq: number; text: string }>({ seq: 0, text: '' });
 
   const pendingInitRef = useRef<{ cwd?: string | null; agent?: string | null; sessionId?: string | null }>({});
@@ -190,6 +195,7 @@ export function App() {
     deferredWorkspaceCwd,
     ephemeralCwd,
     composerInsert,
+    queues,
     drafts: stagedDraftsRef.current,
     errorBanner,
     crashAgentId: crashBannerAgentId,
@@ -282,6 +288,8 @@ export function App() {
       setAgents(data.agents || []);
       setPrefs(data.prefs);
       setSessions(data.sessions || []);
+      setDrafts(data.drafts || {});
+      setQueues(data.queues || {});
       setPendingPermissions(data.pendingPermissions || []);
       setBackgroundRuns(data.backgroundRuns || []);
       setDeferredWorkspaceCwd(null);
@@ -378,6 +386,7 @@ export function App() {
       setDeferredWorkspaceCwd(next.deferredWorkspaceCwd);
       setEphemeralCwd(next.ephemeralCwd);
       setComposerInsert(next.composerInsert);
+      setQueues(next.queues);
       stagedDraftsRef.current = next.drafts;
       setErrorBanner(next.errorBanner, next.crashAgentId);
       // #55: the host workspace moved while no turn was streaming — re-sync from
@@ -699,6 +708,34 @@ export function App() {
     }
   };
 
+  // #99: fire-and-forget draft persistence; the Composer debounces and flushes on tab switch.
+  const handleDraftChange = useCallback(
+    (sessionId: string, text: string, files: string[]) => {
+      callTool('acp_draft_save', { sessionId, text, files }).catch(() => {});
+    },
+    [callTool],
+  );
+
+  const handleClearQueue = useCallback(async () => {
+    const sid = activeSessionRef.current?.sessionId;
+    if (!sid) return;
+    try {
+      await callTool('acp_queue_clear', { sessionId: sid });
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to clear queue');
+    }
+  }, [callTool, setErrorBanner]);
+
+  const handleResumeQueue = useCallback(async () => {
+    const sid = activeSessionRef.current?.sessionId;
+    if (!sid) return;
+    try {
+      await callTool('acp_queue_resume', { sessionId: sid });
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to resume queue');
+    }
+  }, [callTool, setErrorBanner]);
+
   const handleStop = async () => {
     if (!activeSession) return;
     try {
@@ -1009,6 +1046,12 @@ export function App() {
         onSearchFiles={handleSearchFiles}
         focusSeq={composerFocusSeq}
         insert={composerInsert}
+        sessionId={activeSession?.sessionId || null}
+        drafts={drafts}
+        onDraftChange={handleDraftChange}
+        queue={activeSession ? queues[activeSession.sessionId] || null : null}
+        onClearQueue={handleClearQueue}
+        onResumeQueue={handleResumeQueue}
         hasMessages={transcript.length > 0}
         usage={activeSession?.usage ?? null}
       />

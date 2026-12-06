@@ -24,8 +24,8 @@ export function createDelegation(ctx) {
     activeTurns,
     lastTurnResults,
     sessionRuntime,
-    stagedDrafts,
-    queuedPrompts,
+    draftStore,
+    promptQueue,
     connections,
     shared,
     ensureAcpSessionBound,
@@ -235,23 +235,13 @@ export function createDelegation(ctx) {
         });
         turn.resolveDone(result);
         // #66: auto-drain queued follow-ups once the active turn finishes.
+        // #99: paused queues (restored after a restart) never auto-drain.
         if (result.status === 'cancelled') {
           // An explicit Stop must not fire queued prompts afterwards.
-          const pending = queuedPrompts.get(session.sessionId);
-          if (pending && pending.length > 0) {
-            queuedPrompts.delete(session.sessionId);
-            eventBus.push('session/queue', { sessionId: session.sessionId, count: 0, preview: null });
-          }
+          promptQueue.clear(session.sessionId);
         } else if (!shared.closed) {
-          const q = queuedPrompts.get(session.sessionId);
-          if (q && q.length > 0) {
-            const next = q.shift();
-            if (q.length === 0) queuedPrompts.delete(session.sessionId);
-            eventBus.push('session/queue', {
-              sessionId: session.sessionId,
-              count: q.length,
-              preview: q[0]?.text.slice(0, 80) || null,
-            });
+          const next = promptQueue.shift(session.sessionId);
+          if (next) {
             queueMicrotask(() => {
               const fresh = sessionStore.get(session.sessionId);
               if (fresh && !activeTurns.has(fresh.sessionId) && !shared.closed) {
@@ -312,7 +302,7 @@ export function createDelegation(ctx) {
     }
 
     // #66: sending a real prompt consumes any staged composer draft for that session.
-    stagedDrafts.delete(session.sessionId);
+    draftStore.deleteDraft(session.sessionId);
 
     const turn = startTurn({
       session,
@@ -364,29 +354,23 @@ export function createDelegation(ctx) {
   }
 
   function queuePromptForSession(session, { text, source = 'gemini', mode, modelId }) {
-    const q = queuedPrompts.get(session.sessionId) || [];
-    if (q.length >= MAX_QUEUED_PROMPTS) {
+    const length = promptQueue.length(session.sessionId);
+    if (length >= MAX_QUEUED_PROMPTS) {
       return {
         status: 'error',
         sessionId: session.sessionId,
-        error: `Session "${session.sessionId}" already has ${q.length} queued prompts (max ${MAX_QUEUED_PROMPTS})`,
+        error: `Session "${session.sessionId}" already has ${length} queued prompts (max ${MAX_QUEUED_PROMPTS})`,
         responseText: '',
         touchedFiles: [],
       };
     }
     const queueId = `queue_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
-    q.push({ queueId, text, source, mode, modelId, queuedAt: Date.now() });
-    queuedPrompts.set(session.sessionId, q);
-    eventBus.push('session/queue', {
-      sessionId: session.sessionId,
-      count: q.length,
-      preview: text.slice(0, 80),
-    });
+    const position = promptQueue.push(session.sessionId, { queueId, text, source, mode, modelId, queuedAt: Date.now() });
     return {
       status: 'queued',
       sessionId: session.sessionId,
       queueId,
-      queuePosition: q.length,
+      queuePosition: position,
       agent: session.agentId,
       model: modelId ?? null,
       mode: mode ?? null,
@@ -486,8 +470,12 @@ export function createDelegation(ctx) {
 
     // #66: passive drop-off — fill the composer draft without starting an LLM turn.
     if (stageOnly) {
-      stagedDrafts.set(session.sessionId, cleaned);
-      eventBus.push('session/draft', { sessionId: session.sessionId, text: cleaned });
+      // #99: stageOnly shares the tab's persisted draft. A staged drop-off replaces an earlier
+      // staged one, but is appended below text the user typed themselves (never discards it).
+      const existing = draftStore.getDraft(session.sessionId);
+      const merged = existing && !existing.staged && existing.text.trim() ? `${existing.text.replace(/\s+$/, '')}\n\n${cleaned}` : cleaned;
+      draftStore.setDraft(session.sessionId, { text: merged, files: existing && !existing.staged ? existing.files : [], staged: true });
+      eventBus.push('session/draft', { sessionId: session.sessionId, text: merged });
       return {
         status: 'staged',
         sessionId: session.sessionId,
@@ -508,6 +496,37 @@ export function createDelegation(ctx) {
     });
 
     return waitOnTurn(turn, waitSec, onProgress);
+  }
+
+  // #99: staged text for bootstrap/openSession; null once the user has edited the draft.
+  function stagedDraftText(sessionId) {
+    const d = draftStore.getDraft(sessionId);
+    return d?.staged && d.text ? d.text : null;
+  }
+
+  // #99: composer drafts (text + @file attachments) keyed by session; UI-driven edits clear `staged`.
+  function saveDraft({ sessionId, text = '', files = [] } = {}) {
+    if (!sessionId || !sessionStore.get(sessionId)) return { ok: false, error: `Session not found: ${sessionId}` };
+    const cleanFiles = Array.isArray(files) ? files.filter((f) => typeof f === 'string').slice(0, 50) : [];
+    draftStore.setDraft(sessionId, { text: String(text ?? '').slice(0, 100_000), files: cleanFiles });
+    return { ok: true };
+  }
+
+  function resumeQueue(sessionId) {
+    if (!sessionStore.get(sessionId)) return { ok: false, error: `Session not found: ${sessionId}`, queue: promptQueue.state(sessionId) };
+    promptQueue.resume(sessionId);
+    if (!activeTurns.has(sessionId) && !shared.closed) {
+      const next = promptQueue.shift(sessionId);
+      if (next) {
+        startTurn({ session: sessionStore.get(sessionId), text: next.text, source: next.source, mode: next.mode, modelId: next.modelId });
+      }
+    }
+    return { ok: true, queue: promptQueue.state(sessionId) };
+  }
+
+  function clearQueue(sessionId) {
+    promptQueue.clear(sessionId);
+    return { ok: true, queue: promptQueue.state(sessionId) };
   }
 
   async function waitForTurn({ sessionId, turnId, waitSec = 45, onProgress } = {}) {
@@ -588,6 +607,10 @@ export function createDelegation(ctx) {
   return {
     startTurn,
     buildTurnResult,
+    stagedDraftText,
+    saveDraft,
+    resumeQueue,
+    clearQueue,
     sendUserPrompt,
     cancelTurn,
     waitOnTurn,

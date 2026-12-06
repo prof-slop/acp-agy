@@ -12,6 +12,7 @@ import type {
   AgentCapabilities,
   AgentDescriptor,
   EffortConfig,
+  QueueState,
   PrefsState,
   SessionRecord,
   SessionUsage,
@@ -40,6 +41,8 @@ export interface EventBatchState {
   composerInsert: { seq: number; text: string };
   /** Staged drop-off drafts (sessionId -> text), mirroring App's stagedDraftsRef. */
   drafts: Record<string, string>;
+  /** #99: queued follow-up prompts per tab, from bootstrap and `session/queue` events. */
+  queues: Record<string, QueueState>;
   errorBanner: string | null;
   /** #73: agent id when the current banner came from an `agent/status` crash. */
   crashAgentId: string | null;
@@ -101,6 +104,11 @@ export function reduceEventBatch(state: EventBatchState, batch: EventBatch): Eve
     } else if (evt.type === 'session/deleted' && evt.payload?.sessionId) {
       const deletedId = evt.payload.sessionId as string;
       st.sessions = st.sessions.filter((s) => s.sessionId !== deletedId);
+      if (deletedId in st.queues) {
+        const nextQueues = { ...st.queues };
+        delete nextQueues[deletedId];
+        st.queues = nextQueues;
+      }
       if (deletedId in st.sessionEffortMap) {
         const nextEffortMap = { ...st.sessionEffortMap };
         delete nextEffortMap[deletedId];
@@ -151,6 +159,21 @@ export function reduceEventBatch(state: EventBatchState, batch: EventBatch): Eve
       } else {
         st.drafts = { ...st.drafts, [draftSessionId]: draftText };
       }
+    } else if (evt.type === 'session/queue' && typeof evt.payload?.sessionId === 'string') {
+      // #99: the server owns queue state; mirror count/paused/previews per tab.
+      const queueSessionId = evt.payload.sessionId as string;
+      const count = Number(evt.payload.count) || 0;
+      const nextQueues = { ...st.queues };
+      if (count > 0) {
+        nextQueues[queueSessionId] = {
+          count,
+          paused: Boolean(evt.payload.paused),
+          previews: Array.isArray(evt.payload.previews) ? evt.payload.previews.map(String) : [],
+        };
+      } else {
+        delete nextQueues[queueSessionId];
+      }
+      st.queues = nextQueues;
     } else if (evt.type === 'agent/commands' && evt.payload?.agentId) {
       st.agentCaps = {
         ...st.agentCaps,

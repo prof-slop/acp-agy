@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { AcpConnection } from './acp-connection.mjs';
 import { isPathWithinRoots } from './fs-terminal.mjs';
 import { createTurnJournal } from './turn-journal.mjs';
+import { createDraftStore } from './stores.mjs';
+import { createPromptQueue } from './prompt-queue.mjs';
 import { createTurnStream } from './turn-stream.mjs';
 import { createSessionConfig } from './session-config.mjs';
 import { createDelegation } from './delegation.mjs';
@@ -29,8 +31,10 @@ export function createAcpHub({
   dataDir,
   codexHome,
   turnJournalOptions,
+  draftStore: injectedDraftStore,
 } = {}) {
-  const turnJournal = createTurnJournal(dataDir || prefsStore?.dataDir || process.env.ACP_AGY_DATA_DIR || process.env.PLUGIN_DATA || path.join(process.cwd(), '.data'), turnJournalOptions);
+  const resolvedDataDir = dataDir || prefsStore?.dataDir || process.env.ACP_AGY_DATA_DIR || process.env.PLUGIN_DATA || path.join(process.cwd(), '.data');
+  const turnJournal = createTurnJournal(resolvedDataDir, turnJournalOptions);
   const connections = new Map();
   const agentMetaCache = new Map();
   const agentRateLimits = new Map(); // #87: latest account-level rateLimits per agent ('claude' | 'codex')
@@ -51,9 +55,10 @@ export function createAcpHub({
   const backgroundStreams = new Map();
   const lastTurnResults = new Map();
   const sessionRuntime = new Map(); // sessionId -> { acpSessionId, agentId, policy, mode, modelId, cwd, configOptions, effort, usage }
-  // #66: passive composer drop-off drafts (sessionId -> text) and queued follow-ups.
-  const stagedDrafts = new Map();
-  const queuedPrompts = new Map(); // sessionId -> Array<{ queueId, text, source, mode, modelId, queuedAt }>
+  // #66/#99: composer drafts (incl. Gemini stageOnly drop-offs) and queued follow-ups are
+  // durable per session. Queues restored from disk are paused until an explicit Resume.
+  const draftStore = injectedDraftStore || createDraftStore(resolvedDataDir);
+  const promptQueue = createPromptQueue({ draftStore, eventBus, sessionExists: (id) => Boolean(sessionStore.get(id)) });
   // Mutable hub bookkeeping shared with the extracted modules.
   const shared = {
     closed: false,
@@ -82,8 +87,8 @@ export function createAcpHub({
     backgroundStreams,
     lastTurnResults,
     sessionRuntime,
-    stagedDrafts,
-    queuedPrompts,
+    draftStore,
+    promptQueue,
     shared,
     getOrCreateConnection,
   };
@@ -363,7 +368,14 @@ export function createAcpHub({
       activeSession,
       activeCapabilities,
       transcript,
-      stagedDraft: activeSession ? stagedDrafts.get(activeSession.sessionId) || null : null,
+      stagedDraft: activeSession ? ctx.stagedDraftText(activeSession.sessionId) : null,
+      drafts: Object.fromEntries(
+        sessions
+          .map((s) => [s.sessionId, draftStore.getDraft(s.sessionId)])
+          .filter(([, d]) => d)
+          .map(([id, d]) => [id, { text: d.text, files: d.files }]),
+      ),
+      queues: Object.fromEntries(sessions.map((s) => [s.sessionId, promptQueue.state(s.sessionId)]).filter(([, q]) => q.count > 0)),
       pendingPermissions: eventBus.listPendingPermissions(),
       backgroundRuns: listBackgroundRuns({ workspace: effectiveWorkspace }),
       seq: eventBus.getSeq(),
@@ -416,8 +428,8 @@ export function createAcpHub({
   function close() {
     shared.closed = true;
     turnJournal.markServerExited();
-    stagedDrafts.clear();
-    queuedPrompts.clear();
+    draftStore.flush();
+    promptQueue.releaseAll();
     for (const sessionId of Array.from(backgroundStreams.keys())) {
       ctx.finalizeBackgroundStream(sessionId);
     }
@@ -474,6 +486,10 @@ export function createAcpHub({
     cancelTurn: ctx.cancelTurn,
     delegatePrompt: ctx.delegatePrompt,
     waitForTurn: ctx.waitForTurn,
+    saveDraft: ctx.saveDraft,
+    resumeQueue: ctx.resumeQueue,
+    clearQueue: ctx.clearQueue,
+    getQueueState: (sessionId) => promptQueue.state(sessionId),
     readSession: ctx.readSession,
     poll,
     setWorkspaceOverride,

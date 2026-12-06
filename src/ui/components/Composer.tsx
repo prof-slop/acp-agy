@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { rankFiles } from '../fileRank';
 import { useMenuKeyboard } from '../hooks/useMenuKeyboard';
-import type { AgentDescriptor, AgentMode, AgentModel, EffortConfig, SessionUsage, SlashCommand } from '../types';
+import type { AgentDescriptor, AgentMode, AgentModel, ComposerDraft, EffortConfig, QueueState, SessionUsage, SlashCommand } from '../types';
 
 interface ComposerProps {
   agents: AgentDescriptor[];
@@ -28,7 +28,20 @@ interface ComposerProps {
   hasMessages?: boolean;
   /** #76: normalized usage_update metadata; the context meter renders only with valid token counts. */
   usage?: SessionUsage | null;
+  /** #99: active tab id; drafts (text + @file attachments) are kept per tab. */
+  sessionId?: string | null;
+  /** #99: persisted drafts from bootstrap, keyed by sessionId. */
+  drafts?: Record<string, ComposerDraft>;
+  /** #99: persist a tab's draft (debounced while typing, flushed on tab switch). */
+  onDraftChange?: (sessionId: string, text: string, files: string[]) => void;
+  /** #99: queued follow-ups for the active tab. */
+  queue?: QueueState | null;
+  onClearQueue?: () => void;
+  onResumeQueue?: () => void;
 }
+
+const DRAFT_SAVE_DELAY_MS = 400;
+const sameFiles = (a: string[], b: string[]) => a.length === b.length && a.every((f, i) => f === b[i]);
 
 const CANONICAL_MODES: AgentMode[] = [
   { id: 'ask', name: 'Ask', description: 'Confirm tool actions in the pane' },
@@ -170,9 +183,77 @@ export function Composer({
   insert,
   hasMessages = false,
   usage = null,
+  sessionId = null,
+  drafts,
+  onDraftChange,
+  queue = null,
+  onClearQueue,
+  onResumeQueue,
 }: ComposerProps) {
-  const [text, setText] = useState('');
-  const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
+  // #99: drafts live per tab so switching tabs never carries half-written text into another agent.
+  const draftsRef = useRef<Record<string, ComposerDraft> | null>(null);
+  if (draftsRef.current === null) draftsRef.current = { ...(drafts || {}) };
+  const [text, setText] = useState(() => (sessionId && draftsRef.current?.[sessionId]?.text) || '');
+  const [attachedFiles, setAttachedFiles] = useState<string[]>(() => (sessionId && draftsRef.current?.[sessionId]?.files) || []);
+  const loadedSessionRef = useRef<string | null>(sessionId);
+  const pendingSaveRef = useRef<{ sessionId: string; text: string; files: string[] } | null>(null);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onDraftChangeRef = useRef(onDraftChange);
+  onDraftChangeRef.current = onDraftChange;
+
+  const flushDraftSave = () => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const pending = pendingSaveRef.current;
+    pendingSaveRef.current = null;
+    if (pending) onDraftChangeRef.current?.(pending.sessionId, pending.text, pending.files);
+  };
+  const scheduleDraftSave = (sid: string, nextText: string, nextFiles: string[]) => {
+    pendingSaveRef.current = { sessionId: sid, text: nextText, files: nextFiles };
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(flushDraftSave, DRAFT_SAVE_DELAY_MS);
+  };
+
+  // Tab switch: flush the outgoing draft, then load the incoming tab's own draft.
+  useEffect(() => {
+    const prev = loadedSessionRef.current;
+    if (prev === sessionId) return;
+    flushDraftSave();
+    loadedSessionRef.current = sessionId;
+    const store = draftsRef.current!;
+    const next = sessionId ? store[sessionId] : undefined;
+    if (!prev && sessionId && !next && (text || attachedFiles.length > 0)) {
+      // Text typed before any tab existed moves into the tab that just appeared.
+      store[sessionId] = { text, files: attachedFiles };
+      scheduleDraftSave(sessionId, text, attachedFiles);
+      return;
+    }
+    setText(next?.text || '');
+    setAttachedFiles(next?.files || []);
+  }, [sessionId]);
+
+  // Pick up drafts for tabs this composer has not seen yet (later bootstraps); never clobber local edits.
+  useEffect(() => {
+    const store = draftsRef.current!;
+    for (const [sid, d] of Object.entries(drafts || {})) {
+      if (!(sid in store)) store[sid] = d;
+    }
+  }, [drafts]);
+
+  useEffect(() => {
+    const sid = loadedSessionRef.current;
+    if (!sid || sid !== sessionId) return;
+    const store = draftsRef.current!;
+    const prev = store[sid];
+    if (prev ? prev.text === text && sameFiles(prev.files, attachedFiles) : !text && attachedFiles.length === 0) return;
+    store[sid] = { text, files: attachedFiles };
+    scheduleDraftSave(sid, text, attachedFiles);
+  }, [text, attachedFiles]);
+
+  useEffect(() => () => flushDraftSave(), []);
+
   const [openMenu, setOpenMenu] = useState<'agent' | 'model' | 'effort' | 'mode' | 'usage' | null>(null);
   const [acKind, setAcKind] = useState<'file' | 'command' | null>(null);
   const [acQuery, setAcQuery] = useState('');
@@ -396,6 +477,23 @@ export function Composer({
 
   return (
     <div className="composer-wrap" ref={wrapRef}>
+      {queue && queue.count > 0 && (
+        <div className="queue-chip" role="status" title={queue.previews.join('\n')}>
+          <span className="queue-chip-label">
+            {queue.count} queued{queue.paused ? ' · paused' : ''}
+          </span>
+          {queue.paused && onResumeQueue && (
+            <button type="button" className="queue-chip-btn" onClick={onResumeQueue}>
+              Resume
+            </button>
+          )}
+          {onClearQueue && (
+            <button type="button" className="queue-chip-btn" onClick={onClearQueue}>
+              Clear
+            </button>
+          )}
+        </div>
+      )}
       {acKind && acItems.length > 0 && (
         <div
           className="ac-popover"

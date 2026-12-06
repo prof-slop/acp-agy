@@ -180,6 +180,20 @@ export interface BackgroundRun {
   conversationId?: string | null;
 }
 
+/** #99: a tab's persisted composer draft. */
+export interface ComposerDraft {
+  text: string;
+  files: string[];
+}
+
+/** #99: compact queued-prompt state per tab (`session/queue` payload). */
+export interface QueueState {
+  count: number;
+  /** True for queues restored after a server restart; they never auto-fire until Resume. */
+  paused: boolean;
+  previews: string[];
+}
+
 export interface BootstrapPayload {
   workspace: WorkspaceState;
   agents: AgentDescriptor[];
@@ -190,6 +204,10 @@ export interface BootstrapPayload {
   transcript: TranscriptItem[];
   /** #66: draft staged into the active tab's composer (never auto-sent). */
   stagedDraft?: string | null;
+  /** #99: persisted composer drafts keyed by sessionId. */
+  drafts?: Record<string, ComposerDraft>;
+  /** #99: queued prompts keyed by sessionId (only tabs with a queue). */
+  queues?: Record<string, QueueState>;
   pendingPermissions: PendingPermission[];
   backgroundRuns: BackgroundRun[];
   seq: number;

@@ -17,9 +17,9 @@ export function createSessionConfig(ctx) {
     activeTurns,
     loadingSessions,
     sessionRuntime,
-    stagedDrafts,
+    draftStore,
     lastTurnResults,
-    queuedPrompts,
+    promptQueue,
     shared,
     getOrCreateConnection,
     finalizeBackgroundStream,
@@ -430,7 +430,7 @@ export function createSessionConfig(ctx) {
         transcript,
         capabilities,
         contextReset: false,
-        stagedDraft: stagedDrafts.get(session.sessionId) || null,
+        stagedDraft: ctx.stagedDraftText(session.sessionId),
         ...(agentError ? { agentError } : {}),
       };
     }
@@ -452,7 +452,7 @@ export function createSessionConfig(ctx) {
       transcript,
       capabilities,
       contextReset,
-      stagedDraft: stagedDrafts.get(session.sessionId) || null,
+      stagedDraft: ctx.stagedDraftText(session.sessionId),
       ...(agentError ? { agentError } : {}),
     };
   }
@@ -479,8 +479,8 @@ export function createSessionConfig(ctx) {
     sessionRuntime.delete(sessionId);
     bindingPromises.delete(sessionId);
     lastTurnResults.delete(sessionId);
-    stagedDrafts.delete(sessionId);
-    queuedPrompts.delete(sessionId);
+    draftStore.deleteSession(sessionId);
+    promptQueue.forget(sessionId, { persistDeletion: false });
     if (shared.focusedSessionId === sessionId) shared.focusedSessionId = null;
 
     let agentDeleted = false;

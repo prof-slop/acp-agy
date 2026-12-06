@@ -702,3 +702,101 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
     flushAll,
   };
 }
+
+// #99: durable per-tab composer drafts and queued follow-up prompts.
+// State is loaded from `drafts.json` exactly once at creation and served from
+// memory afterwards, so polling never touches the disk (#15). Draft writes are
+// debounced (typing must not hammer the disk) and flushed explicitly on tab
+// switch / close; queue writes are immediate because they are rare and must
+// survive a crash. Every queue restored from disk is flagged `paused`: a queued
+// prompt whose originating turn vanished across a restart must never auto-fire.
+export function createDraftStore(dataDir, { flushDelayMs = 400, onDiskRead } = {}) {
+  const filePath = path.join(dataDir, 'drafts.json');
+  const drafts = new Map(); // sessionId -> { text, files, staged, updatedAt }
+  const queues = new Map(); // sessionId -> { items, paused }
+  let timer = null;
+
+  const parsed = readJsonSafe(filePath, null, onDiskRead);
+  if (parsed && typeof parsed === 'object') {
+    for (const [sessionId, d] of Object.entries(parsed.drafts || {})) {
+      if (d && typeof d === 'object') drafts.set(sessionId, normalizeDraft(d));
+    }
+    for (const [sessionId, q] of Object.entries(parsed.queues || {})) {
+      const items = Array.isArray(q?.items) ? q.items.filter((i) => i && typeof i.text === 'string') : [];
+      if (items.length > 0) queues.set(sessionId, { items, paused: true, restored: true });
+    }
+  }
+
+  function normalizeDraft(d) {
+    return {
+      text: typeof d.text === 'string' ? d.text : '',
+      files: Array.isArray(d.files) ? d.files.filter((f) => typeof f === 'string') : [],
+      staged: Boolean(d.staged),
+      updatedAt: Number(d.updatedAt) || Date.now(),
+    };
+  }
+
+  function flush() {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    writeJsonAtomic(filePath, {
+      drafts: Object.fromEntries(drafts),
+      queues: Object.fromEntries(Array.from(queues, ([id, q]) => [id, { items: q.items, paused: q.paused }])),
+    });
+  }
+
+  function scheduleFlush() {
+    if (timer) return;
+    timer = setTimeout(() => {
+      timer = null;
+      flush();
+    }, flushDelayMs);
+    timer.unref?.();
+  }
+
+  return {
+    getDraft: (sessionId) => drafts.get(sessionId) || null,
+    listDrafts: () => Object.fromEntries(drafts),
+    /** Empty text + no files removes the draft. `staged` marks a Gemini drop-off not yet edited by the user. */
+    setDraft(sessionId, { text = '', files = [], staged = false } = {}, { immediate = false } = {}) {
+      const clean = normalizeDraft({ text, files, staged });
+      const existing = drafts.get(sessionId);
+      if (!clean.text && clean.files.length === 0) {
+        if (!existing) return null;
+        drafts.delete(sessionId);
+      } else {
+        if (existing && existing.text === clean.text && existing.staged === clean.staged
+          && existing.files.length === clean.files.length && existing.files.every((f, i) => f === clean.files[i])) {
+          return existing;
+        }
+        drafts.set(sessionId, clean);
+      }
+      if (immediate) flush();
+      else scheduleFlush();
+      return drafts.get(sessionId) || null;
+    },
+    deleteDraft(sessionId) {
+      if (!drafts.delete(sessionId)) return;
+      scheduleFlush();
+    },
+    getQueue: (sessionId) => queues.get(sessionId) || null,
+    listQueues: () => Object.fromEntries(queues),
+    setQueue(sessionId, items, paused = false) {
+      if (!items || items.length === 0) {
+        if (!queues.delete(sessionId)) return;
+      } else {
+        queues.set(sessionId, { items: items.slice(), paused: Boolean(paused) });
+      }
+      flush();
+    },
+    deleteSession(sessionId) {
+      const had = drafts.delete(sessionId) | queues.delete(sessionId);
+      if (had) flush();
+    },
+    flush: () => {
+      if (timer) flush();
+    },
+  };
+}

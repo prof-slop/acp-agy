@@ -139,8 +139,20 @@ function noOverlap(a, b) {
 
 async function sendPrompt(appFrame, text) {
   const textarea = appFrame.locator('textarea[aria-label^="Message"]').first();
-  await textarea.fill(text);
-  await appFrame.locator('button[aria-label="Send"]').first().click();
+  const send = appFrame.locator('button[aria-label="Send"]').first();
+  // #99: drafts are per tab, so a tab switch still settling from the previous check
+  // (optimistic switch -> acp_session_open) swaps the textarea contents. Retype if so.
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    await textarea.fill(text);
+    try {
+      await send.waitFor({ state: 'visible', timeout: 500 });
+      await appFrame.waitForFunction(() => !document.querySelector('button[aria-label="Send"]')?.disabled, null, { timeout: 800 });
+      break;
+    } catch {
+      /* tab flipped under us; fill again */
+    }
+  }
+  await send.click();
 }
 
 async function waitForReply(appFrame, text, timeoutMs = 20_000) {
