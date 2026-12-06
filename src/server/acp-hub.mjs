@@ -25,6 +25,26 @@ function extractToolText(content) {
   return parts.join('\n').trim();
 }
 
+// #75: ACP `plan` updates carry a full checklist snapshot. Malformed or empty
+// entries are dropped so the transcript card never renders blank steps.
+function normalizePlanEntries(entries) {
+  if (!Array.isArray(entries)) return [];
+  const out = [];
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object') continue;
+    const content = typeof entry.content === 'string' ? entry.content.replace(/\s+/g, ' ').trim() : '';
+    if (!content) continue;
+    const status =
+      entry.status === 'in_progress' || entry.status === 'completed' ? entry.status : 'pending';
+    const priority =
+      entry.priority === 'high' || entry.priority === 'medium' || entry.priority === 'low'
+        ? entry.priority
+        : 'medium';
+    out.push({ content, priority, status });
+  }
+  return out;
+}
+
 function extractToolDiff(content) {
   if (!Array.isArray(content)) return null;
   for (const item of content) {
@@ -212,6 +232,7 @@ export function createAcpHub({
         currentThoughtId: null,
         currentAssistantId: null,
         currentAssistantText: '',
+        currentPlanId: null, // #75: one live plan card per background stream
         responseText: '',
         tools: new Map(),
         touchedFiles: new Map(),
@@ -347,6 +368,45 @@ export function createAcpHub({
     // post-turn background stream (background subagent/shell wake) is finished.
     if (kind === 'usage_update') {
       if (!turn) finalizeBackgroundStream(localSessionId);
+      return;
+    }
+
+    // #75: live plan checklists. The agent sends the whole checklist with every
+    // update, so the card is replaced in place instead of stacking duplicates.
+    if (kind === 'plan') {
+      // Historical `session/load` replay and the pre-sendPrompt binding window stay suppressed (#33).
+      if (loadingSessions.has(localSessionId)) return;
+      if (turn && !turn.acceptingUpdates) return;
+
+      let stream = turn;
+      let isBackground = false;
+      if (!stream) {
+        // No active turn: accept unsolicited post-turn plans for already-bound sessions (#42).
+        if (!sessionIsBound(localSessionId)) return;
+        stream = getBackgroundStream(localSessionId, agentId);
+        isBackground = true;
+      }
+
+      const entries = normalizePlanEntries(update.entries);
+      if (entries.length === 0) return;
+
+      if (!stream.currentPlanId) {
+        // Background streams are rebuilt after every idle window, so their plan id
+        // stays stable per session to avoid stacking duplicate cards (#75).
+        stream.currentPlanId = isBackground ? `plan_bg_${localSessionId}` : `plan_${stream.idPrefix}`;
+      }
+
+      updateTranscriptItem(
+        localSessionId,
+        {
+          id: stream.currentPlanId,
+          turnId: stream.turnId ?? null,
+          kind: 'plan',
+          entries,
+        },
+        { touchIndex: false },
+      );
+      if (isBackground) scheduleBackgroundFinalize(localSessionId);
       return;
     }
 
@@ -1299,6 +1359,7 @@ export function createAcpHub({
       currentThoughtId: null,
       currentAssistantId: null,
       currentAssistantText: '',
+      currentPlanId: null, // #75: one live plan card per turn
       seq: 1,
       responseText: '',
       tools: new Map(),

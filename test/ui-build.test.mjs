@@ -43,7 +43,7 @@ test('App.tsx gates acp_poll on bootstrap completion and handles session/updated
 
 test('memoized transcript rows and cached markdown helper (#12)', async () => {
   const src = readFileSync(path.resolve('src/ui/components/Transcript.tsx'), 'utf8');
-  for (const name of ['ToolRow', 'UserRow', 'ThoughtRow', 'ErrorRow', 'AssistantRow']) {
+  for (const name of ['ToolRow', 'UserRow', 'ThoughtRow', 'ErrorRow', 'AssistantRow', 'PlanRow']) {
     assert.match(src, new RegExp(`const ${name} = memo\\(`), `${name} must be wrapped in React.memo`);
   }
   assert.match(src, /useMemo\(\s*\(\) => renderSafeMarkdownCached/);

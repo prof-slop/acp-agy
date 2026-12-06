@@ -84,10 +84,17 @@ export interface SessionRecord {
   lastSource: 'user' | 'gemini' | string;
 }
 
+/** #75: one step of an ACP `plan` checklist. */
+export interface PlanEntry {
+  content: string;
+  priority?: 'high' | 'medium' | 'low';
+  status: 'pending' | 'in_progress' | 'completed';
+}
+
 export interface TranscriptItem {
   id: string;
   turnId?: string | null;
-  kind: 'user' | 'thought' | 'tool' | 'assistant' | 'error';
+  kind: 'user' | 'thought' | 'tool' | 'assistant' | 'error' | 'plan';
   source?: 'user' | 'gemini' | string;
   agentId?: string;
   text?: string;
@@ -105,6 +112,8 @@ export interface TranscriptItem {
   diff?: string | null;
   additions?: number;
   deletions?: number;
+  /** #75: checklist steps of a `plan` item. */
+  entries?: PlanEntry[];
   ts?: number;
 }
 

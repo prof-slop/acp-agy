@@ -3,7 +3,7 @@ import type { StarterChip } from '../starterChips';
 import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
 import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS, moreLines } from '../truncate';
 import { formatToolDuration, normalizeToolKind, splitToolTitle, toolKindGlyph, turnAttribution } from '../toolFormat';
-import type { AgentModel, TranscriptItem } from '../types';
+import type { AgentModel, PlanEntry, TranscriptItem } from '../types';
 
 interface TranscriptProps {
   items: TranscriptItem[];
@@ -281,6 +281,54 @@ const UserRow = memo(function UserRow({ item }: { item: TranscriptItem }) {
           </div>
         )}
       </div>
+    </div>
+  );
+});
+
+const PLAN_STATUS_LABEL: Record<string, string> = {
+  pending: 'Pending',
+  in_progress: 'In progress',
+  completed: 'Completed',
+};
+
+function planStatusOf(entry: PlanEntry): 'pending' | 'in_progress' | 'completed' {
+  if (entry?.status === 'in_progress' || entry?.status === 'completed') return entry.status;
+  return 'pending';
+}
+
+/**
+ * #75: compact live checklist for ACP `plan` updates.
+ * The agent resends the whole checklist on every update and the server keeps a
+ * single item per turn, so this card is replaced in place instead of stacking.
+ */
+export const PlanRow = memo(function PlanRow({ item }: { item: TranscriptItem }) {
+  const entries: PlanEntry[] = Array.isArray(item.entries) ? item.entries : [];
+  const total = entries.length;
+  const completed = entries.filter((entry) => planStatusOf(entry) === 'completed').length;
+  return (
+    <div className="plan-card" data-plan-completed={completed} data-plan-total={total}>
+      <div className="plan-head">
+        <span className="plan-title">Plan</span>
+        <span className="plan-count">{`${completed}/${total}`}</span>
+      </div>
+      {total > 0 && (
+        <ol className="plan-list">
+          {entries.map((entry, index) => {
+            const status = planStatusOf(entry);
+            return (
+              <li
+                key={`${index}-${entry.content}`}
+                className={`plan-step plan-step--${status}`}
+                data-status={status}
+              >
+                <span className={`plan-marker plan-marker--${status}`} aria-hidden="true" />
+                <span className="plan-step-text">{entry.content}</span>
+                <span className="plan-step-status">{PLAN_STATUS_LABEL[status]}</span>
+              </li>
+            );
+          })}
+        </ol>
+      )}
     </div>
   );
 });
@@ -820,6 +868,7 @@ export function Transcript({
           const item = block.item;
           if (item.kind === 'user') return <UserRow key={item.id} item={item} />;
           if (item.kind === 'thought') return <ThoughtRow key={item.id} item={item} />;
+          if (item.kind === 'plan') return <PlanRow key={item.id} item={item} />;
           if (item.kind === 'error') {
             const latest = item.id === lastErrorId;
             return (
