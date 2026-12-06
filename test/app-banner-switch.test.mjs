@@ -161,7 +161,7 @@ test('App renders tailored error banner from agent/status events without Claude/
   }
 });
 
-test('App optimistically updates selectedAgentId, clears stale models while probing, and preserves order on rapid switches (#41)', async () => {
+test('App optimistically updates selectedAgentId, clears stale models while probing, and preserves order on rapid switches without creating sessions (#41, #115)', async () => {
   const agents = [
     {
       id: 'mock',
@@ -262,7 +262,7 @@ test('App optimistically updates selectedAgentId, clears stale models while prob
     assert.equal(composer.selectedModelId, 'claude-sonnet', 'selectedModelId must not retain mock-opus');
     assert.ok(probeDeferred.claude, 'probeAgentCaps must be kicked off promptly on switch');
 
-    // Probe completes before acp_session_create finishes -> claude models populate immediately
+    // Probe completes -> claude models populate immediately
     probeDeferred.claude.resolve({
       structuredContent: {
         agentId: 'claude',
@@ -280,7 +280,7 @@ test('App optimistically updates selectedAgentId, clears stale models while prob
     assert.deepEqual(composer.models.map((m) => m.id), ['claude-sonnet']);
     assert.deepEqual(composer.commands.map((c) => c.name), ['compact']);
 
-    // Rapid out-of-order switch to codex (which already has cached models) while claude session creation is still pending
+    // Rapid switch to codex (which already has cached models) while claude is still a draft
     const switchToCodex = composer.onSelectAgent('codex');
     app.render();
 
@@ -289,42 +289,24 @@ test('App optimistically updates selectedAgentId, clears stale models while prob
     assert.deepEqual(composer.models.map((m) => m.id), ['gpt-5-codex'], 'cached models for newly selected agent are preserved');
     assert.deepEqual(composer.commands.map((c) => c.name), ['codex-cmd']);
 
-    // Resolve codex first, then resolve stale claude late
-    const codexCreate = createDeferred.find((x) => x.agentId === 'codex');
-    const claudeCreate = createDeferred.find((x) => x.agentId === 'claude');
-    assert.ok(codexCreate && claudeCreate);
-
-    codexCreate.d.resolve({
-      structuredContent: {
-        session: { sessionId: 's-codex', acpSessionId: 'acp-codex', agentId: 'codex', cwd: '/tmp/ws', title: 'New session', modelId: 'gpt-5-codex', modeId: 'ask', createdAt: 2, updatedAt: 2, lastSource: 'user' },
-        capabilities: agents[2].capabilities,
-      },
-    });
     await switchToCodex;
-    app.render();
-
-    composer = app.getComposerProps();
-    assert.equal(composer.selectedAgentId, 'codex');
-
-    // Now stale claude finishes late — must NOT clobber codex
-    claudeCreate.d.resolve({
-      structuredContent: {
-        session: { sessionId: 's-claude', acpSessionId: 'acp-claude', agentId: 'claude', cwd: '/tmp/ws', title: 'New session', modelId: 'claude-sonnet', modeId: 'ask', createdAt: 3, updatedAt: 3, lastSource: 'user' },
-        capabilities: { models: [{ id: 'claude-sonnet', name: 'Claude Sonnet' }], modes: [], commands: [] },
-      },
-    });
     await switchToClaude;
     app.render();
 
     composer = app.getComposerProps();
-    assert.equal(composer.selectedAgentId, 'codex', 'stale out-of-order switch must not overwrite newer agent');
+    assert.equal(composer.selectedAgentId, 'codex', 'latest switch wins');
     assert.deepEqual(composer.models.map((m) => m.id), ['gpt-5-codex']);
+    // #115: agent switches never create or delete server sessions.
+    assert.deepEqual(
+      toolCalls.filter((c) => c.name === 'acp_session_create' || c.name === 'acp_session_delete'),
+      [],
+    );
   } finally {
     app.unmount();
   }
 });
 
-test('App reverts optimistic switch cleanly and shows error banner if session creation fails (#41)', async () => {
+test('switching agent from a session with turns opens a draft and keeps the session intact (#41, #115)', async () => {
   const agents = [
     {
       id: 'mock',
@@ -335,8 +317,9 @@ test('App reverts optimistic switch cleanly and shows error banner if session cr
     },
     { id: 'claude', name: 'Claude Code', builtIn: true, status: 'available' },
   ];
-
+  const toolCalls = [];
   const app = await mountAppHarness(async ({ name, arguments: args }) => {
+    toolCalls.push(name);
     if (name === 'acp_bootstrap') {
       return {
         structuredContent: {
@@ -353,25 +336,9 @@ test('App reverts optimistic switch cleanly and shows error banner if session cr
       };
     }
     if (name === 'acp_agent_probe') {
-      if (args.agentId === 'mock') {
-        return {
-          structuredContent: {
-            agentId: 'mock',
-            status: 'available',
-            models: agents[0].capabilities.models,
-            modes: [],
-            commands: [],
-          },
-        };
-      }
       return { structuredContent: { agentId: args.agentId, status: 'available', models: [], modes: [], commands: [] } };
     }
-    if (name === 'acp_session_create') {
-      return { isError: true, structuredContent: { error: 'Claude binary exited' } };
-    }
-    if (name === 'acp_poll') {
-      return new Promise(() => {});
-    }
+    if (name === 'acp_poll') return new Promise(() => {});
     return { structuredContent: {} };
   });
 
@@ -381,14 +348,16 @@ test('App reverts optimistic switch cleanly and shows error banner if session cr
     app.render();
     await flushMicrotasks();
 
-    let composer = app.getComposerProps();
-    await composer.onSelectAgent('claude');
+    await app.getComposerProps().onSelectAgent('claude');
     app.render();
 
-    composer = app.getComposerProps();
-    assert.equal(composer.selectedAgentId, 'mock', 'failed switch clears switchingAgentId and reverts to active session agent');
-    assert.deepEqual(composer.models.map((m) => m.id), ['mock-sonnet']);
-    assert.equal(app.getErrorBannerText(), 'Claude binary exited');
+    assert.equal(app.getComposerProps().selectedAgentId, 'claude');
+    assert.equal(app.getErrorBannerText(), null);
+    const bar = app.getComponentProps('TopBar');
+    assert.equal(bar.sessions.length, 1, 'the real session stays; the draft is not in sessions');
+    assert.equal(bar.draftSession.agentId, 'claude');
+    assert.ok(!toolCalls.includes('acp_session_create'));
+    assert.ok(!toolCalls.includes('acp_session_delete'));
   } finally {
     app.unmount();
   }

@@ -7,6 +7,7 @@ import { StatusStrip } from './components/StatusStrip';
 import { Transcript } from './components/Transcript';
 import { PermissionBanner } from './components/PermissionBanner';
 import { Composer } from './components/Composer';
+import { draftCreateArgs, draftEffort, draftWithAgent, isDraftSessionId, newDraftTab } from './draftTab';
 import { reduceEventBatch } from './sessionEventReducer';
 import type { EventBatchState } from './sessionEventReducer';
 export { formatAgentErrorBanner } from './agentErrors';
@@ -96,6 +97,10 @@ export function App() {
   });
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [activeSession, setActiveSession] = useState<SessionRecord | null>(null);
+  // #115: the "+" tab stays a local draft (never in `sessions`, never on the server)
+  // until the first prompt materializes it.
+  const [draftTab, setDraftTab] = useState<SessionRecord | null>(null);
+  const [draftActive, setDraftActive] = useState(false);
   const [transcript, setTranscript] = useState<TranscriptItem[]>([]);
   const [pendingPermissions, setPendingPermissions] = useState<PendingPermission[]>([]);
   const [backgroundRuns, setBackgroundRuns] = useState<BackgroundRun[]>([]);
@@ -502,6 +507,20 @@ export function App() {
   // #82: switch active tab optimistically and drop stale out-of-order responses via selectSeqRef.
   const handleSelectSession = async (sessionId: string, options: { focusComposer?: boolean } = {}) => {
     const seq = ++selectSeqRef.current;
+    if (isDraftSessionId(sessionId)) {
+      if (!draftTab || draftTab.sessionId !== sessionId) return;
+      setErrorBanner(null);
+      const leavingId = activeSessionRef.current?.sessionId;
+      if (leavingId) transcriptCacheRef.current[leavingId] = transcript;
+      activeSessionRef.current = null;
+      setActiveSession(null);
+      setTranscript([]);
+      setDraftActive(true);
+      setPrefs((prev) => (prev.agent === draftTab.agentId ? prev : { ...prev, agent: draftTab.agentId }));
+      if (options.focusComposer !== false) requestComposerFocus();
+      return;
+    }
+    setDraftActive(false);
     // #73: a session switch discards stale error banners for the previous tab.
     setErrorBanner(null);
     const prevId = activeSessionRef.current?.sessionId;
@@ -543,42 +562,46 @@ export function App() {
     }
   };
 
+  // #115: "+" opens (or refocuses) a local draft tab. No session is created and no
+  // agent is bound until the first prompt is sent.
   const handleNewSession = async () => {
-    // #85: a double-click on "+" must not create two tabs.
-    if (creatingSessionRef.current) return;
-    creatingSessionRef.current = true;
-    // #73: starting a fresh session discards stale error banners.
     setErrorBanner(null);
-    // #85: a tab-open still in flight must not overwrite the new tab when it resolves.
-    const seq = ++selectSeqRef.current;
+    // #85: a tab-open still in flight must not overwrite the draft when it resolves.
+    selectSeqRef.current += 1;
     const prevId = activeSessionRef.current?.sessionId;
     if (prevId) transcriptCacheRef.current[prevId] = transcript;
-    try {
-      const created = await callTool<any>('acp_session_create', {
-        agentId: activeSession?.agentId || prefs.agent,
-        cwd: workspace.cwd,
-        mode: prefs.mode,
-      });
-      if (seq !== selectSeqRef.current) return;
-      activeSessionRef.current = created.session;
-      setActiveSession(created.session);
-      setTranscript([]);
-      setSessions((prev) => [created.session, ...prev.filter((s) => s.sessionId !== created.session.sessionId)]);
-      requestComposerFocus();
-      if (created.agentError) setErrorBanner(created.agentError);
-      if (created.capabilities) {
-        setAgentCaps((prev) => ({ ...prev, [created.session.agentId]: created.capabilities }));
-        rememberSessionEffort(created.session, created.capabilities, created.agentError);
-      }
-    } catch (err: any) {
-      if (seq === selectSeqRef.current) setErrorBanner(err?.message || 'Failed to start session');
-    } finally {
-      creatingSessionRef.current = false;
-      bootstrapSeqRef.current += 1;
+    if (draftTab) {
+      await handleSelectSession(draftTab.sessionId);
+      return;
     }
+    const agentId = activeSession?.agentId || prefs.agent;
+    const draft = newDraftTab({
+      agentId,
+      cwd: workspace.cwd,
+      conversationId: workspace.conversationId,
+      modelId: prefs.modelsByAgent[agentId] || null,
+      mode: prefs.mode,
+    });
+    setDraftTab(draft);
+    setDraftActive(true);
+    activeSessionRef.current = null;
+    setActiveSession(null);
+    setTranscript([]);
+    requestComposerFocus();
+    if (!agentCaps[agentId]) void probeAgentCaps(agentId, workspace.cwd);
   };
 
   const handleDeleteSession = async (sessionId: string) => {
+    if (isDraftSessionId(sessionId)) {
+      // #115: discarding an unprompted draft is purely local — no confirmation, no server call.
+      setDraftTab(null);
+      setDraftActive(false);
+      if (!activeSessionRef.current) {
+        const nextTab = selectVisibleTabs(sessions, null, workspace.conversationId)[0] || null;
+        if (nextTab) await handleSelectSession(nextTab.sessionId);
+      }
+      return;
+    }
     try {
       const res = await callTool<{ ok?: boolean; agentDeleted?: boolean; agentClosed?: boolean; warning?: string }>(
         'acp_session_delete',
@@ -606,43 +629,51 @@ export function App() {
 
   const handleSelectAgent = async (agentId: string) => {
     const seq = ++agentSwitchSeqRef.current;
-    setSwitchingAgentId(agentId);
     setErrorBanner(null);
     void probeAgentCaps(agentId, workspace.cwd);
-
+    // #115: an unprompted tab just updates its local selections; no session is
+    // created or deleted on the server.
+    if (draftTab && (draftActive || !activeSession)) {
+      setDraftTab(draftWithAgent(draftTab, agentId, prefs.modelsByAgent[agentId] || null));
+      setDraftActive(true);
+      setPrefs((p) => ({ ...p, agent: agentId }));
+      requestComposerFocus();
+      return;
+    }
+    if (!activeSession) {
+      setEphemeralAgent(agentId);
+      setPrefs((p) => ({ ...p, agent: agentId }));
+      requestComposerFocus();
+      return;
+    }
+    setSwitchingAgentId(agentId);
     try {
-      const hasTurns = transcript.length > 0;
-      let deletedSessionId: string | null = null;
-      if (!hasTurns && activeSession) {
-        deletedSessionId = activeSession.sessionId;
-        await callTool('acp_session_configure', { agentId });
+      // A legacy empty persisted tab is discarded; the new agent gets a draft.
+      if (transcript.length === 0) {
+        const emptyId = activeSession.sessionId;
+        await callTool('acp_session_delete', { sessionId: emptyId });
         if (agentSwitchSeqRef.current !== seq) return;
+        delete transcriptCacheRef.current[emptyId];
+        setSessions((prev) => prev.filter((s) => s.sessionId !== emptyId));
+      } else {
+        transcriptCacheRef.current[activeSession.sessionId] = transcript;
       }
-      const created = await callTool<any>('acp_session_create', {
-        agentId,
-        cwd: workspace.cwd,
-        mode: prefs.mode,
-      });
-      if (agentSwitchSeqRef.current !== seq) return;
-      if (deletedSessionId) {
-        await callTool('acp_session_delete', { sessionId: deletedSessionId });
-        if (agentSwitchSeqRef.current !== seq) return;
-      }
-
-      activeSessionRef.current = created.session;
-      setActiveSession(created.session);
+      const draft = draftTab
+        ? draftWithAgent(draftTab, agentId, prefs.modelsByAgent[agentId] || null)
+        : newDraftTab({
+            agentId,
+            cwd: workspace.cwd,
+            conversationId: workspace.conversationId,
+            modelId: prefs.modelsByAgent[agentId] || null,
+            mode: prefs.mode,
+          });
+      setDraftTab(draft);
+      setDraftActive(true);
+      activeSessionRef.current = null;
+      setActiveSession(null);
       setTranscript([]);
       setEphemeralAgent(null);
-      setSessions((prev) => [
-        created.session,
-        ...prev.filter((s) => s.sessionId !== created.session.sessionId && s.sessionId !== deletedSessionId),
-      ]);
       setPrefs((p) => ({ ...p, agent: agentId }));
-      if (created.capabilities) {
-        setAgentCaps((prev) => ({ ...prev, [agentId]: created.capabilities }));
-        rememberSessionEffort(created.session, created.capabilities, created.agentError);
-      }
-      if (created.agentError) setErrorBanner(created.agentError);
       requestComposerFocus();
     } catch (err: any) {
       if (agentSwitchSeqRef.current === seq) {
@@ -657,6 +688,10 @@ export function App() {
   };
 
   const handleSelectModel = async (modelId: string) => {
+    if (showingDraft && draftTab) {
+      setDraftTab((d) => d && { ...d, modelId, effortConfigId: null, effortValue: null });
+      return;
+    }
     try {
       const targetAgent = activeSession?.agentId || prefs.agent;
       const res = await callTool<any>('acp_session_configure', {
@@ -676,6 +711,10 @@ export function App() {
   };
 
   const handleSelectEffort = async (configId: string, value: string) => {
+    if (showingDraft && draftTab) {
+      setDraftTab((d) => d && { ...d, effortConfigId: configId, effortValue: value });
+      return;
+    }
     try {
       const targetAgent = activeSession?.agentId || selectedAgentId || prefs.agent;
       const res = await callTool<any>('acp_session_configure', {
@@ -696,6 +735,11 @@ export function App() {
   };
 
   const handleSelectMode = async (mode: string) => {
+    if (showingDraft && draftTab) {
+      setDraftTab((d) => d && { ...d, modeId: mode });
+      setPrefs((p) => ({ ...p, mode }));
+      return;
+    }
     try {
       const res = await callTool<any>('acp_session_configure', {
         sessionId: activeSession?.sessionId,
@@ -711,16 +755,40 @@ export function App() {
   const handleSend = async (text: string, files: string[]) => {
     setErrorBanner(null);
     try {
+      let target: SessionRecord | null = activeSession;
+      if (showingDraft && draftTab) {
+        // #115: first prompt on a draft tab — create the real session and swap it in
+        // for the draft in one step, so the tab never flickers.
+        const created = await callTool<any>('acp_session_create', draftCreateArgs(draftTab, effectiveCwd));
+        target = created.session as SessionRecord;
+        if (draftTab.effortConfigId && draftTab.effortValue) {
+          try {
+            await callTool('acp_session_configure', {
+              sessionId: target.sessionId,
+              configId: draftTab.effortConfigId,
+              value: draftTab.effortValue,
+            });
+          } catch {
+            // Effort is best-effort; the prompt still goes out with the agent default.
+          }
+        }
+        activeSessionRef.current = target;
+        setActiveSession(target);
+        setSessions((prev) => [target as SessionRecord, ...prev.filter((x) => x.sessionId !== target!.sessionId)]);
+        setTranscript([]);
+        setDraftTab(null);
+        setDraftActive(false);
+      }
       const res = await callTool<any>('acp_prompt_send', {
-        sessionId: activeSession?.sessionId,
+        sessionId: target?.sessionId,
         text,
         files,
-        agentId: activeSession?.agentId || ephemeralAgent || prefs.agent,
+        agentId: target?.agentId || ephemeralAgent || prefs.agent,
         cwd: effectiveCwd,
-        mode: prefs.mode,
+        mode: target?.modeId || prefs.mode,
       });
       setEphemeralAgent(null);
-      if (!activeSession || activeSession.sessionId !== res.sessionId) {
+      if (!target || target.sessionId !== res.sessionId) {
         // #92: suppress the new session's background run until the tab is open.
         pendingOpenSessionIdRef.current = res.sessionId;
         try {
@@ -745,6 +813,8 @@ export function App() {
   // #99: fire-and-forget draft persistence; the Composer debounces and flushes on tab switch.
   const handleDraftChange = useCallback(
     (sessionId: string, text: string, files: string[]) => {
+      // #115: a draft tab has no server record; its text lives in the composer only.
+      if (isDraftSessionId(sessionId)) return;
       callTool('acp_draft_save', { sessionId, text, files }).catch(() => {});
     },
     [callTool],
@@ -945,7 +1015,10 @@ export function App() {
   const stableOpenLink = useStableCallback(handleOpenLink);
 
   const effectiveCwd = ephemeralCwd || workspace.cwd;
-  const selectedAgentId = switchingAgentId || activeSession?.agentId || ephemeralAgent || prefs.agent;
+  // #115: the draft tab is on screen only while no real session is active.
+  const showingDraft = Boolean(draftTab && draftActive && !activeSession);
+  const selectedAgentId =
+    switchingAgentId || activeSession?.agentId || (showingDraft ? draftTab!.agentId : null) || ephemeralAgent || prefs.agent;
   const activeAgent = agents.find((a) => a.id === selectedAgentId) || agents[0];
   const currentCaps = agentCaps[selectedAgentId] || {};
   const switchingCaps = switchingAgentId ? agentCaps[switchingAgentId] : null;
@@ -966,7 +1039,9 @@ export function App() {
       : rawFallbackEffort;
   const composerEffort: EffortConfig | null = switchingAgentId
     ? switchingCaps?.effort ?? null
-    : activeSession && activeSession.sessionId in sessionEffortMap
+    : showingDraft
+      ? draftEffort(rawFallbackEffort, draftTab!)
+      : activeSession && activeSession.sessionId in sessionEffortMap
       ? sessionEffortMap[activeSession.sessionId]
       : resolvedFallbackEffort;
   const starterChips = buildStarterChips(composerCommands);
@@ -982,7 +1057,7 @@ export function App() {
   const selectedModelId =
     switchingAgentId && switchingAgentId !== activeSession?.agentId
       ? prefs.modelsByAgent[switchingAgentId] || null
-      : activeSession?.modelId || prefs.modelsByAgent[selectedAgentId] || null;
+      : activeSession?.modelId || (showingDraft ? draftTab!.modelId : null) || prefs.modelsByAgent[selectedAgentId] || null;
   // #73: Retry is only offered when there is a prior user prompt to re-send and no turn is running.
   const canRetryLastPrompt = Boolean(activeSession && lastUserPrompt?.text && !isStreaming);
   // #92: the status strip only reports Gemini delegations running in another
@@ -1013,7 +1088,8 @@ export function App() {
     <div className="acp-shell">
       <TopBar
         sessions={sessions}
-        activeSession={activeSession}
+        draftSession={draftTab}
+        activeSession={activeSession || (showingDraft ? draftTab : null)}
         workspace={workspace}
         backgroundRuns={backgroundRuns}
         attention={tabAttention}
@@ -1101,7 +1177,7 @@ export function App() {
         selectedModelId={selectedModelId}
         effort={composerEffort}
         modes={composerModes}
-        selectedMode={prefs.mode}
+        selectedMode={showingDraft ? draftTab!.modeId : prefs.mode}
         commands={composerCommands}
         isStreaming={isStreaming}
         onSend={handleSend}
@@ -1113,7 +1189,7 @@ export function App() {
         onSearchFiles={handleSearchFiles}
         focusSeq={composerFocusSeq}
         insert={composerInsert}
-        sessionId={activeSession?.sessionId || null}
+        sessionId={activeSession?.sessionId || (showingDraft ? draftTab!.sessionId : null)}
         drafts={drafts}
         onDraftChange={handleDraftChange}
         queue={activeSession ? queues[activeSession.sessionId] || null : null}

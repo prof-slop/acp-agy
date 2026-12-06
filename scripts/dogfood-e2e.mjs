@@ -162,18 +162,28 @@ async function waitForReply(appFrame, text, timeoutMs = 20_000) {
     .waitFor({ state: 'visible', timeout: timeoutMs });
 }
 
+// #115: "+" opens a local draft; the tab only becomes a real session once a prompt is sent.
+async function addRealTab(appFrame, expectedCount, label) {
+  await appFrame.locator('button[aria-label="New session"]').first().click();
+  await appFrame.waitForFunction(
+    (n) => document.querySelectorAll('.tab-strip .tab-pill').length >= n,
+    expectedCount,
+    { timeout: 15_000 },
+  );
+  await sendPrompt(appFrame, label);
+  await appFrame.waitForFunction(
+    () => !document.querySelector('.tab-strip .tab-pill-wrap[data-session-id^="draft_"]'),
+    null,
+    { timeout: 15_000 },
+  );
+}
+
 async function checkActiveTabVisibleAt360(appFrame) {
-  log('check 1/4: active tab scrolled into view at 360px');
-  const addBtn = appFrame.locator('button[aria-label="New session"]').first();
+  log('check 1/5: active tab scrolled into view at 360px');
   const TAB_COUNT = 8;
   // #83: with just 2 tabs (no overflow), dragging tab 0 right past tab 1 swaps their order.
   for (let i = 0; i < 2; i += 1) {
-    await addBtn.click();
-    await appFrame.waitForFunction(
-      (n) => document.querySelectorAll('.tab-strip .tab-pill').length >= n,
-      i + 1,
-      { timeout: 15_000 },
-    );
+    await addRealTab(appFrame, i + 1, `tab ${i + 1}`);
   }
   {
     const page = appFrame.page();
@@ -216,12 +226,7 @@ async function checkActiveTabVisibleAt360(appFrame) {
   }
 
   for (let i = 2; i < TAB_COUNT; i += 1) {
-    await addBtn.click();
-    await appFrame.waitForFunction(
-      (n) => document.querySelectorAll('.tab-strip .tab-pill').length >= n,
-      i + 1,
-      { timeout: 15_000 },
-    );
+    await addRealTab(appFrame, i + 1, `tab ${i + 1}`);
   }
   const stripState = await appFrame.evaluate(() => {
     const strip = document.querySelector('.tab-strip');
@@ -272,7 +277,7 @@ async function checkActiveTabVisibleAt360(appFrame) {
 
 /** #81: slide buttons, wheel, keyboard, Alt+Arrow, and drag at 360px with 8 tabs. */
 async function checkTabSlidingAt360(appFrame) {
-  log('check 1b/4: tab strip slides and switches left/right at 360px (#81)');
+  log('check 1b/5: tab strip slides and switches left/right at 360px (#81)');
   const page = appFrame.page();
   // Named waits so a stall reports which step never settled.
   const waitFor = (label, fn, arg = null) =>
@@ -477,7 +482,7 @@ async function checkTabSlidingAt360(appFrame) {
 }
 
 async function checkCrashDedupAndRecovery(appFrame) {
-  log('check 2/4: crash error dedup + Retry / Restart agent');
+  log('check 2/5: crash error dedup + Retry / Restart agent');
   await sendPrompt(appFrame, '[crash]');
   await appFrame.locator('.error-inline').first().waitFor({ state: 'visible', timeout: 20_000 });
   ok(
@@ -518,7 +523,7 @@ async function checkCrashDedupAndRecovery(appFrame) {
 }
 
 async function checkPermissionRecord(appFrame) {
-  log('check 3/4: inline permission decision record');
+  log('check 3/5: inline permission decision record');
   await sendPrompt(appFrame, '[ask]');
   const allowBtn = appFrame.locator('.perm-banner .perm-btn', { hasText: 'Allow once' }).first();
   await allowBtn.waitFor({ state: 'visible', timeout: 20_000 });
@@ -556,7 +561,7 @@ async function checkPermissionRecord(appFrame) {
 }
 
 async function checkJumpPillClearance(appFrame) {
-  log('check 4/4: jump-to-latest pill scroll clearance');
+  log('check 4/5: jump-to-latest pill scroll clearance');
   // Grow the transcript until it overflows the pane.
   for (let i = 1; i <= 6; i += 1) {
     await sendPrompt(appFrame, `filler turn ${i}`);
@@ -617,6 +622,56 @@ async function checkJumpPillClearance(appFrame) {
   log('  ok: pill inside transcript, clear of the composer, and bottom content clears its footprint');
 }
 
+async function historyCount(appFrame) {
+  const menu = appFrame.locator('.popover[aria-label="Sessions"]');
+  if (!(await menu.count())) await appFrame.locator('.history-trigger').first().click();
+  await menu.first().waitFor({ state: 'visible', timeout: 5_000 });
+  const n = await appFrame.evaluate(
+    () => document.querySelectorAll('.popover[aria-label="Sessions"] .popover-row').length,
+  );
+  await appFrame.locator('.history-trigger').first().click();
+  await menu.first().waitFor({ state: 'detached', timeout: 5_000 });
+  return n;
+}
+
+async function checkDraftTabLifecycle(appFrame) {
+  log('check 5/5: + opens a local draft that persists only after the first prompt (#115)');
+  const tabCount = () => appFrame.evaluate(() => document.querySelectorAll('.tab-strip .tab-pill-wrap').length);
+  const draftCount = () =>
+    appFrame.evaluate(() => document.querySelectorAll('.tab-strip .tab-pill-wrap[data-session-id^="draft_"]').length);
+  const realTabs = await tabCount();
+  const history = await historyCount(appFrame);
+
+  await appFrame.locator('button[aria-label="New session"]').first().click();
+  await appFrame.waitForFunction(() => document.querySelector('.tab-strip .tab-pill-wrap[data-session-id^="draft_"]'), null, { timeout: 5_000 });
+  ok((await tabCount()) === realTabs + 1, 'the draft appears as one extra tab');
+  {
+    const h = await historyCount(appFrame);
+    ok(h === history, `a draft never shows up in History (was ${history}, now ${h})`);
+  }
+
+  // + again reuses the same draft.
+  await appFrame.locator('button[aria-label="New session"]').first().click();
+  ok((await draftCount()) === 1, 'a second + reuses the draft tab');
+
+  // Closing an unprompted draft is immediate: no confirmation dialog.
+  await appFrame.locator('.tab-pill-wrap[data-session-id^="draft_"] .tab-close-btn').first().click();
+  await appFrame.waitForFunction(() => !document.querySelector('.tab-strip .tab-pill-wrap[data-session-id^="draft_"]'), null, { timeout: 5_000 });
+  ok(!(await appFrame.locator('.tab-delete-popover').count()), 'closing a draft shows no Delete? confirmation');
+  ok((await tabCount()) === realTabs, 'tab count returns to the real tabs');
+  ok((await historyCount(appFrame)) === history, 'closing a draft leaves History unchanged');
+
+  // First prompt turns the draft into a real, persisted session.
+  await appFrame.locator('button[aria-label="New session"]').first().click();
+  await appFrame.waitForFunction(() => document.querySelector('.tab-strip .tab-pill-wrap[data-session-id^="draft_"]'), null, { timeout: 5_000 });
+  await sendPrompt(appFrame, 'draft materializes');
+  await waitForReply(appFrame, 'Mock reply: draft materializes');
+  ok((await draftCount()) === 0, 'no draft tab remains after the first prompt');
+  ok((await tabCount()) === realTabs + 1, 'the draft became exactly one real tab');
+  ok((await historyCount(appFrame)) === history + 1, 'the materialized session is now in History');
+  log('  ok: draft is local until the first prompt, closes without confirmation, then persists');
+}
+
 async function main() {
   if (!existsSync(path.join(PLUGIN_ROOT, 'src', 'ui', 'sessionEventReducer.ts'))) {
     // Sanity guard: the script must run from the repo checkout.
@@ -655,6 +710,7 @@ async function main() {
     await checkCrashDedupAndRecovery(appFrame);
     await checkPermissionRecord(appFrame);
     await checkJumpPillClearance(appFrame);
+    await checkDraftTabLifecycle(appFrame);
 
     log('all dogfood E2E checks passed');
   } finally {

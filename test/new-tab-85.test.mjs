@@ -98,8 +98,8 @@ test('acp_session_create uses backgroundBind and the + handler guards double cli
     appSrc.indexOf('const handleNewSession = async'),
     appSrc.indexOf('const handleDeleteSession = async'),
   );
-  assert.match(body, /if \(creatingSessionRef\.current\) return;/, 'ignores a second click while creating');
-  assert.match(body, /\+\+selectSeqRef\.current/, 'invalidates an in-flight tab open');
-  assert.match(body, /seq !== selectSeqRef\.current/, 'drops a stale create response');
-  assert.match(body, /creatingSessionRef\.current = false/, 'releases the guard');
+  // #115: "+" no longer calls the server; it only opens a local draft tab, and an
+  // in-flight tab open is still invalidated so it cannot overwrite the draft.
+  assert.match(body, /\+\+selectSeqRef\.current|selectSeqRef\.current \+= 1/, 'invalidates an in-flight tab open');
+  assert.doesNotMatch(body, /acp_session_create/, 'the + handler must not create a server session');
 });

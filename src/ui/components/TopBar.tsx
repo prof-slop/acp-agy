@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useMenuKeyboard } from '../hooks/useMenuKeyboard';
+import { isDraftSessionId } from '../draftTab';
 import { sessionMetaLabel } from '../toolFormat';
 import type { BackgroundRun, SessionRecord, TabAttention, WorkspaceState } from '../types';
 
@@ -13,6 +14,8 @@ const ATTENTION_MARKERS: Record<TabAttention, { glyph: string; label: string }> 
 interface TopBarProps {
   sessions: SessionRecord[];
   activeSession: SessionRecord | null;
+  /** #115: unprompted local draft tab; shown in the strip, never in History. */
+  draftSession?: SessionRecord | null;
   workspace: WorkspaceState;
   backgroundRuns: BackgroundRun[];
   /** #100: unseen outcomes keyed by sessionId; only inactive, idle tabs render a marker. */
@@ -429,6 +432,7 @@ export function TopBar({
   onSelectSession,
   onNewSession,
   onDeleteSession,
+  draftSession = null,
   onPinWorkspace,
   onFollowActiveWorkspace,
 }: TopBarProps) {
@@ -541,7 +545,12 @@ export function TopBar({
 
   const runningIds = new Set(backgroundRuns.map((r) => r.sessionId));
   const wsName = basename(workspace.cwd);
-  const visibleTabs = selectVisibleTabs(sessions, activeSession, workspace.conversationId, tabOrder);
+  const visibleTabs = selectVisibleTabs(
+    draftSession ? [...sessions, draftSession] : sessions,
+    activeSession,
+    workspace.conversationId,
+    tabOrder,
+  );
   visibleIdsRef.current = visibleTabs.map((s) => s.sessionId);
   // Drop the confirmation if its tab disappears (deleted elsewhere, workspace switch).
   const pendingTabDelete = visibleTabs.some((s) => s.sessionId === tabDelete?.sessionId) ? tabDelete : null;
@@ -975,6 +984,11 @@ export function TopBar({
                   aria-haspopup="dialog"
                   aria-expanded={pendingTabDelete?.sessionId === s.sessionId}
                   onClick={(e) => {
+                    // #115: an unprompted draft has nothing to lose; close it without confirmation.
+                    if (isDraftSessionId(s.sessionId)) {
+                      onDeleteSession(s.sessionId);
+                      return;
+                    }
                     tabCloseTriggerRef.current = e?.currentTarget ?? null;
                     setTabDelete({
                       sessionId: s.sessionId,
