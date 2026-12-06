@@ -551,6 +551,10 @@ button:disabled {
   min-height: 0;
   overflow-y: auto;
   padding: 14px 14px 18px;
+  /* #74: the floating Jump to latest pill occupies the bottom ~40px of the
+     viewport. This clearance lets the bottom-most tool row scroll clear above
+     the pill instead of sitting underneath it. */
+  padding-bottom: 44px;
   display: flex;
   flex-direction: column;
   gap: 12px;

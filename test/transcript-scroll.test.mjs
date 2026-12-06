@@ -201,6 +201,39 @@ test('styles.css prevents flex collapse of .transcript children and .code-block 
   assert.match(codeBlockRule, /flex-shrink:\s*0\s*;/, '.code-block must have flex-shrink: 0');
 });
 
+test('styles.css gives the transcript bottom clearance so the Jump to latest pill never covers the bottom-most tool row (#74)', () => {
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+
+  const transcriptRule = extractCssRuleBody(css, '.transcript');
+  assert.ok(transcriptRule, '.transcript rule must exist');
+  const paddingMatch = transcriptRule.match(/padding-bottom:\s*([\d.]+)px\s*;/);
+  assert.ok(paddingMatch, '.transcript must declare an explicit padding-bottom clearance');
+  const clearancePx = Number.parseFloat(paddingMatch[1]);
+
+  const pillRule = extractCssRuleBody(css, '.jump-latest-pill');
+  assert.ok(pillRule, '.jump-latest-pill rule must exist');
+  assert.match(pillRule, /position:\s*absolute\s*;/, 'the pill must float over the transcript viewport');
+  const pillBottomMatch = pillRule.match(/bottom:\s*([\d.]+)px\s*;/);
+  assert.ok(pillBottomMatch, 'the pill must declare its bottom offset');
+  const pillBottomPx = Number.parseFloat(pillBottomMatch[1]);
+
+  // The pill is ~25px tall (4px vertical padding, ~11.5px text, 1px border),
+  // so it reaches ~35px up from its bottom offset. The transcript clearance
+  // must exceed the pill's full vertical footprint plus breathing room, or the
+  // bottom-most tool row stays hidden underneath the pill when pinned or
+  // scrolled only slightly up.
+  assert.ok(
+    clearancePx >= pillBottomPx + 25 + 4,
+    `transcript padding-bottom (${clearancePx}px) must clear the pill footprint (bottom ${pillBottomPx}px + ~25px height + 4px margin)`,
+  );
+
+  // The clearance must hold at the narrowest supported pane widths too: tool
+  // rows span the full transcript width, so no horizontal pill placement can
+  // avoid them — only the vertical clearance guarantees visibility.
+  const pillHorizontal = /left:\s*50%/.test(pillRule) || /right:\s*[\d.]+px/.test(pillRule);
+  assert.ok(pillHorizontal, 'the pill must be horizontally anchored (centered or right) for narrow 360-420px panes');
+});
+
 async function mountTranscriptHarness() {
   const { build } = await import('esbuild');
   // Provide a minimal React + jsx-runtime harness so we can drive Transcript's real
