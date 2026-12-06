@@ -43,9 +43,33 @@ marked.use({
   },
 });
 
+/** Words at least this long get soft break points; shorter ones wrap fine already. */
+const SOFT_WRAP_MIN_WORD = 24;
+
+/**
+ * #94: browsers only break an unspaced word like a long path at an arbitrary
+ * letter (`director` / `y`). Insert `<wbr>` after `/`, `_` and `-` inside long
+ * words so they wrap at separators first. Only text nodes are touched: tags and
+ * attributes (hrefs) are skipped, and `<pre>` blocks keep their exact text.
+ */
+export function softWrapLongWords(html: string): string {
+  let preDepth = 0;
+  return html.replace(/(<[^>]*>)|([^<]+)/g, (_match, tag: string | undefined, text: string | undefined) => {
+    if (tag) {
+      if (/^<pre[\s>]/i.test(tag)) preDepth += 1;
+      else if (/^<\/pre>/i.test(tag)) preDepth = Math.max(0, preDepth - 1);
+      return tag;
+    }
+    if (preDepth > 0 || !text) return text || '';
+    return text.replace(new RegExp(`\\S{${SOFT_WRAP_MIN_WORD},}`, 'g'), (word) =>
+      word.replace(/([/_-])(?=[^\s/_-])/g, '$1<wbr>'),
+    );
+  });
+}
+
 export function renderSafeMarkdown(markdown: string): string {
   if (!markdown) return '';
-  return String(marked.parse(markdown));
+  return softWrapLongWords(String(marked.parse(markdown)));
 }
 
 export interface DiffLine {
