@@ -81,9 +81,11 @@ function normalizeUsage(update) {
       }
     }
   }
-  if (used === null && size === null && costAmount === null && costCurrency === null) return null;
   const rawClaudeRateLimit = update._meta?.['_claude/rateLimit'] ?? update._meta?.rateLimit ?? null;
   const rateLimits = normalizeClaudeRateLimit(rawClaudeRateLimit);
+  if (used === null && size === null && costAmount === null && costCurrency === null && !rateLimits) {
+    return null;
+  }
   return { used, size, costAmount, costCurrency, ...(rateLimits ? { rateLimits } : {}) };
 }
 
@@ -334,7 +336,14 @@ export function createTurnStream({
           agentRateLimits?.get(resolvedAgentId) ||
           null;
       }
-      const nextUsage = rateLimits ? { ...usage, rateLimits } : usage;
+      const prevUsage = rt?.usage || prevRecord?.usage || null;
+      const mergedUsage = {
+        used: usage.used ?? prevUsage?.used ?? null,
+        size: usage.size ?? prevUsage?.size ?? null,
+        costAmount: usage.costAmount ?? prevUsage?.costAmount ?? null,
+        costCurrency: usage.costCurrency ?? prevUsage?.costCurrency ?? null,
+      };
+      const nextUsage = rateLimits ? { ...mergedUsage, rateLimits } : mergedUsage;
 
       if (rt) rt.usage = nextUsage;
       sessionStore.update(localSessionId, { usage: nextUsage });

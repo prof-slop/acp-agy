@@ -214,6 +214,43 @@ test('#87 hub preserves Claude _claude/rateLimit across subsequent usage_updates
       assert.equal(savedClaude.usage.rateLimits.windows[0].percent, 26);
       assert.equal(savedClaude.usage.rateLimits.windows[1].percent, 20);
 
+      // #104: rate-limit-only usage_update (no used/size/cost) with snake_case fields is captured
+      // and preserves existing context/cost.
+      emitClaude({
+        sessionUpdate: 'usage_update',
+        _meta: {
+          '_claude/rateLimit': {
+            status: 'allowed_warning',
+            rate_limit_type: 'five_hour',
+            resets_at: 1796572999,
+            unified_windows: {
+              five_hour: { utilization: 0.84, resets_at: 1796572999, status: 'allowed_warning' },
+              seven_day: { utilization: 0.31, resets_at: 1796857200, status: 'allowed' },
+            },
+          },
+        },
+      });
+      const afterRateLimitOnly = sessionStore.get(claudeSess.session.sessionId);
+      assert.equal(afterRateLimitOnly.usage.used, 22902);
+      assert.equal(afterRateLimitOnly.usage.size, 1000000);
+      assert.equal(afterRateLimitOnly.usage.costAmount, 0.0023);
+      assert.equal(afterRateLimitOnly.usage.costCurrency, 'USD');
+      assert.equal(afterRateLimitOnly.usage.rateLimits.status, 'allowed_warning');
+      assert.equal(afterRateLimitOnly.usage.rateLimits.windows[0].percent, 84);
+      assert.equal(afterRateLimitOnly.usage.rateLimits.windows[1].percent, 31);
+
+      // Subsequent context/cost-only usage_update preserves the updated Claude rateLimits.
+      emitClaude({
+        sessionUpdate: 'usage_update',
+        used: 30000,
+        size: 1000000,
+        cost: { amount: 0.0051, currency: 'USD' },
+      });
+      const afterContextOnly = sessionStore.get(claudeSess.session.sessionId);
+      assert.equal(afterContextOnly.usage.used, 30000);
+      assert.equal(afterContextOnly.usage.costAmount, 0.0051);
+      assert.equal(afterContextOnly.usage.rateLimits.windows[0].percent, 84);
+
       // 2. Codex session hydrates rateLimits from local rollout logs on bootstrap and usage_update.
       const codexSess = await hub.createSession({ agentId: 'codex', cwd: workDir });
       const boot = hub.bootstrap({ cwd: workDir });

@@ -83,6 +83,18 @@ function formatResetTime(resetsAt?: number | null): string {
   }
 }
 
+function formatUsageCost(amount: number, currency?: string | null): string {
+  const formatted =
+    amount === 0
+      ? '0.00'
+      : amount > 0 && amount < 0.01
+        ? amount.toFixed(4)
+        : amount.toFixed(2);
+  const code = typeof currency === 'string' && currency.trim() ? currency.trim().toUpperCase() : null;
+  if (code === 'USD') return `$${formatted}`;
+  return code ? `${formatted} ${code}` : formatted;
+}
+
 /**
  * #76/#87: derive the compact circular ring meter.
  * - Claude Code & Codex show subscription rate-limit utilization when reported.
@@ -93,7 +105,7 @@ function buildUsageMeter(usage?: SessionUsage | null, agentId?: string | null) {
   const size = typeof usage?.size === 'number' && Number.isFinite(usage.size) && usage.size > 0 ? usage.size : null;
   const costText =
     typeof usage?.costAmount === 'number' && Number.isFinite(usage.costAmount)
-      ? `${usage.costAmount}${typeof usage.costCurrency === 'string' && usage.costCurrency ? ` ${usage.costCurrency}` : ''}`
+      ? formatUsageCost(usage.costAmount, usage.costCurrency)
       : null;
 
   const context =

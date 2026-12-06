@@ -50,11 +50,13 @@ export function normalizeClaudeRateLimit(raw, { now = Date.now } = {}) {
   if (!raw || typeof raw !== 'object') return null;
 
   const topStatus = typeof raw.status === 'string' && raw.status.trim() ? raw.status.trim() : null;
-  const primaryId = typeof raw.rateLimitType === 'string' && raw.rateLimitType.trim() ? raw.rateLimitType.trim() : null;
+  const rawPrimaryId = raw.rateLimitType ?? raw.rate_limit_type;
+  const primaryId = typeof rawPrimaryId === 'string' && rawPrimaryId.trim() ? rawPrimaryId.trim() : null;
   const windows = [];
 
-  if (raw.unifiedWindows && typeof raw.unifiedWindows === 'object') {
-    const entries = Object.entries(raw.unifiedWindows);
+  const rawUnifiedWindows = raw.unifiedWindows ?? raw.unified_windows;
+  if (rawUnifiedWindows && typeof rawUnifiedWindows === 'object') {
+    const entries = Object.entries(rawUnifiedWindows);
     entries.sort(([a], [b]) => {
       const ia = CLAUDE_WINDOW_ORDER.indexOf(a);
       const ib = CLAUDE_WINDOW_ORDER.indexOf(b);

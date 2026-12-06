@@ -761,7 +761,7 @@ test('#76/#87 composer renders a compact circular usage ring (Claude/Codex usage
     assert.equal(textOf76(meter), '', 'circular ring renders no horizontal text clutter inside the toolbar');
     assert.match(String(meter.props.title), /12,345 \/ 200,000 tokens/);
     assert.match(String(meter.props.title), /\(6%\)/);
-    assert.match(String(meter.props.title), /0\.42 USD/);
+    assert.match(String(meter.props.title), /Cost: \$0\.42/);
     assert.doesNotMatch(String(meter.props.className), /usage-meter--warn/);
 
     // DOM order right next to the model pill: agent, model, ring, mode.
@@ -850,6 +850,34 @@ test('#76/#87 composer renders a compact circular usage ring (Claude/Codex usage
     assert.equal(codexMeter.props['data-percent'], '100');
     assert.match(String(codexMeter.props.className), /usage-meter--danger/);
     assert.match(String(codexMeter.props.title), /Codex usage: 30-day 100%/);
+
+    // Close claudeMeter popover before testing costCases.
+    meters()[0].props.onClick();
+    h.render();
+
+    // #104: clean cost formatting in tooltip & popover (sub-cent USD, normal USD, zero USD, non-USD).
+    const costCases = [
+      { costAmount: 0.0051031, costCurrency: 'USD', expected: '$0.0051' },
+      { costAmount: 1.234, costCurrency: 'USD', expected: '$1.23' },
+      { costAmount: 0, costCurrency: 'USD', expected: '$0.00' },
+      { costAmount: 0.0051031, costCurrency: 'EUR', expected: '0.0051 EUR' },
+      { costAmount: 1.5, costCurrency: 'EUR', expected: '1.50 EUR' },
+    ];
+    for (const tc of costCases) {
+      h.render({
+        selectedAgentId: 'opencode',
+        usage: { used: 1000, size: 10000, costAmount: tc.costAmount, costCurrency: tc.costCurrency },
+      });
+      const m = meters()[0];
+      assert.ok(String(m.props.title).includes(`Cost: ${tc.expected}`), `tooltip should include Cost: ${tc.expected}`);
+      m.props.onClick();
+      h.render();
+      const pop = h.findOne((n) => String(n.props?.className || '').includes('usage-popover'));
+      assert.ok(textOf76(pop).includes(`Cost: ${tc.expected}`), `popover should include Cost: ${tc.expected}`);
+      // Close popover before next case
+      meters()[0].props.onClick();
+      h.render();
+    }
   } finally {
     h.cleanup();
   }
