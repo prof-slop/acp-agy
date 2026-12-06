@@ -2,7 +2,7 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from '
 import type { StarterChip } from '../starterChips';
 import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
 import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS, moreLines } from '../truncate';
-import { formatToolDuration, isToolRunning, liveTurnAttribution, normalizeToolKind, sessionMetaLabel, splitToolTitle, toolGroupSummary, toolKindGlyph, turnAttribution } from '../toolFormat';
+import { clampToolTitle, formatToolDuration, isToolRunning, liveTurnAttribution, normalizeToolKind, sessionMetaLabel, splitToolTitle, toolGroupSummary, thoughtPreview, toolKindGlyph, turnAttribution } from '../toolFormat';
 import type { AgentModel, PlanEntry, SessionRecord, TranscriptItem } from '../types';
 
 interface TranscriptProps {
@@ -71,7 +71,8 @@ function ToolTitle({ tool }: { tool: TranscriptItem }) {
   // Title segments use `white-space: pre`, so line breaks must be flattened to keep one row (#57).
   const oneLine = (text: string) => text.replace(/[\r\n]+/g, ' ');
   // #62: short leading verbs (`Edit `, `Read `, ...) never ellipsize; the path segments shrink first.
-  const pre = oneLine(parts.pre);
+  // #96: a long prefix (e.g. a search query) is middle-elided so the path after it stays visible.
+  const pre = parts.pre.length > 24 ? `${clampToolTitle(parts.pre.trimEnd(), 24)} ` : oneLine(parts.pre);
   const preClassName = pre.length <= 12 ? 'tool-title-text tool-title-prefix' : 'tool-title-text';
   return (
     <span className="tool-title" title={title}>
@@ -86,10 +87,10 @@ function ToolTitle({ tool }: { tool: TranscriptItem }) {
               {parts.path.dir && <span className="tool-path-dir">{parts.path.dir}</span>}
               <span className="tool-path-base">{parts.path.base}</span>
             </span>
-            {parts.post.trim() && <span className="tool-title-text">{oneLine(parts.post)}</span>}
+            {parts.post.trim() && <span className="tool-title-text">{clampToolTitle(parts.post)}</span>}
           </>
         ) : (
-          <span className="tool-title-text">{oneLine(title)}</span>
+          <span className="tool-title-text">{clampToolTitle(title)}</span>
         )}
       </span>
     </span>
@@ -495,6 +496,7 @@ export const ThoughtRow = memo(function ThoughtRow({ item }: { item: TranscriptI
 
   const label = item.streaming ? `Thinking · ${liveSec}s` : `Thought for ${formatDuration(item.durationMs)}`;
   const isOpen = viewMode !== 'collapsed';
+  const preview = !isOpen && !item.streaming ? thoughtPreview(item.text) : '';
 
   return (
     <div className={`thought-card${item.streaming ? ' streaming' : ''}`}>
@@ -511,6 +513,7 @@ export const ThoughtRow = memo(function ThoughtRow({ item }: { item: TranscriptI
             <span className="thought-chev">{isOpen ? '▾' : '▸'}</span>
           )}
           <span className="thought-label">{label}</span>
+          {preview && <span className="thought-preview">{preview}</span>}
         </button>
         <div className="thought-head-actions">
           {showFollow && item.streaming && viewMode === 'live' && (
