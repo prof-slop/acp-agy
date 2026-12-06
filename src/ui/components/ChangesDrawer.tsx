@@ -102,14 +102,12 @@ export const ChangesDrawer = memo(function ChangesDrawer({
   }, [onFetchChangeset]);
 
   const handleToggle = useCallback(() => {
-    setIsOpen((prev) => {
-      const next = !prev;
-      if (next && !data && !loading) {
-        void load();
-      }
-      return next;
-    });
-  }, [data, loading, load]);
+    const next = !isOpen;
+    setIsOpen(next);
+    if (next && !data && !loading) {
+      void load();
+    }
+  }, [isOpen, data, loading, load]);
 
   const diffLines = useMemo(() => (isOpen && data?.patch ? parseDiffLines(data.patch) : []), [isOpen, data?.patch]);
   const diffCap = useMemo(

@@ -2604,10 +2604,10 @@ button:disabled {
   gap: 5px;
   height: 22px;
   padding: 0 8px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-card);
   border-radius: 999px;
   background: transparent;
-  color: var(--text-muted);
+  color: var(--fg-3);
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
@@ -2615,9 +2615,9 @@ button:disabled {
 
 .changes-pill:hover,
 .changes-pill.is-open {
-  color: var(--text);
-  border-color: var(--border-strong, var(--border));
-  background: var(--surface-2, rgba(255, 255, 255, 0.04));
+  color: var(--fg);
+  border-color: var(--border);
+  background: var(--bg-3);
 }
 
 .changes-pill-glyph {
@@ -2639,10 +2639,10 @@ button:disabled {
   max-height: min(420px, 60vh);
   display: flex;
   flex-direction: column;
-  background: var(--surface-1, var(--bg));
-  border: 1px solid var(--border);
+  background: var(--bg);
+  border: 1px solid var(--border-card);
   border-radius: 8px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+  box-shadow: 0 8px 24px light-dark(rgba(15, 23, 42, 0.12), rgba(0, 0, 0, 0.36));
   z-index: 40;
   overflow: hidden;
 }
@@ -2653,7 +2653,7 @@ button:disabled {
   justify-content: space-between;
   gap: 8px;
   padding: 8px 10px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .changes-drawer-title-group {
@@ -2667,7 +2667,7 @@ button:disabled {
 .changes-drawer-close {
   border: none;
   background: transparent;
-  color: var(--text-muted);
+  color: var(--fg-3);
   font-size: 15px;
   line-height: 1;
   padding: 2px 4px;
@@ -2675,7 +2675,7 @@ button:disabled {
 }
 
 .changes-drawer-close:hover {
-  color: var(--text);
+  color: var(--fg);
 }
 
 .changes-drawer-scroll {
