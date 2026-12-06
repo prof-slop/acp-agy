@@ -979,10 +979,10 @@ export function TopBar({
                 <button
                   type="button"
                   className="tab-close-btn"
-                  title="Delete session"
-                  aria-label={`Delete session ${s.title}`}
-                  aria-haspopup="dialog"
-                  aria-expanded={pendingTabDelete?.sessionId === s.sessionId}
+                  title={isDraftSessionId(s.sessionId) ? 'Close draft' : 'Delete session'}
+                  aria-label={isDraftSessionId(s.sessionId) ? 'Close draft tab' : `Delete session ${s.title}`}
+                  aria-haspopup={isDraftSessionId(s.sessionId) ? undefined : 'dialog'}
+                  aria-expanded={isDraftSessionId(s.sessionId) ? undefined : pendingTabDelete?.sessionId === s.sessionId}
                   onClick={(e) => {
                     // #115: an unprompted draft has nothing to lose; close it without confirmation.
                     if (isDraftSessionId(s.sessionId)) {

@@ -301,6 +301,15 @@ export function App() {
       setAgents(data.agents || []);
       setPrefs(data.prefs);
       setSessions(data.sessions || []);
+      // #115: drop any unprompted draft tab belonging to a different workspace or conversation.
+      setDraftTab((prev) => {
+        if (!prev) return null;
+        const sameScope =
+          prev.cwd === data.workspace.cwd &&
+          (prev.conversationId ?? null) === (data.workspace.conversationId ?? null);
+        if (!sameScope) setDraftActive(false);
+        return sameScope ? prev : null;
+      });
       setDrafts(data.drafts || {});
       setQueues(data.queues || {});
       // #100: a reload still flags inactive tabs that are waiting on a permission.
@@ -570,7 +579,11 @@ export function App() {
     selectSeqRef.current += 1;
     const prevId = activeSessionRef.current?.sessionId;
     if (prevId) transcriptCacheRef.current[prevId] = transcript;
-    if (draftTab) {
+    if (
+      draftTab &&
+      draftTab.cwd === workspace.cwd &&
+      (draftTab.conversationId ?? null) === (workspace.conversationId ?? null)
+    ) {
       await handleSelectSession(draftTab.sessionId);
       return;
     }
@@ -911,6 +924,8 @@ export function App() {
       const res = await callTool<any>('acp_workspace_set', { cwd });
       setWorkspace(res.workspace);
       setSessions(res.sessions || []);
+      setDraftTab(null);
+      setDraftActive(false);
       setActiveSession(res.sessions?.[0] || null);
       setTranscript([]);
       if (res.sessions?.[0]) {
@@ -927,6 +942,8 @@ export function App() {
       const res = await callTool<any>('acp_workspace_set', { followActive: true });
       setWorkspace(res.workspace);
       setSessions(res.sessions || []);
+      setDraftTab(null);
+      setDraftActive(false);
       setDeferredWorkspaceCwd(null);
       refreshBootstrap(null);
     } catch (err: any) {

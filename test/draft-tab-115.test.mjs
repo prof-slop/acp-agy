@@ -264,4 +264,76 @@ test('TopBar closes a draft tab without the Delete? confirmation (#115)', () => 
   const src = readFileSync(path.resolve('src/ui/components/TopBar.tsx'), 'utf8');
   assert.match(src, /isDraftSessionId\(s\.sessionId\)\) \{\s*onDeleteSession\(s\.sessionId\);\s*return;/);
   assert.match(src, /draftSession \? \[\.\.\.sessions, draftSession\] : sessions/);
+  assert.match(src, /isDraftSessionId\(s\.sessionId\) \? 'Close draft' : 'Delete session'/);
+});
+
+test('switching workspace or conversation drops a stale draft tab (#115)', async () => {
+  let wsState = {
+    cwd: '/tmp/ws-a',
+    workspacePaths: ['/tmp/ws-a'],
+    conversationId: 'conv-a',
+    pinned: false,
+    autoSynced: false,
+    hookCwd: null,
+    recentWorkspaces: [],
+    updatedAt: null,
+  };
+  let bootstrapSessions = [{ ...REAL, cwd: '/tmp/ws-a', conversationId: 'conv-a' }];
+  let bootstrapActive = bootstrapSessions[0];
+  const app = await mountAppHarness(async ({ name }) => {
+    if (name === 'acp_bootstrap') {
+      return {
+        structuredContent: {
+          workspace: wsState,
+          agents: [{ id: 'mock', name: 'Mock ACP', builtIn: false, status: 'available', capabilities: CAPS }],
+          prefs: { agent: 'mock', mode: 'ask', modelsByAgent: { mock: 'mock-a' }, cwd: null, pinnedCwd: null },
+          sessions: bootstrapSessions,
+          activeSession: bootstrapActive,
+          transcript: bootstrapActive ? [{ id: 'u1', kind: 'user', text: 'hi' }] : [],
+          pendingPermissions: [],
+          backgroundRuns: [],
+          seq: 1,
+        },
+      };
+    }
+    if (name === 'acp_workspace_set') {
+      wsState = { ...wsState, cwd: '/tmp/ws-b', workspacePaths: ['/tmp/ws-b'], conversationId: 'conv-b' };
+      bootstrapSessions = [];
+      bootstrapActive = null;
+      return { structuredContent: { workspace: wsState } };
+    }
+    if (name === 'acp_agent_probe') return { structuredContent: { agentId: 'mock', status: 'available', ...CAPS } };
+    if (name === 'acp_poll') return new Promise(() => {});
+    return { structuredContent: {} };
+  });
+  try {
+    app.render();
+    await flushMicrotasks();
+    app.render();
+    await flushMicrotasks();
+
+    await app.getComponentProps('TopBar').onNewSession();
+    app.render();
+    const staleDraftId = app.getComponentProps('TopBar').draftSession.sessionId;
+    assert.equal(app.getComponentProps('TopBar').draftSession.cwd, '/tmp/ws-a');
+
+    // Switching workspace triggers refreshBootstrap and must clear the stale draft.
+    await app.getComponentProps('TopBar').onPinWorkspace('/tmp/ws-b');
+    app.render();
+    await flushMicrotasks();
+    app.render();
+    assert.equal(app.getComponentProps('TopBar').draftSession, null);
+    assert.equal(app.getComponentProps('TopBar').activeSession, null);
+
+    // Pressing + in the new workspace opens a fresh draft scoped to ws-b / conv-b.
+    await app.getComponentProps('TopBar').onNewSession();
+    app.render();
+    const freshDraft = app.getComponentProps('TopBar').draftSession;
+    assert.ok(freshDraft);
+    assert.notEqual(freshDraft.sessionId, staleDraftId);
+    assert.equal(freshDraft.cwd, '/tmp/ws-b');
+    assert.equal(freshDraft.conversationId, 'conv-b');
+  } finally {
+    app.unmount();
+  }
 });
