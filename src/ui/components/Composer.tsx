@@ -531,38 +531,23 @@ export function Composer({
 
   return (
     <div className="composer-wrap" ref={wrapRef}>
-      {((queue && queue.count > 0) || onFetchChangeset) && (
+      {queue && queue.count > 0 && (
         <div className="composer-strip">
-          {queue && queue.count > 0 && (
-            <div className="queue-chip" role="status" title={queue.previews.join('\n')}>
-              <span className="queue-chip-label">
-                {queue.count} queued{queue.paused ? ' · paused' : ''}
-              </span>
-              {queue.paused && onResumeQueue && (
-                <button type="button" className="queue-chip-btn" onClick={onResumeQueue}>
-                  Resume
-                </button>
-              )}
-              {onClearQueue && (
-                <button type="button" className="queue-chip-btn" onClick={onClearQueue}>
-                  Clear
-                </button>
-              )}
-            </div>
-          )}
-          {onFetchChangeset && (
-            <ChangesDrawer
-              sessionKey={sessionKey}
-              canSendToHost={canSendToHost}
-              canOpenFiles={canOpenFiles}
-              siblingSessions={siblingSessions}
-              onFetchChangeset={onFetchChangeset}
-              onSendToGemini={onSendToGemini}
-              onStageReviewToTab={onStageReviewToTab}
-              onCopyText={onCopyText}
-              onOpenFile={onOpenFile}
-            />
-          )}
+          <div className="queue-chip" role="status" title={queue.previews.join('\n')}>
+            <span className="queue-chip-label">
+              {queue.count} queued{queue.paused ? ' · paused' : ''}
+            </span>
+            {queue.paused && onResumeQueue && (
+              <button type="button" className="queue-chip-btn" onClick={onResumeQueue}>
+                Resume
+              </button>
+            )}
+            {onClearQueue && (
+              <button type="button" className="queue-chip-btn" onClick={onClearQueue}>
+                Clear
+              </button>
+            )}
+          </div>
         </div>
       )}
       {acKind && acItems.length > 0 && (
@@ -969,6 +954,20 @@ export function Composer({
               <span className="chevron">▾</span>
             </button>
           </div>
+
+          {onFetchChangeset && (
+            <ChangesDrawer
+              sessionKey={sessionKey}
+              canSendToHost={canSendToHost}
+              canOpenFiles={canOpenFiles}
+              siblingSessions={siblingSessions}
+              onFetchChangeset={onFetchChangeset}
+              onSendToGemini={onSendToGemini}
+              onStageReviewToTab={onStageReviewToTab}
+              onCopyText={onCopyText}
+              onOpenFile={onOpenFile}
+            />
+          )}
 
           {isStreaming ? (
             <button

@@ -65,11 +65,13 @@ test('Composer ChangesDrawer stays lazy, opens upward dialog, handles Escape/tab
 
   const h = await mountComposerHarness(baseProps);
   try {
-    // 1. Collapsed by default: zero fetches; Composer renders ChangesDrawer inside .composer-strip
+    // 1. Collapsed by default: zero fetches; Composer renders ChangesDrawer inside .composer-bar (no empty .composer-strip)
     h.render(baseProps);
     assert.equal(fetchCount, 0, 'collapsed ChangesDrawer must never fetch');
     const strip = h.findOne((n) => n.props?.className === 'composer-strip');
-    assert.ok(strip, 'Composer must render .composer-strip when onFetchChangeset is provided');
+    assert.equal(strip, null, 'Composer must not render empty .composer-strip when queue is empty');
+    const bar = h.findOne((n) => n.props?.className === 'composer-bar');
+    assert.ok(bar, 'Composer must render .composer-bar');
     const drawerNode = h.findOne((n) => n.props?.onFetchChangeset === baseProps.onFetchChangeset);
     assert.ok(drawerNode, 'Composer must pass onFetchChangeset to ChangesDrawer');
     assert.equal(drawerNode.props.sessionKey, 'sess-1');

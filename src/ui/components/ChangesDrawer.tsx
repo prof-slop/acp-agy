@@ -42,6 +42,8 @@ export const ChangesDrawer = memo(function ChangesDrawer({
   const [showAllDiff, setShowAllDiff] = useState(false);
   const [targetId, setTargetId] = useState<string>(canSendToHost ? 'gemini' : '');
   const anchorRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
 
   // Reset closed on tab/session switch; zero git calls until opened.
   useEffect(() => {
@@ -51,11 +53,15 @@ export const ChangesDrawer = memo(function ChangesDrawer({
     setShowAllDiff(false);
   }, [sessionKey]);
 
-  // Close on Escape or outside click while open.
+  // Close on Escape or outside click while open; move focus into drawer on open.
   useEffect(() => {
     if (!isOpen) return;
+    closeBtnRef.current?.focus();
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsOpen(false);
+      if (e.key === 'Escape') {
+        setIsOpen(false);
+        triggerRef.current?.focus();
+      }
     };
     const onMouseDown = (e: MouseEvent) => {
       if (anchorRef.current && !anchorRef.current.contains(e.target as Node)) {
@@ -130,14 +136,16 @@ export const ChangesDrawer = memo(function ChangesDrawer({
   return (
     <div className="changes-drawer-anchor" ref={anchorRef}>
       <button
+        ref={triggerRef}
         type="button"
         className={`changes-pill${isOpen ? ' is-open' : ''}`}
+        aria-label="Workspace changes"
+        title="Workspace changes"
         aria-expanded={isOpen}
         aria-haspopup="dialog"
         onClick={handleToggle}
       >
         <span className="changes-pill-glyph" aria-hidden="true">±</span>
-        <span>Changes</span>
         {data?.isGitRepo && data.files.length > 0 && (
           <span className="changes-pill-count">{data.files.length}</span>
         )}
@@ -160,10 +168,14 @@ export const ChangesDrawer = memo(function ChangesDrawer({
               )}
             </div>
             <button
+              ref={closeBtnRef}
               type="button"
               className="changes-drawer-close"
               aria-label="Close changes"
-              onClick={() => setIsOpen(false)}
+              onClick={() => {
+                setIsOpen(false);
+                triggerRef.current?.focus();
+              }}
             >
               ×
             </button>
