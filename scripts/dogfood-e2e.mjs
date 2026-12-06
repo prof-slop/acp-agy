@@ -154,7 +154,46 @@ async function checkActiveTabVisibleAt360(appFrame) {
   log('check 1/4: active tab scrolled into view at 360px');
   const addBtn = appFrame.locator('button[aria-label="New session"]').first();
   const TAB_COUNT = 8;
-  for (let i = 0; i < TAB_COUNT; i += 1) {
+  // #83: with just 2 tabs (no overflow), dragging tab 0 right past tab 1 swaps their order.
+  for (let i = 0; i < 2; i += 1) {
+    await addBtn.click();
+    await appFrame.waitForFunction(
+      (n) => document.querySelectorAll('.tab-strip .tab-pill').length >= n,
+      i + 1,
+      { timeout: 15_000 },
+    );
+  }
+  {
+    const page = appFrame.page();
+    // Select tab 0 so it sits cleanly at the left edge of the strip, then drag it right past tab 1.
+    await appFrame.evaluate(() => document.querySelectorAll('.tab-strip .tab-pill')[0].click());
+    await appFrame.waitForFunction(
+      () =>
+        document.querySelectorAll('.tab-strip [role="tab"]')[0]?.getAttribute('aria-selected') === 'true' &&
+        document.querySelector('.tab-strip').scrollLeft < 2,
+      null,
+      { timeout: 5_000 },
+    );
+    const before2 = await appFrame.evaluate(() =>
+      Array.from(document.querySelectorAll('.tab-strip .tab-pill-wrap')).map((w) => w.getAttribute('data-session-id')),
+    );
+    const pill0 = await appFrame.locator('.tab-strip .tab-pill').nth(0).boundingBox();
+    const box1 = await appFrame.locator('.tab-strip .tab-pill-wrap').nth(1).boundingBox();
+    const y = pill0.y + pill0.height / 2;
+    await page.mouse.move(pill0.x + pill0.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(box1.x + box1.width * 0.75, y, { steps: 6 });
+    await page.mouse.up();
+    const after2 = await appFrame.evaluate(() =>
+      Array.from(document.querySelectorAll('.tab-strip .tab-pill-wrap')).map((w) => w.getAttribute('data-session-id')),
+    );
+    ok(
+      after2[0] === before2[1] && after2[1] === before2[0],
+      `2-tab drag-to-reorder must swap [model 1, model 2] -> [model 2, model 1] (before ${JSON.stringify(before2)}, after ${JSON.stringify(after2)})`,
+    );
+  }
+
+  for (let i = 2; i < TAB_COUNT; i += 1) {
     await addBtn.click();
     await appFrame.waitForFunction(
       (n) => document.querySelectorAll('.tab-strip .tab-pill').length >= n,
@@ -363,21 +402,42 @@ async function checkTabSlidingAt360(appFrame) {
     return visible >= Math.min(box.width, bounds.width, 40) - 1;
   });
 
-  // Drag: moving past 6px slides the strip and must not switch tabs.
-  const activeBeforeDrag = await selectedIndex();
-  // Start on the strip's own centre (always inside the visible strip, unlike a tab that may be scrolled off).
-  const stripBoxNow = await strip.boundingBox();
-  const cx = stripBoxNow.x + stripBoxNow.width / 2;
-  const cy = stripBoxNow.y + stripBoxNow.height / 2;
-  const dragStart = await stripLeft();
-  await page.mouse.move(cx, cy);
+  // #83: drag-to-reorder tabs (dragging the first visible tab past the second swaps their order
+  // without switching the active tab or swallowing the next click).
+  await page.keyboard.press('Home');
+  await waitFor(
+    'Home returns to first tab and scrolls strip to start',
+    () =>
+      document.querySelectorAll('.tab-strip [role="tab"]')[0]?.getAttribute('aria-selected') === 'true' &&
+      document.querySelector('.tab-strip').scrollLeft < 2,
+  );
+  const orderBefore = await appFrame.evaluate(() =>
+    Array.from(document.querySelectorAll('.tab-strip .tab-pill-wrap')).map((w) => w.getAttribute('data-session-id')),
+  );
+  const activeIdBeforeDrag = await appFrame.evaluate(() =>
+    document.querySelector('.tab-strip .tab-pill-wrap.active')?.getAttribute('data-session-id'),
+  );
+  const firstTabBox = await appFrame.locator('.tab-strip .tab-pill-wrap').nth(0).boundingBox();
+  const secondTabBox = await appFrame.locator('.tab-strip .tab-pill-wrap').nth(1).boundingBox();
+  const dragFromX = firstTabBox.x + firstTabBox.width / 2;
+  const dragY = firstTabBox.y + firstTabBox.height / 2;
+  const dragToX = secondTabBox.x + secondTabBox.width * 0.75;
+  await page.mouse.move(dragFromX, dragY);
   await page.mouse.down();
-  await page.mouse.move(cx - 3, cy, { steps: 1 });
-  await page.mouse.move(cx - 40, cy, { steps: 4 });
+  await page.mouse.move(dragFromX + 3, dragY, { steps: 1 });
+  await page.mouse.move(dragToX, dragY, { steps: 5 });
   await page.mouse.up();
-  const dragEnd = await stripLeft();
-  ok(dragEnd > dragStart + 20, `dragging left past the threshold must slide the strip (start ${dragStart}, end ${dragEnd})`);
-  ok((await selectedIndex()) === activeBeforeDrag, 'a drag must not switch the selected tab');
+  const orderAfter = await appFrame.evaluate(() =>
+    Array.from(document.querySelectorAll('.tab-strip .tab-pill-wrap')).map((w) => w.getAttribute('data-session-id')),
+  );
+  ok(
+    orderAfter[0] === orderBefore[1] && orderAfter[1] === orderBefore[0],
+    `dragging tab 0 past tab 1 midpoint must swap them (before ${JSON.stringify(orderBefore.slice(0, 2))}, after ${JSON.stringify(orderAfter.slice(0, 2))})`,
+  );
+  const activeIdAfterDrag = await appFrame.evaluate(() =>
+    document.querySelector('.tab-strip .tab-pill-wrap.active')?.getAttribute('data-session-id'),
+  );
+  ok(activeIdAfterDrag === activeIdBeforeDrag, 'drag-reordering a tab must not switch the selected tab');
 
   // The click suppression must not swallow the next real click.
   await appFrame.locator('.tab-strip .tab-pill').nth(0).click();
@@ -385,7 +445,7 @@ async function checkTabSlidingAt360(appFrame) {
   ok((await selectedIndex()) === 0, 'a plain click after a drag must still select its tab');
   overlap = await noOverlapInTopbar();
   ok(overlap === null, `topbar controls must not overlap after drag: ${overlap}`);
-  log('  ok: slide buttons appear only on overflowing sides, wheel/drag slide, tablist + Alt+Arrow switch, no topbar overlap at 360px');
+  log('  ok: slide buttons appear only on overflowing sides, wheel scroll, drag-to-reorder, tablist + Alt+Arrow switch, no topbar overlap at 360px');
 }
 
 async function checkCrashDedupAndRecovery(appFrame) {

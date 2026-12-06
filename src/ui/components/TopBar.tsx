@@ -123,6 +123,8 @@ export function applyWheelToStrip(
 }
 
 export interface StripDrag {
+  mode?: 'reorder' | 'scroll';
+  sessionId?: string;
   startX: number;
   startScrollLeft: number;
   dragging: boolean;
@@ -133,6 +135,64 @@ export function stripDragScroll(drag: StripDrag, clientX: number): number | null
   const dx = clientX - drag.startX;
   if (!drag.dragging && Math.abs(dx) <= DRAG_THRESHOLD_PX) return null;
   return drag.startScrollLeft - dx;
+}
+
+/** #83: move a tab id to `toIndex` (clamped); returns the original array when unchanged. */
+export function reorderTabIds(ids: string[], fromId: string, toIndex: number): string[] {
+  const fromIndex = ids.indexOf(fromId);
+  if (fromIndex < 0 || ids.length < 2) return ids;
+  const clamped = Math.max(0, Math.min(ids.length - 1, toIndex));
+  if (clamped === fromIndex) return ids;
+  const next = ids.slice();
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(clamped, 0, moved);
+  return next;
+}
+
+/** #83: target tab index when dragging a tab horizontally across sibling midpoints. */
+export function tabDropIndex(
+  rects: Array<{ left: number; right: number }>,
+  pointerX: number,
+  fromIndex: number,
+): number {
+  if (fromIndex < 0 || fromIndex >= rects.length) return fromIndex;
+  let target = fromIndex;
+  for (let i = fromIndex + 1; i < rects.length; i += 1) {
+    const mid = (rects[i].left + rects[i].right) / 2;
+    if (pointerX > mid) target = i;
+  }
+  if (target !== fromIndex) return target;
+  for (let i = fromIndex - 1; i >= 0; i -= 1) {
+    const mid = (rects[i].left + rects[i].right) / 2;
+    if (pointerX < mid) target = i;
+  }
+  return target;
+}
+
+const TAB_ORDER_STORAGE_KEY = 'acp-agy:tabOrder';
+
+function loadTabOrder(): string[] {
+  try {
+    const raw =
+      typeof window !== 'undefined' && typeof window.localStorage !== 'undefined'
+        ? window.localStorage.getItem(TAB_ORDER_STORAGE_KEY)
+        : null;
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveTabOrder(order: string[]): void {
+  try {
+    if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+      window.localStorage.setItem(TAB_ORDER_STORAGE_KEY, JSON.stringify(order));
+    }
+  } catch {
+    // Sandboxed iframes without storage still keep order in component state.
+  }
 }
 
 /**
@@ -173,12 +233,26 @@ export function selectVisibleTabs(
   sessions: SessionRecord[],
   activeSession: SessionRecord | null,
   conversationId: string | null | undefined,
+  tabOrder?: string[],
 ): SessionRecord[] {
   const list = Array.isArray(sessions) ? sessions : [];
   const filtered = conversationId
     ? list.filter((s) => s.conversationId === conversationId)
     : list.slice();
-  filtered.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || a.sessionId.localeCompare(b.sessionId));
+  const orderMap =
+    Array.isArray(tabOrder) && tabOrder.length > 0
+      ? new Map(tabOrder.map((id, idx) => [id, idx]))
+      : null;
+  filtered.sort((a, b) => {
+    if (orderMap) {
+      const aOrd = orderMap.get(a.sessionId);
+      const bOrd = orderMap.get(b.sessionId);
+      if (aOrd !== undefined && bOrd !== undefined) return aOrd - bOrd;
+      if (aOrd !== undefined) return -1;
+      if (bOrd !== undefined) return 1;
+    }
+    return (a.createdAt || 0) - (b.createdAt || 0) || a.sessionId.localeCompare(b.sessionId);
+  });
   if (activeSession && !filtered.some((s) => s.sessionId === activeSession.sessionId)) {
     filtered.push(activeSession);
   }
@@ -245,8 +319,11 @@ export function TopBar({
   const activeTabButtonRef = useRef<HTMLButtonElement | null>(null);
   const stripRef = useRef<HTMLDivElement | null>(null);
   const [overflow, setOverflow] = useState({ canScrollLeft: false, canScrollRight: false });
+  const [tabOrder, setTabOrder] = useState<string[]>(loadTabOrder);
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
   const dragRef = useRef<StripDrag | null>(null);
   const suppressClickRef = useRef(false);
+  const visibleIdsRef = useRef<string[]>([]);
   // Set by manual slides (buttons, wheel, drag); cleared when the active tab changes (#81).
   const userSlidRef = useRef(false);
   // Read by the document-level Alt+Arrow listener, which is registered once (#81).
@@ -315,7 +392,8 @@ export function TopBar({
 
   const runningIds = new Set(backgroundRuns.map((r) => r.sessionId));
   const wsName = basename(workspace.cwd);
-  const visibleTabs = selectVisibleTabs(sessions, activeSession, workspace.conversationId);
+  const visibleTabs = selectVisibleTabs(sessions, activeSession, workspace.conversationId, tabOrder);
+  visibleIdsRef.current = visibleTabs.map((s) => s.sessionId);
   // Drop the confirmation if its tab disappears (deleted elsewhere, workspace switch).
   const pendingTabDelete = visibleTabs.some((s) => s.sessionId === tabDelete?.sessionId) ? tabDelete : null;
   const wsState = workspace.pinned ? 'pinned' : workspace.autoSynced ? 'synced' : 'manual';
@@ -443,6 +521,33 @@ export function TopBar({
     });
   };
 
+  const reorderVisibleTabs = (fromId: string, toIndex: number) => {
+    const currentVisible = visibleIdsRef.current;
+    const reordered = reorderTabIds(currentVisible, fromId, toIndex);
+    if (reordered === currentVisible) return;
+    visibleIdsRef.current = reordered;
+    setTabOrder((prev) => {
+      const visibleSet = new Set(reordered);
+      const others = prev.filter((id) => !visibleSet.has(id));
+      const merged = [...reordered, ...others];
+      saveTabOrder(merged);
+      return merged;
+    });
+  };
+
+  const endDrag = () => {
+    const wasDragging = Boolean(dragRef.current?.dragging);
+    dragRef.current = null;
+    setDraggingTabId(null);
+    if (wasDragging) {
+      // Clear click suppression after the trailing click tick so releasing outside
+      // the strip can never swallow the next real click (#83).
+      setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 0);
+    }
+  };
+
   return (
     <header className="topbar" ref={barRef}>
       <div className="topbar-left">
@@ -459,7 +564,7 @@ export function TopBar({
         )}
         <div
           ref={stripRef}
-          className={`tab-strip${overflow.canScrollLeft ? ' has-overflow-left' : ''}${overflow.canScrollRight ? ' has-overflow-right' : ''}`}
+          className={`tab-strip${overflow.canScrollLeft ? ' has-overflow-left' : ''}${overflow.canScrollRight ? ' has-overflow-right' : ''}${draggingTabId ? ' is-dragging' : ''}`}
           role="tablist"
           aria-label="Conversation tabs"
           onKeyDown={(e) => {
@@ -473,17 +578,69 @@ export function TopBar({
           }}
           onPointerDown={(e) => {
             if (e.button !== 0 || !e.isPrimary) return;
+            const targetEl = e.target as Element | null;
+            if (targetEl?.closest?.('.tab-close-btn')) return;
             suppressClickRef.current = false;
-            dragRef.current = { startX: e.clientX, startScrollLeft: e.currentTarget.scrollLeft, dragging: false };
+            const wrapEl = targetEl?.closest?.('.tab-pill-wrap') as HTMLElement | null;
+            const sessionId = wrapEl?.getAttribute?.('data-session-id') || null;
+            if (sessionId && visibleIdsRef.current.length >= 2) {
+              dragRef.current = {
+                mode: 'reorder',
+                sessionId,
+                startX: e.clientX,
+                startScrollLeft: e.currentTarget.scrollLeft,
+                dragging: false,
+              };
+            } else {
+              dragRef.current = {
+                mode: 'scroll',
+                startX: e.clientX,
+                startScrollLeft: e.currentTarget.scrollLeft,
+                dragging: false,
+              };
+            }
           }}
           onPointerMove={(e) => {
             const drag = dragRef.current;
             if (!drag) return;
             // Primary button released outside the strip: stop tracking.
             if (!(e.buttons & 1)) {
-              dragRef.current = null;
+              endDrag();
               return;
             }
+            if (drag.mode === 'reorder' && drag.sessionId) {
+              if (!drag.dragging && Math.abs(e.clientX - drag.startX) <= DRAG_THRESHOLD_PX) return;
+              if (!drag.dragging) {
+                drag.dragging = true;
+                suppressClickRef.current = true;
+                userSlidRef.current = true;
+                setDraggingTabId(drag.sessionId);
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+              }
+              const wraps = Array.from(
+                e.currentTarget.querySelectorAll<HTMLElement>('.tab-pill-wrap[data-session-id]'),
+              );
+              const domIds = wraps.map((w) => w.getAttribute('data-session-id') || '');
+              const fromIndex = domIds.indexOf(drag.sessionId);
+              if (fromIndex >= 0) {
+                const rects = wraps.map((w) => w.getBoundingClientRect());
+                const targetIndex = tabDropIndex(rects, e.clientX, fromIndex);
+                if (targetIndex !== fromIndex) {
+                  reorderVisibleTabs(drag.sessionId, targetIndex);
+                }
+              }
+              // Auto-scroll gently near strip edges when dragging across an overflowing strip.
+              if (e.currentTarget.scrollWidth > e.currentTarget.clientWidth + 1) {
+                const stripRect = e.currentTarget.getBoundingClientRect();
+                if (e.clientX < stripRect.left + 20) {
+                  e.currentTarget.scrollTo?.({ left: e.currentTarget.scrollLeft - 12, behavior: 'instant' });
+                } else if (e.clientX > stripRect.right - 20) {
+                  e.currentTarget.scrollTo?.({ left: e.currentTarget.scrollLeft + 12, behavior: 'instant' });
+                }
+              }
+              return;
+            }
+            if (e.currentTarget.scrollWidth <= e.currentTarget.clientWidth + 1) return;
             const next = stripDragScroll(drag, e.clientX);
             if (next === null) return;
             if (!drag.dragging) {
@@ -495,12 +652,9 @@ export function TopBar({
             // Instant: a drag must follow the pointer 1:1, not chase a CSS smooth scroll.
             e.currentTarget.scrollTo?.({ left: next, behavior: 'instant' });
           }}
-          onPointerUp={() => {
-            dragRef.current = null;
-          }}
-          onPointerCancel={() => {
-            dragRef.current = null;
-          }}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          onLostPointerCapture={endDrag}
           onClickCapture={(e) => {
             // A drag that crossed the threshold must never select a tab or open delete.
             if (!suppressClickRef.current) return;
@@ -512,13 +666,15 @@ export function TopBar({
           {visibleTabs.map((s) => {
             const isActive = activeSession?.sessionId === s.sessionId;
             const isBusy = runningIds.has(s.sessionId);
+            const isDragging = draggingTabId === s.sessionId;
             const label = formatTabLabel(s, visibleTabs);
             const tooltip = [s.title, s.agentId, s.modelId].filter(Boolean).join(' · ');
             return (
               <div
                 key={s.sessionId}
+                data-session-id={s.sessionId}
                 ref={isActive ? activeTabRef : undefined}
-                className={`tab-pill-wrap${isActive ? ' active' : ''}`}
+                className={`tab-pill-wrap${isActive ? ' active' : ''}${isDragging ? ' dragging' : ''}`}
               >
                 <button
                   type="button"

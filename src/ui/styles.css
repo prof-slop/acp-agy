@@ -102,6 +102,7 @@ button:disabled {
 }
 
 .tab-strip {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -210,12 +211,6 @@ button:disabled {
 }
 .history-glyph { font-size: 12px; color: var(--fg-3); }
 .history-label { color: var(--fg-2); }
-/* #79: at narrow side-pane widths (<=440px), keep the clock glyph + chevron and tighten
-   the workspace chip so the tab strip retains room to display an entire active tab pill. */
-@media (max-width: 440px) {
-  .history-label { display: none; }
-  .ws-chip { max-width: 112px; }
-}
 
 .session-trigger {
   display: inline-flex;
@@ -259,6 +254,13 @@ button:disabled {
   border: 1px solid var(--border-2);
   max-width: 150px;
   transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+/* #79/#83: at narrow side-pane widths (<=440px), keep the clock glyph + chevron and tighten
+   the workspace chip (declared after .ws-chip so source order does not override it). */
+@media (max-width: 440px) {
+  .history-label { display: none; }
+  .ws-chip { max-width: 112px; }
 }
 
 .ws-chip:hover {
@@ -1974,6 +1976,17 @@ button:disabled {
 .tab-pill-wrap.active {
   background: var(--surface-subtle);
   border-color: var(--border-card);
+}
+/* #83: drag-to-reorder tab visual affordance. */
+.tab-strip.is-dragging,
+.tab-strip.is-dragging .tab-pill {
+  cursor: grabbing;
+}
+.tab-pill-wrap.dragging {
+  opacity: 0.72;
+  background: var(--bg-3);
+  border-color: var(--border-card);
+  cursor: grabbing;
 }
 /* The wrapper is the pill; the tab button inside it paints no second surface (#59). */
 .tab-pill-wrap > .tab-pill {
