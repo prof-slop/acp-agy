@@ -1294,6 +1294,29 @@ button:disabled {
   color: var(--fg);
 }
 
+.perm-cmd {
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+
+.perm-cmd-prompt,
+.perm-cwd {
+  color: var(--fg-3);
+}
+
+.perm-cwd,
+.perm-raw {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+
+.perm-scope-hint {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--fg-3);
+}
+
 .perm-detail {
   font-family: var(--font-mono);
   font-size: 11px;
