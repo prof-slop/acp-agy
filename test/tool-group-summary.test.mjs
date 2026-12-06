@@ -204,3 +204,28 @@ test('styles.css truncates long tool group labels with an ellipsis (#78)', () =>
   assert.match(rule, /white-space:\s*nowrap\s*;/);
   assert.match(rule, /min-width:\s*0\s*;/);
 });
+
+test('toolGroupSummary reports failures so a failed group is not just a red mark (#93)', async () => {
+  const { toolGroupSummary } = await loadToolFormat();
+
+  const oneFailed = toolGroupSummary([
+    { id: 't1', title: 'Read src/server/acp-hub.mjs', status: 'completed', toolKind: 'read', files: ['src/server/acp-hub.mjs'] },
+    { id: 't2', title: 'Edit src/ui/App.tsx', status: 'failed', toolKind: 'edit', files: ['src/ui/App.tsx'] },
+    { id: 't3', title: 'Read test/acp-hub.test.mjs', status: 'completed', toolKind: 'read', files: ['test/acp-hub.test.mjs'] },
+  ]);
+  assert.equal(oneFailed, '3 tools · 1 failed: Edit App.tsx', 'a single failure is named');
+
+  const manyFailed = toolGroupSummary([
+    { id: 't1', title: 'Edit a.ts', status: 'failed', toolKind: 'edit', files: ['a.ts'] },
+    { id: 't2', title: 'Edit b.ts', status: 'failed', toolKind: 'edit', files: ['b.ts'] },
+    { id: 't3', title: 'Read c.ts', status: 'completed', toolKind: 'read', files: ['c.ts'] },
+  ]);
+  assert.equal(manyFailed, '3 tools · 2 failed: Edit a.ts', 'several failures show the count and the first failure');
+
+  // A running tool still wins while the group is executing (#78).
+  const running = toolGroupSummary([
+    { id: 't1', title: 'Edit a.ts', status: 'failed', toolKind: 'edit', files: ['a.ts'] },
+    { id: 't2', title: 'Read c.ts', status: 'in_progress', toolKind: 'read', files: ['c.ts'] },
+  ]);
+  assert.equal(running, '2 tools · Read c.ts');
+});

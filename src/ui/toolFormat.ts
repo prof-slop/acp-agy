@@ -299,6 +299,12 @@ export function toolGroupSummary(items: ToolSummaryItem[]): string {
   const running = list.find((item) => isToolRunning(item.status));
   if (running) return `${base} · ${toolCallLabel(running)}`;
 
+  // #93: a settled group with failures leads with the failure, not a file preview.
+  const failed = list.filter((item) => String(item.status || '').toLowerCase() === 'failed');
+  if (failed.length > 0) {
+    return `${base} · ${failed.length} failed: ${middleEllipsize(toolCallLabel(failed[0]), GROUP_PREVIEW_MAX)}`;
+  }
+
   const chips: string[] = [];
   const seen = new Set<string>();
   for (const item of list) {
@@ -319,4 +325,25 @@ export function toolGroupSummary(items: ToolSummaryItem[]): string {
     preview = `${preview.slice(0, GROUP_PREVIEW_MAX - 1).trimEnd()}…`;
   }
   return `${base} · ${preview}`;
+}
+
+/** Longest non-path tool title shown on one row before the middle is elided (#96). */
+export const TOOL_TITLE_MAX = 52;
+
+/**
+ * #96: keep both ends of a long tool title (`Search "turn.accept…rc/server/dir"`)
+ * instead of letting CSS cut the tail, and flatten line breaks to stay on one row.
+ */
+export function clampToolTitle(text: string, max = TOOL_TITLE_MAX): string {
+  return middleEllipsize(String(text ?? '').replace(/[\r\n]+/g, ' '), max);
+}
+
+/** One-line peek at a collapsed thought: first non-empty line, markdown emphasis stripped (#96). */
+export function thoughtPreview(text: string | null | undefined, max = 60): string {
+  const line = String(text ?? '')
+    .split(/\r?\n/)
+    .map((l) => l.replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ').trim())
+    .find(Boolean);
+  if (!line) return '';
+  return line.length <= max ? line : `${line.slice(0, max - 1).trimEnd()}…`;
 }

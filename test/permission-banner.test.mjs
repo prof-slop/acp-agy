@@ -49,3 +49,40 @@ test('PermissionBanner wires onJumpToSession and drops inline styles (#21)', () 
   const app = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
   assert.match(app, /onJumpToSession=\{handleSelectSession\}/);
 });
+
+test('describePermissionDetail pulls the command and cwd out of JSON tool input (#95)', async () => {
+  const { describePermissionDetail } = await loadBanner();
+
+  assert.deepEqual(
+    describePermissionDetail(JSON.stringify({ command: 'npm test -- --watch=false', cwd: '/work/acp-agy' })),
+    { command: 'npm test -- --watch=false', cwd: '/work/acp-agy', raw: '' },
+  );
+  // Argv arrays are joined; `cmd` is accepted as an alias.
+  assert.equal(describePermissionDetail(JSON.stringify({ cmd: ['git', 'status', '-s'] })).command, 'git status -s');
+  // Remaining fields stay visible so nothing the agent asked for is hidden.
+  const extra = describePermissionDetail(JSON.stringify({ command: 'ls', cwd: '/x', timeout: 5000 }));
+  assert.equal(extra.command, 'ls');
+  assert.match(extra.raw, /"timeout": 5000/);
+  assert.doesNotMatch(extra.raw, /"command"/);
+  // Non-JSON or command-less input falls back to the raw text.
+  assert.deepEqual(describePermissionDetail('plain text'), { command: '', cwd: '', raw: 'plain text' });
+  assert.deepEqual(describePermissionDetail(JSON.stringify({ path: '/a/b.ts' })), { command: '', cwd: '', raw: JSON.stringify({ path: '/a/b.ts' }, null, 2) });
+  assert.deepEqual(describePermissionDetail(''), { command: '', cwd: '', raw: '' });
+});
+
+test('allowAlwaysHint states what Allow always covers and who decides (#95)', async () => {
+  const { allowAlwaysHint } = await loadBanner();
+  const options = [
+    { optionId: 'o', name: 'Allow once', kind: 'allow_once' },
+    { optionId: 'a', name: 'Allow always', kind: 'allow_always' },
+  ];
+  assert.equal(
+    allowAlwaysHint({ kind: 'execute', title: 'Run shell command: npm test', options }, 'Claude'),
+    '“Allow always” is remembered by Claude for shell commands like this one. Claude decides its exact scope.',
+  );
+  assert.equal(
+    allowAlwaysHint({ kind: 'edit', title: 'Edit a.ts', options }, 'Codex'),
+    '“Allow always” is remembered by Codex for file edits like this one. Codex decides its exact scope.',
+  );
+  assert.equal(allowAlwaysHint({ kind: 'execute', title: 'x', options: [options[0]] }, 'Claude'), '', 'no hint without an allow_always option');
+});

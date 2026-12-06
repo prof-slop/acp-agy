@@ -231,6 +231,7 @@ const app = agent({ name: 'mock-acp-agent' })
           title: 'Run shell command: npm test',
           kind: 'execute',
           status: 'pending',
+          rawInput: { command: 'npm test', cwd: '/workspace/acp-agy' },
         },
         options: [
           { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
