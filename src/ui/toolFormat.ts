@@ -299,6 +299,12 @@ export function toolGroupSummary(items: ToolSummaryItem[]): string {
   const running = list.find((item) => isToolRunning(item.status));
   if (running) return `${base} · ${toolCallLabel(running)}`;
 
+  // #93: a settled group with failures leads with the failure, not a file preview.
+  const failed = list.filter((item) => String(item.status || '').toLowerCase() === 'failed');
+  if (failed.length > 0) {
+    return `${base} · ${failed.length} failed: ${middleEllipsize(toolCallLabel(failed[0]), GROUP_PREVIEW_MAX)}`;
+  }
+
   const chips: string[] = [];
   const seen = new Set<string>();
   for (const item of list) {
