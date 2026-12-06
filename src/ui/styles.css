@@ -537,6 +537,8 @@ button:disabled {
   background: var(--danger-bg);
 }
 
+.error-banner-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; }
+
 /* Transcript */
 .transcript-wrap {
   position: relative;
@@ -1109,6 +1111,9 @@ button:disabled {
 }
 
 .error-inline {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   padding: 7px 10px;
   border-radius: 8px;
   background: var(--danger-bg);
@@ -1117,6 +1122,9 @@ button:disabled {
   font-size: 12px;
 }
 
+.error-recovery { display: flex; flex-wrap: wrap; gap: 6px; }
+.error-recovery-btn { padding: 2px 8px; border-radius: 5px; font-size: 11px; line-height: 1.4; color: var(--danger); background: var(--bg); border: 1px solid var(--danger-border); cursor: pointer; }
+.error-recovery-btn:hover { background: var(--danger-bg); }
 /* Permission Banner */
 .perm-banner {
   flex: 0 0 auto;

@@ -543,6 +543,64 @@ test('probeAgent closes temporary ACP probe sessions instead of leaking them (#4
   }
 });
 
+test('probeAgent with force=true closes existing connection and spawns a fresh agent (#73)', async () => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'acp-probe-force-'));
+  const repoA = path.join(dataDir, 'repo-a');
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(repoA, { recursive: true });
+  writeFileSync(
+    path.join(dataDir, 'agents.json'),
+    JSON.stringify({
+      agents: [{ id: 'mock-a', name: 'Mock A', command: process.execPath, args: [path.resolve('test/mock-acp-agent.mjs')] }],
+    }),
+  );
+  const prefsStore = createPrefsStore(dataDir);
+  const workspaceStore = createWorkspaceStore(dataDir, prefsStore, repoA);
+  const sessionStore = createSessionStore(dataDir);
+  const agentRegistry = createAgentRegistry({ pluginRoot: path.resolve('.'), dataDir });
+  const eventBus = createEventBus();
+  const { AcpConnection } = await import('../src/server/acp-connection.mjs');
+
+  let spawnCount = 0;
+  let closeCount = 0;
+  const hub = createAcpHub({
+    prefsStore,
+    workspaceStore,
+    sessionStore,
+    agentRegistry,
+    eventBus,
+    connectionFactory: (opts) => {
+      spawnCount += 1;
+      const conn = new AcpConnection(opts);
+      const origClose = conn.close.bind(conn);
+      conn.close = () => {
+        closeCount += 1;
+        return origClose();
+      };
+      return conn;
+    },
+  });
+
+  try {
+    const first = await hub.probeAgent('mock-a', repoA);
+    assert.equal(first.status, 'available');
+    assert.equal(spawnCount, 1);
+
+    // Without force, probeAgent serves the cached probe without respawning.
+    await hub.probeAgent('mock-a', repoA);
+    assert.equal(spawnCount, 1);
+
+    // With force=true, probeAgent tears down the existing connection and spawns a new one.
+    const restarted = await hub.probeAgent('mock-a', repoA, { force: true });
+    assert.equal(restarted.status, 'available');
+    assert.equal(closeCount, 1, 'Expected existing connection to be closed on forced restart');
+    assert.equal(spawnCount, 2, 'Expected a fresh agent connection to be spawned on forced restart');
+  } finally {
+    hub.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('deleteSession prunes lastTurnResults so waitForTurn no longer returns deleted session results (#10)', async () => {
   const ctx = makeTestEnv();
   try {

@@ -143,6 +143,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
           properties: {
             agentId: { type: 'string' },
             cwd: { type: 'string' },
+            force: { type: 'boolean' },
           },
           required: ['agentId'],
         },
@@ -492,7 +493,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       }
 
       if (name === 'acp_agent_probe') {
-        const data = await hub.probeAgent(args.agentId, args.cwd);
+        const data = await hub.probeAgent(args.agentId, args.cwd, { force: Boolean(args.force) });
         return {
           content: [{ type: 'text', text: `Probed ${data.agentId} (${data.status}).` }],
           structuredContent: data,

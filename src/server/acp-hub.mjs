@@ -621,7 +621,7 @@ export function createAcpHub({
     return conn;
   }
 
-  async function probeAgent(agentId, cwd) {
+  async function probeAgent(agentId, cwd, { force = false } = {}) {
     const agent = agentRegistry.getAgent(agentId);
     if (!agent) throw new Error(`Unknown agent: ${agentId}`);
     if (agent.status !== 'available') {
@@ -636,8 +636,20 @@ export function createAcpHub({
         commands: [],
       };
     }
+    if (force) {
+      const existing = connections.get(agentId);
+      if (existing) {
+        connections.delete(agentId);
+        try {
+          existing.close();
+        } catch {
+          // Best-effort teardown before re-spawning the agent.
+        }
+      }
+      agentMetaCache.delete(agentId);
+    }
     const cached = agentMetaCache.get(agentId);
-    if (cached && cached.probed) {
+    if (!force && cached && cached.probed) {
       return {
         agentId,
         status: 'available',

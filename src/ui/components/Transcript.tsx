@@ -23,6 +23,9 @@ interface TranscriptProps {
   /** #46: chips shown in the empty state; clicking inserts text into the composer. */
   starterChips?: StarterChip[];
   onPickStarter?: (text: string) => void;
+  /** #73: crash-recovery controls rendered on the latest inline error row. */
+  onRetry?: () => void;
+  onRestart?: () => void;
 }
 
 type RenderBlock =
@@ -450,8 +453,34 @@ export const ThoughtRow = memo(function ThoughtRow({ item }: { item: TranscriptI
   );
 });
 
-const ErrorRow = memo(function ErrorRow({ item }: { item: TranscriptItem }) {
-  return <div className="error-inline">{item.text}</div>;
+export const ErrorRow = memo(function ErrorRow({
+  item,
+  onRetry,
+  onRestart,
+}: {
+  item: TranscriptItem;
+  onRetry?: () => void;
+  onRestart?: () => void;
+}) {
+  return (
+    <div className="error-inline">
+      <div>{item.text}</div>
+      {(onRetry || onRestart) && (
+        <div className="error-recovery">
+          {onRetry && (
+            <button type="button" className="error-recovery-btn" onClick={onRetry}>
+              Retry
+            </button>
+          )}
+          {onRestart && (
+            <button type="button" className="error-recovery-btn" onClick={onRestart}>
+              Restart agent
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
 });
 
 const AssistantRow = memo(function AssistantRow({
@@ -536,6 +565,8 @@ export function Transcript({
   sessionKey,
   starterChips,
   onPickStarter,
+  onRetry,
+  onRestart,
 }: TranscriptProps) {
   const scrollRef = useRef<HTMLElement | null>(null);
   const stickyRef = useRef(true);
@@ -741,6 +772,11 @@ export function Transcript({
   }
 
   const blocks = groupItems(items);
+  // #73: recovery controls attach to the transcript's latest error row only.
+  let lastErrorId: string | null = null;
+  for (const it of items) {
+    if (it.kind === 'error') lastErrorId = it.id;
+  }
   // Attribution sits above the first reply of each turn; duration comes from the turn's last reply.
   const modelName = (id?: string | null) => (id ? models?.find((m) => m.id === id)?.name : undefined);
   const firstReplyByTurn = new Map<string, string>();
@@ -784,7 +820,17 @@ export function Transcript({
           const item = block.item;
           if (item.kind === 'user') return <UserRow key={item.id} item={item} />;
           if (item.kind === 'thought') return <ThoughtRow key={item.id} item={item} />;
-          if (item.kind === 'error') return <ErrorRow key={item.id} item={item} />;
+          if (item.kind === 'error') {
+            const latest = item.id === lastErrorId;
+            return (
+              <ErrorRow
+                key={item.id}
+                item={item}
+                onRetry={latest ? onRetry : undefined}
+                onRestart={latest ? onRestart : undefined}
+              />
+            );
+          }
           const turnKey = item.turnId || item.id;
           let attribution: string | undefined;
           if (firstReplyByTurn.get(turnKey) === item.id) {
