@@ -122,12 +122,71 @@ export function applyWheelToStrip(
   return true;
 }
 
+/** A tab's horizontal extent in strip-content coordinates (scroll offset included). */
+export interface TabSlot {
+  left: number;
+  right: number;
+}
+
 export interface StripDrag {
   mode?: 'reorder' | 'scroll';
   sessionId?: string;
   startX: number;
   startScrollLeft: number;
   dragging: boolean;
+  /** #86: tab slots measured once at pointer-down, before any sibling slides. */
+  slots?: TabSlot[];
+  fromIndex?: number;
+  /** Latest rendered drag state; read on drop so stale closures never commit old data. */
+  view?: TabDragView;
+}
+
+/** #86: what the strip renders while a tab is being dragged. */
+export interface TabDragView {
+  sessionId: string;
+  fromIndex: number;
+  targetIndex: number;
+  /** Dragged tab offset from its own slot, in px. */
+  offset: number;
+  /** How far siblings slide to open the gap: dragged width + strip gap. */
+  shift: number;
+}
+
+/** #86: keep the dragged tab inside the row of tabs. */
+export function clampDragOffset(offset: number, slots: TabSlot[], fromIndex: number): number {
+  const from = slots[fromIndex];
+  if (!from || slots.length === 0) return 0;
+  const min = slots[0].left - from.left;
+  const max = slots[slots.length - 1].right - from.right;
+  return Math.max(min, Math.min(max, offset));
+}
+
+/** #86: px a sibling slides so the dragged tab has a gap at `targetIndex`. */
+export function siblingShift(index: number, view: Pick<TabDragView, 'fromIndex' | 'targetIndex' | 'shift'>): number {
+  const { fromIndex, targetIndex, shift } = view;
+  if (index === fromIndex) return 0;
+  if (targetIndex > fromIndex && index > fromIndex && index <= targetIndex) return -shift;
+  if (targetIndex < fromIndex && index < fromIndex && index >= targetIndex) return shift;
+  return 0;
+}
+
+/**
+ * #86: where the dropped tab is drawn, relative to its new layout slot, so it can glide
+ * into place instead of snapping there.
+ */
+export function dropSettleOffset(slots: TabSlot[], fromIndex: number, targetIndex: number, offset: number): number {
+  const from = slots[fromIndex];
+  const target = slots[targetIndex];
+  if (!from || !target) return 0;
+  const width = from.right - from.left;
+  const newLeft = targetIndex > fromIndex ? target.right - width : targetIndex < fromIndex ? target.left : from.left;
+  return from.left + offset - newLeft;
+}
+
+function nextFrame(fn: () => void): void {
+  const raf = (globalThis as { requestAnimationFrame?: (cb: () => void) => number }).requestAnimationFrame;
+  if (typeof raf === 'function') raf(fn);
+  else setTimeout(fn, 16);
 }
 
 /** New scrollLeft for a pointer drag, or null while the pointer is still a plain click (#81). */
@@ -328,7 +387,9 @@ export function TopBar({
   const stripRef = useRef<HTMLDivElement | null>(null);
   const [overflow, setOverflow] = useState({ canScrollLeft: false, canScrollRight: false });
   const [tabOrder, setTabOrder] = useState<string[]>(loadTabOrder);
-  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
+  const [dragView, setDragView] = useState<TabDragView | null>(null);
+  // #86: the dropped tab's leftover offset; drawn for one frame, then animated to 0.
+  const [settle, setSettle] = useState<{ sessionId: string; offset: number } | null>(null);
   const dragRef = useRef<StripDrag | null>(null);
   const suppressClickRef = useRef(false);
   const visibleIdsRef = useRef<string[]>([]);
@@ -543,10 +604,22 @@ export function TopBar({
     });
   };
 
-  const endDrag = () => {
-    const wasDragging = Boolean(dragRef.current?.dragging);
+  // #86: the order is committed once, on drop. `commit: false` (pointer cancel) snaps back.
+  const endDrag = (commit = true) => {
+    const drag = dragRef.current;
+    const wasDragging = Boolean(drag?.dragging);
     dragRef.current = null;
-    setDraggingTabId(null);
+    const view = drag?.view ?? null;
+    setDragView(null);
+    if (wasDragging && commit && view && drag?.slots && view.targetIndex !== view.fromIndex) {
+      reorderVisibleTabs(view.sessionId, view.targetIndex);
+      // The settle frame turns transitions off while the DOM reorders, so siblings whose
+      // shift becomes real layout don't animate backwards. The dropped tab is drawn at its
+      // drop position for that frame, then glides into its slot.
+      const offset = dropSettleOffset(drag.slots, view.fromIndex, view.targetIndex, view.offset);
+      setSettle({ sessionId: view.sessionId, offset: prefersReducedMotion() ? 0 : offset });
+      nextFrame(() => nextFrame(() => setSettle(null)));
+    }
     if (wasDragging) {
       // Clear click suppression after the trailing click tick so releasing outside
       // the strip can never swallow the next real click (#83).
@@ -572,7 +645,7 @@ export function TopBar({
         )}
         <div
           ref={stripRef}
-          className={`tab-strip${overflow.canScrollLeft ? ' has-overflow-left' : ''}${overflow.canScrollRight ? ' has-overflow-right' : ''}${draggingTabId ? ' is-dragging' : ''}`}
+          className={`tab-strip${overflow.canScrollLeft ? ' has-overflow-left' : ''}${overflow.canScrollRight ? ' has-overflow-right' : ''}${dragView ? ' is-dragging' : ''}${settle ? ' is-settling' : ''}`}
           role="tablist"
           aria-label="Conversation tabs"
           onKeyDown={(e) => {
@@ -613,39 +686,61 @@ export function TopBar({
             if (!drag) return;
             // Primary button released outside the strip: stop tracking.
             if (!(e.buttons & 1)) {
-              endDrag();
+              endDrag(true);
               return;
             }
             if (drag.mode === 'reorder' && drag.sessionId) {
+              const strip = e.currentTarget;
               if (!drag.dragging && Math.abs(e.clientX - drag.startX) <= DRAG_THRESHOLD_PX) return;
               if (!drag.dragging) {
+                // #86: measure every tab once, before siblings start sliding, in content
+                // coordinates so auto-scroll during the drag does not skew the math.
+                const wraps = Array.from(strip.querySelectorAll<HTMLElement>('.tab-pill-wrap[data-session-id]'));
+                const fromIndex = wraps.findIndex((w) => w.getAttribute('data-session-id') === drag.sessionId);
+                if (fromIndex < 0) return;
+                const base = (strip.getBoundingClientRect?.().left ?? 0) - strip.scrollLeft;
+                drag.slots = wraps.map((w) => {
+                  const r = w.getBoundingClientRect();
+                  return { left: r.left - base, right: r.right - base };
+                });
+                drag.fromIndex = fromIndex;
                 drag.dragging = true;
                 suppressClickRef.current = true;
                 userSlidRef.current = true;
-                setDraggingTabId(drag.sessionId);
-                e.currentTarget.setPointerCapture?.(e.pointerId);
+                setSettle(null);
+                strip.setPointerCapture?.(e.pointerId);
               }
-              const wraps = Array.from(
-                e.currentTarget.querySelectorAll<HTMLElement>('.tab-pill-wrap[data-session-id]'),
-              );
-              const domIds = wraps.map((w) => w.getAttribute('data-session-id') || '');
-              const fromIndex = domIds.indexOf(drag.sessionId);
-              if (fromIndex >= 0) {
-                const rects = wraps.map((w) => w.getBoundingClientRect());
-                const targetIndex = tabDropIndex(rects, e.clientX, fromIndex);
-                if (targetIndex !== fromIndex) {
-                  reorderVisibleTabs(drag.sessionId, targetIndex);
-                }
-              }
+              const slots = drag.slots!;
+              const fromIndex = drag.fromIndex!;
               // Auto-scroll gently near strip edges when dragging across an overflowing strip.
-              if (e.currentTarget.scrollWidth > e.currentTarget.clientWidth + 1) {
-                const stripRect = e.currentTarget.getBoundingClientRect();
+              if (strip.scrollWidth > strip.clientWidth + 1) {
+                const stripRect = strip.getBoundingClientRect();
                 if (e.clientX < stripRect.left + 20) {
-                  e.currentTarget.scrollTo?.({ left: e.currentTarget.scrollLeft - 12, behavior: 'instant' });
+                  strip.scrollTo?.({ left: strip.scrollLeft - 12, behavior: 'instant' });
                 } else if (e.clientX > stripRect.right - 20) {
-                  e.currentTarget.scrollTo?.({ left: e.currentTarget.scrollLeft + 12, behavior: 'instant' });
+                  strip.scrollTo?.({ left: strip.scrollLeft + 12, behavior: 'instant' });
                 }
               }
+              const from = slots[fromIndex];
+              const offset = clampDragOffset(
+                e.clientX - drag.startX + (strip.scrollLeft - drag.startScrollLeft),
+                slots,
+                fromIndex,
+              );
+              // The pointer picks the slot (crossing a neighbour's midpoint), so the gap that
+              // opens is always under the cursor, whatever the tab widths.
+              const pointerX = e.clientX - (strip.getBoundingClientRect?.().left ?? 0) + strip.scrollLeft;
+              const targetIndex = tabDropIndex(slots, pointerX, fromIndex);
+              const gap = slots.length > 1 ? Math.max(0, slots[1].left - slots[0].right) : 0;
+              const view: TabDragView = {
+                sessionId: drag.sessionId,
+                fromIndex,
+                targetIndex,
+                offset,
+                shift: from.right - from.left + gap,
+              };
+              drag.view = view;
+              setDragView(view);
               return;
             }
             if (e.currentTarget.scrollWidth <= e.currentTarget.clientWidth + 1) return;
@@ -660,9 +755,9 @@ export function TopBar({
             // Instant: a drag must follow the pointer 1:1, not chase a CSS smooth scroll.
             e.currentTarget.scrollTo?.({ left: next, behavior: 'instant' });
           }}
-          onPointerUp={endDrag}
-          onPointerCancel={endDrag}
-          onLostPointerCapture={endDrag}
+          onPointerUp={() => endDrag(true)}
+          onPointerCancel={() => endDrag(false)}
+          onLostPointerCapture={() => endDrag(true)}
           onClickCapture={(e) => {
             // A drag that crossed the threshold must never select a tab or open delete.
             if (!suppressClickRef.current) return;
@@ -671,18 +766,28 @@ export function TopBar({
             e.stopPropagation();
           }}
         >
-          {visibleTabs.map((s) => {
+          {visibleTabs.map((s, index) => {
             const isActive = activeSession?.sessionId === s.sessionId;
             const isBusy = runningIds.has(s.sessionId);
-            const isDragging = draggingTabId === s.sessionId;
+            const isDragging = dragView?.sessionId === s.sessionId;
+            const isSettling = settle?.sessionId === s.sessionId;
             const label = formatTabLabel(s, visibleTabs);
             const tooltip = [s.title, s.agentId, s.modelId].filter(Boolean).join(' · ');
+            // #86: dragged tab follows the pointer; siblings slide aside to show the drop gap.
+            const tx = isDragging
+              ? dragView!.offset
+              : isSettling
+                ? settle!.offset
+                : dragView
+                  ? siblingShift(index, dragView)
+                  : 0;
             return (
               <div
                 key={s.sessionId}
                 data-session-id={s.sessionId}
                 ref={isActive ? activeTabRef : undefined}
                 className={`tab-pill-wrap${isActive ? ' active' : ''}${isDragging ? ' dragging' : ''}`}
+                style={tx ? { transform: `translateX(${tx}px)` } : undefined}
               >
                 <button
                   type="button"

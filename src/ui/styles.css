@@ -199,6 +199,40 @@ button:disabled {
   font-size: 14px;
 }
 
+/* #83/#86: drag-to-reorder. The dragged tab follows the pointer (no transition) and sits
+   above its neighbours; siblings slide aside to open the drop gap. Selectors are
+   strip-qualified so the later .tab-pill-wrap :hover/.active rules cannot override them. */
+.tab-strip .tab-pill-wrap {
+  position: relative;
+  transition: transform 0.16s cubic-bezier(0.2, 0, 0, 1);
+}
+.tab-strip.is-dragging,
+.tab-strip.is-dragging .tab-pill {
+  cursor: grabbing;
+}
+.tab-strip.is-dragging .tab-close-btn {
+  pointer-events: none;
+}
+.tab-strip.is-dragging .tab-pill-wrap.dragging {
+  z-index: 1;
+  transition: none;
+  background: var(--surface-subtle);
+  border-color: var(--accent);
+  cursor: grabbing;
+}
+.tab-strip.is-dragging .tab-pill-wrap.dragging .tab-close-btn {
+  opacity: 0;
+}
+/* One frame while the DOM reorders on drop: no sibling may animate. */
+.tab-strip.is-settling .tab-pill-wrap {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tab-strip .tab-pill-wrap {
+    transition: none;
+  }
+}
+
 /* #79: a labelled trigger is easier to find than a bare chevron; stays inside the 36px bar.
    Compound selector beats the later .icon-btn { width: 26px } rule so content never overflows onto +. */
 .icon-btn.history-trigger {
@@ -1976,17 +2010,6 @@ button:disabled {
 .tab-pill-wrap.active {
   background: var(--surface-subtle);
   border-color: var(--border-card);
-}
-/* #83: drag-to-reorder tab visual affordance. */
-.tab-strip.is-dragging,
-.tab-strip.is-dragging .tab-pill {
-  cursor: grabbing;
-}
-.tab-pill-wrap.dragging {
-  opacity: 0.72;
-  background: var(--bg-3);
-  border-color: var(--border-card);
-  cursor: grabbing;
 }
 /* The wrapper is the pill; the tab button inside it paints no second surface (#59). */
 .tab-pill-wrap > .tab-pill {

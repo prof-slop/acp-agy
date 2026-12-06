@@ -242,3 +242,156 @@ test('dragging two tabs of the same model preserves their stable labels so [Deep
   const after = [ds2, ds1];
   assert.deepEqual(after.map((s) => mod.formatTabLabel(s, after)), ['DeepSeek · 2', 'DeepSeek']);
 });
+
+test('drag helpers: clamp, sibling shift and drop settle offset (#86)', async () => {
+  const mod = await loadTopBarModule();
+  const slots = [
+    { left: 0, right: 80 },
+    { left: 84, right: 164 },
+    { left: 168, right: 248 },
+  ];
+  // The dragged tab cannot leave the row of tabs.
+  assert.equal(mod.clampDragOffset(500, slots, 0), 168);
+  assert.equal(mod.clampDragOffset(-500, slots, 2), -168);
+  assert.equal(mod.clampDragOffset(30, slots, 1), 30);
+
+  // Moving tab 0 to slot 2: tabs 1 and 2 slide left by width + gap; nothing else moves.
+  const right = { fromIndex: 0, targetIndex: 2, shift: 84 };
+  assert.deepEqual([0, 1, 2].map((i) => mod.siblingShift(i, right)), [0, -84, -84]);
+  // Moving tab 2 to slot 1: only tab 1 slides right.
+  const left = { fromIndex: 2, targetIndex: 1, shift: 84 };
+  assert.deepEqual([0, 1, 2].map((i) => mod.siblingShift(i, left)), [0, 84, 0]);
+
+  // Dropped 160px right into slot 2 (new left 168): drawn 8px short, then glides home.
+  assert.equal(mod.dropSettleOffset(slots, 0, 2, 160), -8);
+  assert.equal(mod.dropSettleOffset(slots, 2, 0, -168), 0);
+  assert.equal(mod.dropSettleOffset(slots, 1, 1, 12), 12, 'no move: glide back from where it was');
+});
+
+function mountTopBar(mod, props) {
+  const refs = [];
+  const states = [];
+  let cursor = { ref: 0, state: 0 };
+  mod.__setHarness({
+    useRef(init) {
+      const i = cursor.ref++;
+      if (!(i in refs)) refs[i] = { current: init };
+      return refs[i];
+    },
+    useState(init) {
+      const i = cursor.state++;
+      if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+      const set = (val) => {
+        states[i] = typeof val === 'function' ? val(states[i]) : val;
+      };
+      return [states[i], set];
+    },
+    useEffect() {},
+  });
+  return () => {
+    cursor = { ref: 0, state: 0 };
+    return mod.TopBar(props);
+  };
+}
+
+function findAll(node, pred, out = []) {
+  if (!node || typeof node !== 'object') return out;
+  if (Array.isArray(node)) {
+    for (const c of node) findAll(c, pred, out);
+    return out;
+  }
+  if (pred(node)) out.push(node);
+  if (node.props?.children !== undefined) findAll(node.props.children, pred, out);
+  return out;
+}
+
+function threeTabFixture(mod) {
+  const mk = (id, n) => ({ sessionId: id, conversationId: 'c1', createdAt: n, updatedAt: n, agentId: 'claude', modelId: `m${n}`, title: `Tab ${n}` });
+  const tabs = [mk('a', 1), mk('b', 2), mk('c', 3)];
+  const render = mountTopBar(mod, {
+    sessions: tabs,
+    activeSession: tabs[0],
+    workspace: { cwd: '/repo', workspacePaths: ['/repo'], conversationId: 'c1', pinned: false, autoSynced: false, hookCwd: null, recentWorkspaces: [], updatedAt: null },
+    backgroundRuns: [],
+    onSelectSession: () => {},
+    onNewSession: () => {},
+    onDeleteSession: () => {},
+    onPinWorkspace: () => {},
+    onFollowActiveWorkspace: () => {},
+  });
+  const rects = { a: [0, 80], b: [84, 164], c: [168, 248] };
+  const fakeWraps = ['a', 'b', 'c'].map((id) => ({
+    getAttribute: (k) => (k === 'data-session-id' ? id : null),
+    getBoundingClientRect: () => ({ left: rects[id][0], right: rects[id][1] }),
+  }));
+  const stripEl = {
+    scrollLeft: 0,
+    scrollWidth: 248,
+    clientWidth: 400,
+    setPointerCapture() {},
+    getBoundingClientRect: () => ({ left: 0, right: 400 }),
+    querySelectorAll: () => fakeWraps,
+  };
+  const strip = () => findAll(render(), (n) => n.props?.role === 'tablist')[0];
+  const wraps = () => findAll(render(), (n) => String(n.props?.className || '').includes('tab-pill-wrap'));
+  return { render, strip, wraps, stripEl, fakeWraps };
+}
+
+test('dragged tab follows the pointer and siblings slide aside; order commits only on drop (#86)', async () => {
+  const mod = await loadTopBarModule();
+  const fx = threeTabFixture(mod);
+  const s = fx.strip();
+  s.props.onPointerDown({
+    button: 0,
+    isPrimary: true,
+    clientX: 40,
+    target: { closest: (sel) => (sel === '.tab-pill-wrap' ? fx.fakeWraps[0] : null) },
+    currentTarget: fx.stripEl,
+  });
+  s.props.onPointerMove({ buttons: 1, pointerId: 1, clientX: 140, currentTarget: fx.stripEl });
+
+  // Mid-drag: order unchanged, dragged tab translated by the pointer delta, tab b shifted left.
+  let wraps = fx.wraps();
+  assert.deepEqual(wraps.map((w) => w.props['data-session-id']), ['a', 'b', 'c']);
+  assert.match(wraps[0].props.className, /\bdragging\b/);
+  assert.equal(wraps[0].props.style?.transform, 'translateX(100px)');
+  assert.equal(wraps[1].props.style?.transform, 'translateX(-84px)');
+  assert.equal(wraps[2].props.style, undefined);
+  assert.match(fx.strip().props.className, /\bis-dragging\b/);
+
+  // Drop: order commits, and the strip enters the one-frame settle state.
+  fx.strip().props.onPointerUp();
+  wraps = fx.wraps();
+  assert.deepEqual(wraps.map((w) => w.props['data-session-id']), ['b', 'a', 'c']);
+  assert.match(fx.strip().props.className, /\bis-settling\b/);
+  assert.doesNotMatch(fx.strip().props.className, /\bis-dragging\b/);
+  // Dropped 100px right into slot 1 (new left 84): drawn 16px right of its slot, then glides home.
+  assert.equal(wraps[1].props.style?.transform, 'translateX(16px)');
+  assert.equal(wraps[0].props.style, undefined, 'siblings carry no leftover shift after drop');
+
+  // The settle frame clears itself.
+  await new Promise((r) => setTimeout(r, 60));
+  assert.doesNotMatch(fx.strip().props.className, /\bis-settling\b/);
+  assert.equal(fx.wraps()[1].props.style, undefined);
+});
+
+test('pointer cancel mid-drag snaps back without reordering (#86)', async () => {
+  const mod = await loadTopBarModule();
+  const fx = threeTabFixture(mod);
+  const s = fx.strip();
+  s.props.onPointerDown({
+    button: 0,
+    isPrimary: true,
+    clientX: 200,
+    target: { closest: (sel) => (sel === '.tab-pill-wrap' ? fx.fakeWraps[2] : null) },
+    currentTarget: fx.stripEl,
+  });
+  s.props.onPointerMove({ buttons: 1, pointerId: 1, clientX: 20, currentTarget: fx.stripEl });
+  assert.equal(fx.wraps()[0].props.style?.transform, 'translateX(84px)', 'tab a slides right to make room');
+
+  fx.strip().props.onPointerCancel();
+  const wraps = fx.wraps();
+  assert.deepEqual(wraps.map((w) => w.props['data-session-id']), ['a', 'b', 'c']);
+  assert.ok(wraps.every((w) => w.props.style === undefined));
+  assert.doesNotMatch(fx.strip().props.className, /\bis-dragging\b|\bis-settling\b/);
+});
