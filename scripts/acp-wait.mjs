@@ -6,19 +6,24 @@ import { fileURLToPath } from 'node:url';
 const shellQuote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;
 
 const TERMINAL_STATUSES = new Set(['completed', 'cancelled', 'error', 'server_exited']);
+const BATCH_TERMINAL_STATUSES = new Set(['completed', 'partial_error', 'cancelled', 'error', 'server_exited']);
+const isBatchState = (s) => Boolean(s && typeof s.batchId === 'string' && s.batchId.length > 0);
 // #69: a forced-terminal state (e.g. headless-blocked needs_permission) carries
 // `terminal: true` and must be treated as final even though its status is not
-// one of the four terminal statuses.
-const isTerminalState = (s) => TERMINAL_STATUSES.has(s?.status) || s?.terminal === true;
+// one of the terminal statuses.
+const isTerminalState = (s) =>
+  s?.terminal === true || (isBatchState(s) ? BATCH_TERMINAL_STATUSES.has(s?.status) : TERMINAL_STATUSES.has(s?.status));
 
 export function parseWaitArgs(argv) {
   const out = { file: null, afterSeq: 0, timeoutSec: 0, pollMs: 2000 };
   for (let i = 0; i < argv.length; i += 1) {
     const key = argv[i];
-    if (!['--file', '--after-seq', '--timeout', '--poll-ms'].includes(key)) throw new Error(`Unknown option: ${key}`);
+    if (!['--file', '--state-file', '--batch-file', '--after-seq', '--timeout', '--poll-ms'].includes(key)) {
+      throw new Error(`Unknown option: ${key}`);
+    }
     const value = argv[++i];
     if (value === undefined) throw new Error(`Missing value for ${key}`);
-    if (key === '--file') out.file = value;
+    if (key === '--file' || key === '--state-file' || key === '--batch-file') out.file = value;
     else if (key === '--after-seq') out.afterSeq = Number(value);
     else if (key === '--timeout') out.timeoutSec = Number(value);
     else out.pollMs = Number(value);
@@ -47,16 +52,31 @@ export function waitForTurnState({ file, afterSeq = 0, timeoutSec = 0, pollMs = 
       if (timeoutTimer) clearTimeout(timeoutTimer);
       resolve({ state, code });
     };
-    const finishTerminal = (s) => finish(
-      { ...(s.result || s), pid: s.pid, instanceId: s.instanceId, sessionId: s.sessionId, turnId: s.turnId, seq: s.seq, status: s.status },
-      s.status === 'completed' ? 0 : 1,
-    );
+    const finishTerminal = (s) => {
+      if (isBatchState(s)) {
+        const code = s.status === 'completed' || s.status === 'partial_error' ? 0 : 1;
+        finish({ ...s, stateFile: file }, code);
+        return;
+      }
+      finish(
+        { ...(s.result || s), pid: s.pid, instanceId: s.instanceId, sessionId: s.sessionId, turnId: s.turnId, seq: s.seq, status: s.status },
+        s.status === 'completed' ? 0 : 1,
+      );
+    };
+    const finishDeadPid = (s) => {
+      if (isBatchState(s)) {
+        finish({ batchId: s.batchId, status: 'server_exited', reason: 'process_exited', pid: Number(s.pid), instanceId: s.instanceId, seq: s.seq, tasks: s.tasks || [] }, 1);
+        return;
+      }
+      finish({ status: 'server_exited', reason: 'process_exited', pid: Number(s.pid), instanceId: s.instanceId, sessionId: s.sessionId, turnId: s.turnId, seq: s.seq }, 1);
+    };
+    const timeoutCode = () => (isBatchState(lastState) ? 1 : 124);
     const check = (checkLiveness = false) => {
       try {
         lastState = JSON.parse(read(file, 'utf8'));
       } catch {
         if (timeoutSec > 0 && now() - started >= timeoutSec * 1000) {
-          finish({ status: 'timeout', currentStatus: lastState?.status || 'unknown' }, 124);
+          finish({ status: 'timeout', currentStatus: lastState?.status || 'unknown' }, timeoutCode());
         }
         return;
       }
@@ -67,9 +87,23 @@ export function waitForTurnState({ file, afterSeq = 0, timeoutSec = 0, pollMs = 
         finishTerminal(s);
         return;
       }
-      if (s.status === 'needs_permission' && Number(s.seq) > afterSeq) {
+      const permissionSeq = Number(s.lastPermissionSeq ?? s.seq);
+      if (s.status === 'needs_permission' && permissionSeq > afterSeq) {
         const script = fileURLToPath(import.meta.url);
         const waitCmd = `node ${shellQuote(script)} --file ${shellQuote(file)} --after-seq ${s.seq}`;
+        if (isBatchState(s)) {
+          const pendingPermissions = (s.tasks || [])
+            .filter((t) => t.status === 'needs_permission' && t.pendingPermission)
+            .map((t) => ({
+              index: t.index,
+              taskId: t.taskId,
+              sessionId: t.sessionId,
+              turnId: t.turnId,
+              permission: t.pendingPermission,
+            }));
+          finish({ ...s, afterSeq: s.seq, stateFile: file, waitCmd, pendingPermissions }, 2);
+          return;
+        }
         finish({ status: s.status, seq: s.seq, pid: s.pid, instanceId: s.instanceId, sessionId: s.sessionId, turnId: s.turnId, stateFile: file, waitCmd, permission: s.permission, summary: s.summary }, 2);
         return;
       }
@@ -80,19 +114,19 @@ export function waitForTurnState({ file, afterSeq = 0, timeoutSec = 0, pollMs = 
             try { lastState = JSON.parse(read(file, 'utf8')); } catch {
               // The PID is confirmed dead: an unreadable vanished state file must
               // finish the waiter instead of hanging it forever (#69).
-              finish({ status: 'server_exited', reason: 'process_exited', pid: Number(s.pid), instanceId: s.instanceId, sessionId: s.sessionId, turnId: s.turnId, seq: s.seq }, 1);
+              finishDeadPid(s);
               return;
             }
             if (isTerminalState(lastState)) {
               finishTerminal(lastState);
               return;
             }
-            finish({ status: 'server_exited', reason: 'process_exited', pid: Number(s.pid), instanceId: s.instanceId, sessionId: s.sessionId, turnId: s.turnId, seq: s.seq }, 1);
+            finishDeadPid(lastState);
           }
         }
       }
       if (timeoutSec > 0 && now() - started >= timeoutSec * 1000) {
-        finish({ ...(lastState || {}), status: 'timeout', currentStatus: lastState?.status || 'unknown' }, 124);
+        finish({ ...(lastState || {}), status: 'timeout', currentStatus: lastState?.status || 'unknown' }, timeoutCode());
       }
     };
     try {

@@ -123,6 +123,52 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
           },
         },
       },
+      {
+        name: 'acp_run_set',
+        title: 'Run Parallel ACP Run-Set',
+        description:
+          'Launch an explicit parallel Run-Set of up to 3 concurrent ACP tasks, each in its own isolated git worktree (branch acp/<sessionId>) and dedicated agent process. Extra tasks queue and drain automatically as slots finish.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            tasks: {
+              type: 'array',
+              minItems: 1,
+              description: 'Explicit list of tasks to execute in isolated git worktrees (no automatic task splitting).',
+              items: {
+                type: 'object',
+                properties: {
+                  prompt: { type: 'string', description: 'Prompt or task for this isolated worker.' },
+                  agent: { type: 'string', description: 'Optional agent ID override.' },
+                  model: { type: 'string', description: 'Optional model ID override.' },
+                  mode: { type: 'string', description: 'Optional mode override (ask, auto, plan, or raw agent mode ID).' },
+                  title: { type: 'string', description: 'Optional explicit tab title.' },
+                  label: { type: 'string', description: 'Optional short label for the tab title (swarm:<n> — <label>).' },
+                },
+                required: ['prompt'],
+              },
+            },
+            baseRef: { type: 'string', description: 'Optional git ref (branch, tag, or commit) to base every worktree on (defaults to HEAD).' },
+            maxParallel: { type: 'number', description: 'Maximum concurrent tasks (capped at 3, default 3). Extra tasks stay queued until a slot finishes.' },
+            cwd: { type: 'string', description: 'Optional git repository working directory override.' },
+            waitSec: { type: 'number', description: 'Optional bounded wait window in seconds (default 0 for immediate fire-and-return with waitCmd).' },
+          },
+          required: ['tasks'],
+        },
+      },
+      {
+        name: 'acp_run_set_status',
+        title: 'Get ACP Run-Set Status',
+        description:
+          'Return aggregate status for a parallel Run-Set batch, including per-task status, branch, worktreePath, bounded summary, and waiter command while running.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            batchId: { type: 'string', description: 'Batch ID returned by acp_run_set.' },
+          },
+          required: ['batchId'],
+        },
+      },
 
       // --- App-only tools ---
       {
@@ -533,6 +579,47 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         return {
           content: [{ type: 'text', text }],
           structuredContent: data,
+        };
+      }
+
+      if (name === 'acp_run_set') {
+        const result = await hub.startRunSet(args);
+        if (result.status === 'error' && !result.batchId) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: result.error || 'Failed to start Run-Set.' }],
+            structuredContent: result,
+          };
+        }
+        const runningCount = (result.tasks || []).filter((t) => t.status === 'running').length;
+        const queuedCount = (result.tasks || []).filter((t) => t.status === 'queued').length;
+        const completedCount = (result.tasks || []).filter((t) => t.status === 'completed').length;
+        const waiterLine = result.waitCmd ? `\n\nWaiter: ${result.waitCmd}` : '';
+        const text = `Run-Set ${result.batchId} (${result.status}): ${completedCount}/${(result.tasks || []).length} completed, ${runningCount} running, ${queuedCount} queued (maxParallel=${result.maxParallel}).${waiterLine}`;
+        return {
+          isError: result.status === 'error' ? true : undefined,
+          content: [{ type: 'text', text }],
+          structuredContent: result,
+        };
+      }
+
+      if (name === 'acp_run_set_status') {
+        const result = hub.getRunSetStatus(args.batchId);
+        if (result.status === 'error' && !result.tasks) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: result.error || `Run-Set not found: ${args.batchId}` }],
+            structuredContent: result,
+          };
+        }
+        const tasks = result.tasks || [];
+        const completedCount = tasks.filter((t) => t.status === 'completed').length;
+        const waiterLine = result.waitCmd ? `\n\nWaiter: ${result.waitCmd}` : '';
+        const text = `Run-Set ${result.batchId} (${result.status}): ${completedCount}/${tasks.length} completed.${waiterLine}`;
+        return {
+          isError: result.status === 'error' ? true : undefined,
+          content: [{ type: 'text', text }],
+          structuredContent: result,
         };
       }
 

@@ -56,7 +56,7 @@ async function setupServer() {
   };
 }
 
-test('MCP server exposes 5 model-visible tools, 16 app-only tools, and single UI entrypoint on open_acp', async () => {
+test('MCP server exposes 7 model-visible tools, 16 app-only tools, and single UI entrypoint on open_acp', async () => {
   const ctx = await setupServer();
   try {
     const { tools } = await ctx.client.listTools();
@@ -65,7 +65,7 @@ test('MCP server exposes 5 model-visible tools, 16 app-only tools, and single UI
 
     assert.deepEqual(
       modelTools.map((t) => t.name).sort(),
-      ['acp_delegate', 'acp_list_agents', 'acp_read_session', 'acp_wait', 'open_acp'],
+      ['acp_delegate', 'acp_list_agents', 'acp_read_session', 'acp_run_set', 'acp_run_set_status', 'acp_wait', 'open_acp'],
     );
     assert.match(tools.find((t) => t.name === 'acp_wait').inputSchema.properties.waitSec.description, /max 300/);
     assert.equal(appOnlyTools.length, 16);

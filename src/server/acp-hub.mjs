@@ -15,6 +15,7 @@ import { createPromptQueue } from './prompt-queue.mjs';
 import { createTurnStream } from './turn-stream.mjs';
 import { createSessionConfig } from './session-config.mjs';
 import { createDelegation } from './delegation.mjs';
+import { createRunSets } from './run-sets.mjs';
 import { getGitChangeset } from './git-changeset.mjs';
 import { readCodexRateLimits } from './rate-limits.mjs';
 import { buildResumeCommand } from './resume-command.mjs';
@@ -119,6 +120,9 @@ export function createAcpHub({
   Object.assign(ctx, createTurnStream({ ...ctx, backgroundIdleMs }));
   Object.assign(ctx, createSessionConfig(ctx));
   Object.assign(ctx, createDelegation(ctx));
+  const runSets = createRunSets(ctx);
+  ctx.onTurnPermissionRequested = runSets.onTurnPermissionRequested;
+  ctx.onTurnPermissionResolved = runSets.onTurnPermissionResolved;
 
   function checkWorkspaceChanged() {
     const state = workspaceStore.getActiveState();
@@ -317,6 +321,7 @@ export function createAcpHub({
               turn.status = 'needs_permission';
               turn.pendingPermission = permission;
               turnJournal.writePermission(turn, permission);
+              ctx.onTurnPermissionRequested?.(turn, permission);
             }
           },
           onPermissionResolved: (permissionId) => {
@@ -324,6 +329,7 @@ export function createAcpHub({
               turn.pendingPermission = null;
               turn.status = 'running';
               turnJournal.writeRunning(turn);
+              ctx.onTurnPermissionResolved?.(turn, permissionId);
             }
           },
         };
@@ -563,6 +569,7 @@ export function createAcpHub({
   function close() {
     shared.closed = true;
     stopReaper();
+    runSets.markServerExited();
     turnJournal.markServerExited();
     draftStore.flush();
     promptQueue.releaseAll();
@@ -636,6 +643,8 @@ export function createAcpHub({
     cancelTurn: ctx.cancelTurn,
     delegatePrompt: ctx.delegatePrompt,
     waitForTurn: ctx.waitForTurn,
+    startRunSet: runSets.startRunSet,
+    getRunSetStatus: runSets.getRunSetStatus,
     saveDraft: ctx.saveDraft,
     resumeQueue: ctx.resumeQueue,
     clearQueue: ctx.clearQueue,
