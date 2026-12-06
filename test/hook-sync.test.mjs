@@ -83,3 +83,71 @@ test('hook syncs ordinary paths, dropping ephemeral entries from workspacePaths 
     assert.deepEqual(saved.recentWorkspaces, ['/repo', ...[...lookalikes].reverse(), '/old-repo']);
   });
 });
+
+test('hook ignores snake_case subagent/headless payloads and headless env (#105)', () => {
+  withHookDir((dir, file) => {
+    assert.equal(syncWorkspacePayload({ conversationId: 'main', cwd: '/repo' }, dir), true);
+    const before = readFileSync(file, 'utf8');
+
+    for (const meta of [
+      { is_subagent: true },
+      { parent_conversation_id: 'parent-1' },
+      { subagent_role: 'Worker' },
+      { subagent_type: 'self' },
+      { parent_session_id: 'sess-1' },
+      { agent_role: 'reviewer' },
+      { subagent: true },
+      { nonInteractive: true },
+      { non_interactive: true },
+      { headless: true },
+    ]) {
+      assert.equal(syncWorkspacePayload({ cwd: '/repo', ...meta }, dir), false, JSON.stringify(meta));
+    }
+
+    assert.equal(
+      syncWorkspacePayload({ cwd: '/repo', conversationId: 'sub' }, dir, { env: { AGY_SUBAGENT: '1' } }),
+      false,
+    );
+    assert.equal(
+      syncWorkspacePayload({ cwd: '/repo', conversationId: 'sub' }, dir, { env: { AGY_HEADLESS: 'true' } }),
+      false,
+    );
+    assert.equal(readFileSync(file, 'utf8'), before);
+  });
+});
+
+test('hook ignores linked git worktrees while syncing main repo (#105)', () => {
+  withHookDir((dir, file) => {
+    const tmpRoot = mkdtempSync(path.join(os.tmpdir(), 'acp-git-wt-'));
+    try {
+      const mainRepo = path.join(tmpRoot, 'main-repo');
+      const linkedWt = path.join(tmpRoot, 'linked-feature');
+      spawnSync('git', ['init', mainRepo], { encoding: 'utf8' });
+      spawnSync('git', ['-C', mainRepo, 'config', 'user.email', 'test@example.com'], { encoding: 'utf8' });
+      spawnSync('git', ['-C', mainRepo, 'config', 'user.name', 'Test'], { encoding: 'utf8' });
+      writeFileSync(path.join(mainRepo, 'README.md'), 'hi\n');
+      spawnSync('git', ['-C', mainRepo, 'add', 'README.md'], { encoding: 'utf8' });
+      spawnSync('git', ['-C', mainRepo, 'commit', '-m', 'init'], { encoding: 'utf8' });
+      const wtRes = spawnSync('git', ['-C', mainRepo, 'worktree', 'add', linkedWt, '-b', 'feat-105'], { encoding: 'utf8' });
+      assert.equal(wtRes.status, 0, wtRes.stderr);
+
+      assert.equal(syncWorkspacePayload({ conversationId: 'main-c1', cwd: mainRepo }, dir), true);
+      const before = readFileSync(file, 'utf8');
+
+      assert.equal(syncWorkspacePayload({ conversationId: 'wt-c2', cwd: linkedWt }, dir), false);
+      assert.equal(syncWorkspacePayload({ conversationId: 'wt-c2', workspace_roots: [linkedWt] }, dir), false);
+      assert.equal(readFileSync(file, 'utf8'), before);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+test('hook preserves existing conversationId on same cwd when payload omits it (#105)', () => {
+  withHookDir((dir, file) => {
+    assert.equal(syncWorkspacePayload({ conversation_id: 'c-105', workspace_paths: ['/repo'] }, dir), true);
+    assert.equal(syncWorkspacePayload({ cwd: '/repo' }, dir), true);
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(saved.conversationId, 'c-105');
+  });
+});

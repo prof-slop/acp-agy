@@ -2,7 +2,12 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isEphemeralWorktreePath, isSubagentPayload } from '../src/server/ephemeral-workspace.mjs';
+import {
+  isEphemeralWorktreePath,
+  isHeadlessHookEnv,
+  isLinkedGitWorktree,
+  isSubagentPayload,
+} from '../src/server/ephemeral-workspace.mjs';
 
 const MAX_RECENT = 10;
 
@@ -24,19 +29,24 @@ function normalizePathList(list) {
   return out;
 }
 
-export function syncWorkspacePayload(payload, dataDir) {
+function isIgnoredWorkspacePath(p) {
+  return isEphemeralWorktreePath(p) || isLinkedGitWorktree(p);
+}
+
+export function syncWorkspacePayload(payload, dataDir, { env = process.env } = {}) {
   const dir = normalizeString(dataDir);
   if (!dir || !payload || typeof payload !== 'object') return false;
 
-  if (isSubagentPayload(payload)) return false;
+  if (isSubagentPayload(payload) || isHeadlessHookEnv(env)) return false;
 
-  const reportedPaths = normalizePathList(payload.workspacePaths);
-  const workspacePaths = reportedPaths.filter((p) => !isEphemeralWorktreePath(p));
+  const rawPaths = payload.workspacePaths ?? payload.workspace_paths ?? payload.workspace_roots;
+  const reportedPaths = normalizePathList(rawPaths);
+  const workspacePaths = reportedPaths.filter((p) => !isIgnoredWorkspacePath(p));
   if (reportedPaths.length > 0 && workspacePaths.length === 0) return false;
   const cwd = normalizeString(payload.cwd) || workspacePaths[0] || null;
-  if (!cwd || isEphemeralWorktreePath(cwd)) return false;
+  if (!cwd || isIgnoredWorkspacePath(cwd)) return false;
 
-  const conversationId = normalizeString(payload.conversationId);
+  let conversationId = normalizeString(payload.conversationId ?? payload.conversation_id);
   const filePath = path.join(dir, 'active-workspace.json');
 
   let existingRecent = [];
@@ -46,12 +56,15 @@ export function syncWorkspacePayload(payload, dataDir) {
       if (Array.isArray(prev?.recentWorkspaces)) {
         existingRecent = normalizePathList(prev.recentWorkspaces);
       }
+      if (!conversationId && prev?.cwd === cwd) {
+        conversationId = normalizeString(prev.conversationId);
+      }
     }
   } catch {
     existingRecent = [];
   }
 
-  const recentWorkspaces = [cwd, ...existingRecent.filter((p) => p !== cwd && !isEphemeralWorktreePath(p))]
+  const recentWorkspaces = [cwd, ...existingRecent.filter((p) => p !== cwd && !isIgnoredWorkspacePath(p))]
     .slice(0, MAX_RECENT);
   const record = {
     cwd,

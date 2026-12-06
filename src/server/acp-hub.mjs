@@ -112,7 +112,9 @@ export function createAcpHub({
   function checkWorkspaceChanged() {
     const state = workspaceStore.getActiveState();
     const cwdChanged = Boolean(state.hookCwd && state.hookCwd !== shared.lastObservedHookCwd);
-    const convoChanged = state.conversationId !== shared.lastObservedConversationId;
+    const convoChanged =
+      state.conversationId !== shared.lastObservedConversationId &&
+      !(state.conversationId == null && shared.lastObservedConversationId != null && !cwdChanged);
     if (!state.pinned && (cwdChanged || convoChanged)) {
       if (state.hookCwd) shared.lastObservedHookCwd = state.hookCwd;
       shared.lastObservedConversationId = state.conversationId;
@@ -135,7 +137,9 @@ export function createAcpHub({
       });
     } else if (!state.pinned) {
       if (state.hookCwd) shared.lastObservedHookCwd = state.hookCwd;
-      shared.lastObservedConversationId = state.conversationId;
+      if (state.conversationId != null || cwdChanged) {
+        shared.lastObservedConversationId = state.conversationId;
+      }
     }
     return state;
   }
