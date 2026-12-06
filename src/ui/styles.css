@@ -694,7 +694,9 @@ button:disabled {
 /* Transcript */
 .transcript-wrap {
   position: relative;
-  flex: 1 1 auto;
+  /* #107: zero basis makes the transcript absorb all leftover space, so it empties
+     before .perm-banner gives up any height in a short pane. */
+  flex: 1 1 0;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1331,8 +1333,14 @@ button:disabled {
 .error-recovery-btn { padding: 2px 8px; border-radius: 5px; font-size: 11px; line-height: 1.4; color: var(--danger); background: var(--bg); border: 1px solid var(--danger-border); cursor: pointer; }
 .error-recovery-btn:hover { background: var(--danger-bg); }
 /* Permission Banner */
+/* #107: the banner is the only shrinkable row in .acp-shell. In a short pane the
+   transcript gives up space first, then the banner scrolls internally — so the
+   pinned composer (Send/Stop) can never be pushed below the clipped viewport. */
 .perm-banner {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   margin: 0 12px 6px;
   display: flex;
   flex-direction: column;
@@ -1342,6 +1350,7 @@ button:disabled {
 /* #63: permission banner follows Antigravity's neutral monochrome palette —
    neutral elevated card, crisp ink, no amber tint and no bright blue fill. */
 .perm-card {
+  flex: 0 0 auto;
   border-radius: 10px;
   padding: 9px 11px;
   background: var(--surface-subtle);
