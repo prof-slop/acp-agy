@@ -68,6 +68,14 @@ export interface PrefsState {
   pinnedCwd: string | null;
 }
 
+/** #76: normalized `usage_update` metadata; nulls mean "not reported by the agent". */
+export interface SessionUsage {
+  used?: number | null;
+  size?: number | null;
+  costAmount?: number | null;
+  costCurrency?: string | null;
+}
+
 export interface SessionRecord {
   sessionId: string;
   acpSessionId: string | null;
@@ -79,6 +87,7 @@ export interface SessionRecord {
   modeId: string;
   effortConfigId?: string | null;
   effortValue?: string | null;
+  usage?: SessionUsage | null;
   createdAt: number;
   updatedAt: number;
   lastSource: 'user' | 'gemini' | string;

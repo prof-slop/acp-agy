@@ -888,3 +888,80 @@ test('composer pills, stop button, and dots use Antigravity neutral palette (#52
   assert.match(css, /\.dot\.codex\s*\{\s*background:\s*light-dark\(#4e7a6d,\s*#79a89a\)/);
   assert.match(css, /\.dot\.opencode\s*\{\s*background:\s*light-dark\(#5e6b85,\s*#8f9db8\)/);
 });
+
+const textOf76 = (node) =>
+  node == null || typeof node === 'boolean'
+    ? ''
+    : typeof node === 'string' || typeof node === 'number'
+      ? String(node)
+      : Array.isArray(node)
+        ? node.map(textOf76).join('')
+        : textOf76(node.props?.children);
+
+test('#76 composer renders a compact context meter after the model pill only with valid token counts', async () => {
+  const h = await mountComposerHarness({ ...baseProps46 });
+  try {
+    const meters = () =>
+      h.findAll((n) => String(n.props?.className || '').split(/\s+/).includes('usage-meter'));
+
+    assert.equal(meters().length, 0, 'no usage prop -> no meter');
+    const buttons = h.findAll((n) => n.type === 'button' && /ctrl-pill/.test(String(n.props.className || '')));
+    assert.equal(buttons.length, 3, 'the meter must not masquerade as a pill button');
+
+    for (const bad of [undefined, null, {}, { used: 5000 }, { size: 200000 }, { used: 100, size: 0 }, { used: -1, size: 100 }, { used: '12k', size: 200000 }]) {
+      h.render({ usage: bad });
+      assert.equal(meters().length, 0, `usage ${JSON.stringify(bad)} must not render a meter`);
+    }
+
+    h.render({ usage: { used: 12345, size: 200000, costAmount: 0.42, costCurrency: 'USD' } });
+    const meter = meters()[0];
+    assert.ok(meter, 'meter renders when usage has valid token counts');
+    assert.equal(meter.type, 'span', 'the meter is a passive span, never a button');
+    assert.match(textOf76(meter), /12k\/200k/);
+    assert.match(String(meter.props.title), /12,345 \/ 200,000 tokens/);
+    assert.match(String(meter.props.title), /\(6%\)/);
+    assert.match(String(meter.props.title), /0\.42 USD/);
+    assert.doesNotMatch(String(meter.props.className), /usage-meter--warn/);
+
+    // DOM order right next to the model pill: agent, model, meter, mode.
+    const pillsWrap = h.findOne((n) => n.props?.className === 'composer-pills');
+    const seq = h.findAll(
+      pillsWrap,
+      (n) =>
+        (n.type === 'button' && /ctrl-pill/.test(String(n.props.className || ''))) ||
+        String(n.props.className || '').split(/\s+/).includes('usage-meter'),
+    );
+    const classes = seq.map((n) => String(n.props.className));
+    assert.match(classes[0], /ctrl-pill--shrink\b/);
+    assert.match(classes[1], /ctrl-pill--shrink-first/);
+    assert.match(classes[2], /usage-meter/, 'the meter sits immediately after the model pill');
+    assert.match(classes[3], /ctrl-pill/);
+    assert.doesNotMatch(classes[3], /usage-meter/);
+
+    // The tiny progress bar mirrors the percentage.
+    const fill = h.findOne((n) => n.props?.className === 'usage-meter-fill');
+    assert.equal(fill.props.style.width, '6%');
+
+    // Subtle warning tint at >= 80%.
+    h.render({ usage: { used: 184000, size: 200000 } });
+    assert.match(String(meters()[0].props.className), /usage-meter--warn/);
+    assert.equal(h.findOne((n) => n.props?.className === 'usage-meter-fill').props.style.width, '92%');
+    assert.doesNotMatch(String(meters()[0].props.title), /Cost/, 'no cost segment without cost data');
+
+    // Over-budget rounds clamp at 100%.
+    h.render({ usage: { used: 300000, size: 200000 } });
+    assert.equal(h.findOne((n) => n.props?.className === 'usage-meter-fill').props.style.width, '100%');
+
+    // Small windows render exact tokens, and a cost without currency still shows the amount.
+    h.render({ usage: { used: 842, size: 999, costAmount: 0.03 } });
+    assert.match(textOf76(meters()[0]), /842\/999/);
+    assert.match(String(meters()[0].props.title), /0\.03/);
+  } finally {
+    h.cleanup();
+  }
+
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+  assert.match(css, /\.usage-meter\s*\{[^}]*tabular-nums/);
+  assert.match(css, /\.usage-meter\.usage-meter--warn[^{]*\{[^}]*var\(--warning/);
+  assert.match(css, /\.usage-meter-fill\s*\{[^}]*background:/);
+});

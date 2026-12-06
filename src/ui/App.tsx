@@ -19,6 +19,7 @@ import type {
   PendingPermission,
   PrefsState,
   SessionRecord,
+  SessionUsage,
   TranscriptItem,
   WorkspaceState,
 } from './types';
@@ -369,24 +370,41 @@ export function App() {
             delete next[deletedId];
             return next;
           });
-        } else if (evt.type === 'session/meta' && evt.payload?.agentId) {
-          setAgentCaps((prev) => ({
-            ...prev,
-            [evt.payload.agentId]: {
-              ...(prev[evt.payload.agentId] || {}),
-              ...(Array.isArray(evt.payload.models) ? { models: evt.payload.models } : {}),
-              ...(Array.isArray(evt.payload.modes) ? { modes: evt.payload.modes } : {}),
-              ...(Array.isArray(evt.payload.configOptions) ? { configOptions: evt.payload.configOptions } : {}),
-              ...('effort' in evt.payload ? { effort: evt.payload.effort ?? null } : {}),
-              ...(evt.payload.currentModeId ? { currentModeId: evt.payload.currentModeId } : {}),
-              ...(evt.payload.currentModelId ? { currentModelId: evt.payload.currentModelId } : {}),
-            },
-          }));
+        } else if (evt.type === 'session/meta' && evt.payload) {
+          if (evt.payload.agentId) {
+            setAgentCaps((prev) => ({
+              ...prev,
+              [evt.payload.agentId]: {
+                ...(prev[evt.payload.agentId] || {}),
+                ...(Array.isArray(evt.payload.models) ? { models: evt.payload.models } : {}),
+                ...(Array.isArray(evt.payload.modes) ? { modes: evt.payload.modes } : {}),
+                ...(Array.isArray(evt.payload.configOptions) ? { configOptions: evt.payload.configOptions } : {}),
+                ...('effort' in evt.payload ? { effort: evt.payload.effort ?? null } : {}),
+                ...(evt.payload.currentModeId ? { currentModeId: evt.payload.currentModeId } : {}),
+                ...(evt.payload.currentModelId ? { currentModelId: evt.payload.currentModelId } : {}),
+              },
+            }));
+          }
           if (evt.payload.sessionId && 'effort' in evt.payload) {
             setSessionEffortMap((prev) => ({
               ...prev,
               [evt.payload.sessionId]: evt.payload.effort ?? null,
             }));
+          }
+          // #76: usage meta arrives as { sessionId, usage } with no agentId, so it must
+          // be handled outside the agentId gate or the composer meter would never move.
+          if (typeof evt.payload.sessionId === 'string' && evt.payload.usage !== undefined) {
+            const usageSessionId = evt.payload.sessionId as string;
+            const usage = (
+              evt.payload.usage && typeof evt.payload.usage === 'object' ? evt.payload.usage : null
+            ) as SessionUsage | null;
+            setSessions((prev) => prev.map((s) => (s.sessionId === usageSessionId ? { ...s, usage } : s)));
+            const currentActive = activeSessionRef.current;
+            if (currentActive && currentActive.sessionId === usageSessionId) {
+              const nextActive = { ...currentActive, usage };
+              activeSessionRef.current = nextActive;
+              setActiveSession(nextActive);
+            }
           }
         } else if (evt.type === 'session/draft' && evt.payload?.sessionId && typeof evt.payload.text === 'string') {
           // #66: passive drop-off fills the composer of the targeted tab.
@@ -1017,6 +1035,7 @@ export function App() {
         focusSeq={composerFocusSeq}
         insert={composerInsert}
         hasMessages={transcript.length > 0}
+        usage={activeSession?.usage ?? null}
       />
 
       {toast && <div className="toast">{toast}</div>}

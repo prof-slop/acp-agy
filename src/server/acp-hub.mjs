@@ -63,6 +63,33 @@ function extractToolDiff(content) {
 const SERVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const shellQuote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;
 
+// #76: agents report usage in several shapes — canonical ACP `{ used, size, cost }`,
+// flat `contextUsed`/`contextSize` variants, or a nested `usage` object. Normalize
+// defensively; anything without a finite non-negative number is treated as absent.
+function normalizeUsage(update) {
+  if (!update || typeof update !== 'object') return null;
+  const num = (value) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null);
+  const sources = [update, update.usage];
+  let used = null;
+  let size = null;
+  let costAmount = null;
+  let costCurrency = null;
+  for (const src of sources) {
+    if (!src || typeof src !== 'object') continue;
+    if (used === null) used = num(src.used ?? src.contextUsed ?? src.context_used);
+    if (size === null) size = num(src.size ?? src.contextSize ?? src.context_size);
+    const cost = src.cost;
+    if (cost && typeof cost === 'object') {
+      if (costAmount === null) costAmount = num(cost.amount);
+      if (costCurrency === null && typeof cost.currency === 'string' && cost.currency.trim()) {
+        costCurrency = cost.currency.trim().toUpperCase();
+      }
+    }
+  }
+  if (used === null && size === null && costAmount === null && costCurrency === null) return null;
+  return { used, size, costAmount, costCurrency };
+}
+
 export function createAcpHub({
   prefsStore,
   workspaceStore,
@@ -87,7 +114,7 @@ export function createAcpHub({
       ? Number(backgroundIdleMs)
       : 4000;
   const lastTurnResults = new Map();
-  const sessionRuntime = new Map(); // sessionId -> { acpSessionId, agentId, policy, mode, modelId, cwd, configOptions, effort }
+  const sessionRuntime = new Map(); // sessionId -> { acpSessionId, agentId, policy, mode, modelId, cwd, configOptions, effort, usage }
   // #66: passive composer drop-off drafts (sessionId -> text) and queued follow-ups.
   const stagedDrafts = new Map();
   const queuedPrompts = new Map(); // sessionId -> Array<{ queueId, text, source, mode, modelId, queuedAt }>
@@ -368,6 +395,14 @@ export function createAcpHub({
     // post-turn background stream (background subagent/shell wake) is finished.
     if (kind === 'usage_update') {
       if (!turn) finalizeBackgroundStream(localSessionId);
+      // #76: usage replayed during `session/load` is historical — same rule as titles.
+      if (loadingSessions.has(localSessionId)) return;
+      const usage = normalizeUsage(update);
+      if (!usage) return;
+      const rt = sessionRuntime.get(localSessionId);
+      if (rt) rt.usage = usage;
+      sessionStore.update(localSessionId, { usage });
+      eventBus.push('session/meta', { sessionId: localSessionId, usage });
       return;
     }
 

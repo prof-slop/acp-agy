@@ -11,7 +11,7 @@ import { createAcpHub } from '../src/server/acp-hub.mjs';
 // Scripted ACP connection used by the #42 post-turn / session-load replay tests.
 // `emitRef.current` is the push function for the most recent `sendPrompt`, so a test can
 // deliver unsolicited `session/update` notifications after the prompt RPC has resolved.
-function makeScriptedMockAgent({ replayOnLoad = false, titleOnLoad = null } = {}) {
+function makeScriptedMockAgent({ replayOnLoad = false, titleOnLoad = null, usageOnLoad = null } = {}) {
   const emitRef = { current: null };
   let seq = 1;
   const meta = () => ({
@@ -42,6 +42,11 @@ function makeScriptedMockAgent({ replayOnLoad = false, titleOnLoad = null } = {}
           // A title replayed while `session/load` is in flight is historical (#71).
           const push = (update) => opts.onSessionUpdate({ acpSessionId, localSessionId, agentId: opts.agent.id, update });
           push({ sessionUpdate: 'session_info_update', title: titleOnLoad });
+        }
+        if (usageOnLoad) {
+          // Stale usage replayed while `session/load` is in flight is historical (#76).
+          const push = (update) => opts.onSessionUpdate({ acpSessionId, localSessionId, agentId: opts.agent.id, update });
+          push(usageOnLoad);
         }
         if (replayOnLoad) {
           const push = (update) => opts.onSessionUpdate({ acpSessionId, localSessionId, agentId: opts.agent.id, update });
@@ -75,7 +80,7 @@ function makeScriptedMockAgent({ replayOnLoad = false, titleOnLoad = null } = {}
   return { factory, emitRef };
 }
 
-function makeScriptedEnv({ replayOnLoad = false, backgroundIdleMs, titleOnLoad } = {}) {
+function makeScriptedEnv({ replayOnLoad = false, backgroundIdleMs, titleOnLoad, usageOnLoad } = {}) {
   const dataDir = mkdtempSync(path.join(os.tmpdir(), 'acp-scripted-'));
   const repo = path.join(dataDir, 'repo');
   writeFileSync(
@@ -90,7 +95,7 @@ function makeScriptedEnv({ replayOnLoad = false, backgroundIdleMs, titleOnLoad }
   const sessionStore = createSessionStore(dataDir);
   const agentRegistry = createAgentRegistry({ pluginRoot: path.resolve('.'), dataDir });
   const eventBus = createEventBus();
-  const scripted = makeScriptedMockAgent({ replayOnLoad, titleOnLoad });
+  const scripted = makeScriptedMockAgent({ replayOnLoad, titleOnLoad, usageOnLoad });
   const hub = createAcpHub({
     prefsStore,
     workspaceStore,
@@ -2435,5 +2440,132 @@ test('switching to a model whose configOptions omit effort still reports effort:
     );
   } finally {
     await ctx.cleanup();
+  }
+});
+
+test('usage_update is normalized, persisted, streamed as session/meta, and still finalizes background streams (#76)', async () => {
+  const env = makeScriptedEnv();
+  const { hub, eventBus, sessionStore, emitRef } = env;
+  try {
+    const first = await hub.delegatePrompt({ prompt: 'context check', waitSec: 5 });
+    assert.equal(first.status, 'completed');
+
+    const seqBefore = eventBus.getSeq();
+    // Open a background stream, then end the turn with usage: the finalize from #42
+    // must still run even though usage is now captured too (#76).
+    emitRef.current({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Post-turn answer' } });
+    emitRef.current({ sessionUpdate: 'usage_update', used: 12345, size: 200000, cost: { amount: 0.42, currency: 'usd' } });
+
+    const record = sessionStore.get(first.sessionId);
+    assert.deepEqual(
+      record.usage,
+      { used: 12345, size: 200000, costAmount: 0.42, costCurrency: 'USD' },
+      'normalized usage must be persisted on the session record',
+    );
+
+    const transcript = sessionStore.readTranscript(first.sessionId);
+    const item = transcript.find((i) => i.kind === 'assistant' && i.text === 'Post-turn answer');
+    assert.ok(item, 'the background assistant message must still be persisted');
+    assert.equal(item.streaming, false, 'usage_update must still finalizeBackgroundStream');
+
+    const events = (await hub.poll({ afterSeq: seqBefore, timeoutMs: 60, viewId: 'usage-76' })).events;
+    const meta = events.find((e) => e.type === 'session/meta' && e.payload?.usage);
+    assert.ok(meta, 'session/meta must carry the usage payload so the UI meter updates live');
+    assert.equal(meta.payload.sessionId, first.sessionId);
+    assert.equal('agentId' in meta.payload, false, 'usage meta is session-scoped and must not fake an agentId');
+    assert.deepEqual(meta.payload.usage, { used: 12345, size: 200000, costAmount: 0.42, costCurrency: 'USD' });
+
+    // Bootstrap (reload / tab switch) restores the persisted usage from the record.
+    const boot = hub.bootstrap();
+    assert.deepEqual(boot.sessions.find((s) => s.sessionId === first.sessionId).usage, record.usage);
+    assert.deepEqual(boot.activeSession.usage, record.usage);
+
+    // Later unrelated updates must not clobber the persisted usage.
+    sessionStore.update(first.sessionId, { title: 'renamed later' });
+    assert.deepEqual(sessionStore.get(first.sessionId).usage, record.usage);
+  } finally {
+    await hub.close();
+    rmSync(env.dataDir, { recursive: true, force: true });
+  }
+});
+
+test('usage_update accepts contextUsed/contextSize and nested usage variants but ignores garbage (#76)', async () => {
+  const env = makeScriptedEnv();
+  const { hub, eventBus, sessionStore, emitRef } = env;
+  try {
+    const first = await hub.delegatePrompt({ prompt: 'variant check', waitSec: 5 });
+    assert.equal(first.status, 'completed');
+
+    // Agent-variant flat keys.
+    let seqBefore = eventBus.getSeq();
+    emitRef.current({ sessionUpdate: 'usage_update', contextUsed: 8000, contextSize: 32000 });
+    assert.deepEqual(sessionStore.get(first.sessionId).usage, { used: 8000, size: 32000, costAmount: null, costCurrency: null });
+    let events = (await hub.poll({ afterSeq: seqBefore, timeoutMs: 60, viewId: 'usage-variants-a' })).events;
+    assert.ok(events.some((e) => e.type === 'session/meta' && e.payload?.usage?.used === 8000));
+
+    // Nested `usage` object.
+    seqBefore = eventBus.getSeq();
+    emitRef.current({ sessionUpdate: 'usage_update', usage: { used: 500, size: 1000000, cost: { amount: 0.05, currency: 'EUR' } } });
+    assert.deepEqual(sessionStore.get(first.sessionId).usage, { used: 500, size: 1000000, costAmount: 0.05, costCurrency: 'EUR' });
+
+    // Size-only payload still counts as structured usage.
+    emitRef.current({ sessionUpdate: 'usage_update', size: 4096 });
+    assert.deepEqual(sessionStore.get(first.sessionId).usage, { used: null, size: 4096, costAmount: null, costCurrency: null });
+
+    // Garbage payloads are ignored: no persist, no session/meta.
+    seqBefore = eventBus.getSeq();
+    emitRef.current({ sessionUpdate: 'usage_update' });
+    emitRef.current({ sessionUpdate: 'usage_update', used: 'many', size: null });
+    emitRef.current({ sessionUpdate: 'usage_update', used: -5, size: Number.NaN });
+    emitRef.current({ sessionUpdate: 'usage_update', usage: 'n/a' });
+    events = (await hub.poll({ afterSeq: seqBefore, timeoutMs: 60, viewId: 'usage-variants-b' })).events;
+    assert.equal(
+      events.some((e) => e.type === 'session/meta' && e.payload?.usage),
+      false,
+      'payloads without numeric usage must not emit session/meta',
+    );
+    assert.deepEqual(sessionStore.get(first.sessionId).usage, { used: null, size: 4096, costAmount: null, costCurrency: null });
+  } finally {
+    await hub.close();
+    rmSync(env.dataDir, { recursive: true, force: true });
+  }
+});
+
+test('a usage_update replayed during session/load neither persists nor notifies (#76)', async () => {
+  const env = makeScriptedEnv({ usageOnLoad: { sessionUpdate: 'usage_update', used: 999999, size: 1000000 } });
+  const { hub, sessionStore, connectionFactory } = env;
+  let hub2 = null;
+  try {
+    const first = await hub.delegatePrompt({ prompt: 'first turn', waitSec: 5 });
+    assert.equal(first.status, 'completed');
+    assert.equal(sessionStore.get(first.sessionId).usage, undefined, 'a fresh session has no usage yet');
+    await hub.close();
+
+    // A fresh hub resumes through `session/load`; usage replayed there is historical.
+    const seqBefore = env.eventBus.getSeq();
+    hub2 = createAcpHub({
+      prefsStore: env.prefsStore,
+      workspaceStore: env.workspaceStore,
+      sessionStore,
+      agentRegistry: env.agentRegistry,
+      eventBus: env.eventBus,
+      connectionFactory,
+    });
+    const second = await hub2.delegatePrompt({ prompt: 'second turn', sessionId: first.sessionId, waitSec: 5 });
+    assert.equal(second.status, 'completed');
+    assert.equal(
+      sessionStore.get(first.sessionId).usage,
+      undefined,
+      'a usage_update replayed while session/load is in flight must not persist',
+    );
+
+    // Live post-turn usage still streams.
+    env.emitRef.current({ sessionUpdate: 'usage_update', used: 12, size: 100 });
+    assert.deepEqual(sessionStore.get(first.sessionId).usage, { used: 12, size: 100, costAmount: null, costCurrency: null });
+    const events = (await hub2.poll({ afterSeq: seqBefore, timeoutMs: 60, viewId: 'usage-76-load' })).events;
+    assert.ok(events.some((e) => e.type === 'session/meta' && e.payload?.usage?.used === 12));
+  } finally {
+    if (hub2) await hub2.close();
+    rmSync(env.dataDir, { recursive: true, force: true });
   }
 });

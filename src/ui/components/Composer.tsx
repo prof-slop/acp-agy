@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useMenuKeyboard } from '../hooks/useMenuKeyboard';
-import type { AgentDescriptor, AgentMode, AgentModel, EffortConfig, SlashCommand } from '../types';
+import type { AgentDescriptor, AgentMode, AgentModel, EffortConfig, SessionUsage, SlashCommand } from '../types';
 
 interface ComposerProps {
   agents: AgentDescriptor[];
@@ -25,6 +25,8 @@ interface ComposerProps {
   insert?: { seq: number; text: string };
   /** #46: true once the transcript has any turn; shortens the placeholder. */
   hasMessages?: boolean;
+  /** #76: normalized usage_update metadata; the context meter renders only with valid token counts. */
+  usage?: SessionUsage | null;
 }
 
 const CANONICAL_MODES: AgentMode[] = [
@@ -32,6 +34,30 @@ const CANONICAL_MODES: AgentMode[] = [
   { id: 'auto', name: 'Auto', description: 'Auto-approve workspace edits and commands' },
   { id: 'plan', name: 'Plan', description: 'Read-only planning and review' },
 ];
+
+/** #76: compact token label for the context meter, e.g. 12345 -> "12k". */
+function formatTokenCount(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(value >= 10_000_000 ? 0 : 1)}M`;
+  if (value >= 1_000) return `${Math.round(value / 1_000)}k`;
+  return String(Math.round(value));
+}
+
+/**
+ * #76: derive the compact context meter. Rendered only when the agent reported valid
+ * token counts (`used >= 0` finite and `size > 0` finite); otherwise returns null.
+ */
+function buildUsageMeter(usage?: SessionUsage | null) {
+  const used = typeof usage?.used === 'number' && Number.isFinite(usage.used) && usage.used >= 0 ? usage.used : null;
+  const size = typeof usage?.size === 'number' && Number.isFinite(usage.size) && usage.size > 0 ? usage.size : null;
+  if (used === null || size === null) return null;
+  const percent = Math.min(100, Math.max(0, Math.round((used / size) * 100)));
+  const parts = [`Context: ${used.toLocaleString('en-US')} / ${size.toLocaleString('en-US')} tokens (${percent}%)`];
+  if (typeof usage?.costAmount === 'number' && Number.isFinite(usage.costAmount)) {
+    const currency = typeof usage.costCurrency === 'string' && usage.costCurrency ? ` ${usage.costCurrency}` : '';
+    parts.push(`Cost: ${usage.costAmount}${currency}`);
+  }
+  return { text: `${formatTokenCount(used)}/${formatTokenCount(size)}`, percent, warn: percent >= 80, title: parts.join(' · ') };
+}
 
 export function Composer({
   agents,
@@ -53,6 +79,7 @@ export function Composer({
   focusSeq = 0,
   insert,
   hasMessages = false,
+  usage = null,
 }: ComposerProps) {
   const [text, setText] = useState('');
   const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
@@ -273,6 +300,7 @@ export function Composer({
       : selectedMode.toLowerCase().includes('plan')
         ? 'mode-plan'
         : '';
+  const usageMeter = buildUsageMeter(usage);
 
   return (
     <div className="composer-wrap" ref={wrapRef}>
@@ -529,6 +557,20 @@ export function Composer({
                 <span className="ctrl-pill-label">{activeModel?.name || 'Default model'}</span>
                 <span className="chevron">▾</span>
               </button>
+            )}
+
+            {/* #76: compact context meter, rendered only once usage_update reports token counts. */}
+            {usageMeter && (
+              <span
+                className={`usage-meter${usageMeter.warn ? ' usage-meter--warn' : ''}`}
+                title={usageMeter.title}
+                aria-label={usageMeter.title}
+              >
+                <span className="usage-meter-bar" aria-hidden="true">
+                  <span className="usage-meter-fill" style={{ width: `${usageMeter.percent}%` }} />
+                </span>
+                <span className="usage-meter-label">{usageMeter.text}</span>
+              </span>
             )}
 
             {/* Effort Picker */}

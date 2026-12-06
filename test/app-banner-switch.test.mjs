@@ -1072,3 +1072,113 @@ test('App suppresses deferred workspace banners for same-cwd conversation switch
   assert.match(appSrc, /const isDifferentCwd =\s*typeof evt\.payload\.cwdChanged === 'boolean'/);
   assert.match(appSrc, /if \(isDifferentCwd\) \{\s*setDeferredWorkspaceCwd\(nextWs\.cwd\)/);
 });
+
+test('#76 session/meta usage without agentId hydrates the composer meter; agentId-only meta still works', async () => {
+  const pollQueue = [];
+  let pollWaiter = null;
+  const pushPoll = (res) => {
+    if (pollWaiter) {
+      const resolve = pollWaiter;
+      pollWaiter = null;
+      resolve(res);
+    } else {
+      pollQueue.push(res);
+    }
+  };
+  let seq = 1;
+  const usageA = { used: 12000, size: 200000, costAmount: 0.1, costCurrency: 'USD' };
+  const session = {
+    sessionId: 's-usage',
+    acpSessionId: 'acp-1',
+    agentId: 'mock',
+    cwd: '/tmp/ws',
+    conversationId: null,
+    title: 'Usage session',
+    modelId: null,
+    modeId: 'ask',
+    createdAt: 1,
+    updatedAt: 1,
+    lastSource: 'user',
+    usage: usageA,
+  };
+
+  const app = await mountAppHarness(async ({ name }) => {
+    if (name === 'acp_bootstrap') {
+      return {
+        structuredContent: {
+          workspace: { cwd: '/tmp/ws', workspacePaths: ['/tmp/ws'], conversationId: null, pinned: false, autoSynced: false, hookCwd: null, recentWorkspaces: [], updatedAt: null },
+          agents: [{ id: 'mock', name: 'Mock ACP', builtIn: false, status: 'available', capabilities: { models: [], modes: [], commands: [] } }],
+          prefs: { agent: 'mock', mode: 'ask', modelsByAgent: {}, cwd: null, pinnedCwd: null },
+          sessions: [session],
+          activeSession: session,
+          transcript: [],
+          pendingPermissions: [],
+          backgroundRuns: [],
+          seq: 1,
+        },
+      };
+    }
+    if (name === 'acp_agent_probe') {
+      return { structuredContent: { agentId: 'mock', status: 'available', models: [], modes: [], commands: [] } };
+    }
+    if (name === 'acp_poll') {
+      if (pollQueue.length > 0) return pollQueue.shift();
+      return new Promise((resolve) => {
+        pollWaiter = resolve;
+      });
+    }
+    return { structuredContent: {} };
+  });
+
+  try {
+    app.render();
+    await flushMicrotasks();
+    app.render();
+    await flushMicrotasks();
+
+    // Bootstrap hydration: the meter reads the persisted usage off activeSession.
+    assert.deepEqual(app.getComposerProps().usage, usageA);
+
+    // session/meta carrying only { sessionId, usage } must NOT be swallowed by the
+    // agentId guard (the server emits usage updates without agentId).
+    const usageB = { used: 170000, size: 200000, costAmount: null, costCurrency: null };
+    pushPoll({
+      structuredContent: { seq: ++seq, events: [{ type: 'session/meta', payload: { sessionId: 's-usage', usage: usageB } }] },
+    });
+    await flushMicrotasks();
+    app.render();
+    assert.deepEqual(app.getComposerProps().usage, usageB);
+
+    // agentId-only meta (config options) still updates caps and must not clear usage.
+    pushPoll({
+      structuredContent: {
+        seq: ++seq,
+        events: [{ type: 'session/meta', payload: { sessionId: 's-usage', agentId: 'mock', models: [{ id: 'm1', name: 'M1' }] } }],
+      },
+    });
+    await flushMicrotasks();
+    app.render();
+    assert.deepEqual(app.getComposerProps().usage, usageB);
+
+    // usage meta for a background tab must not disturb the active composer.
+    pushPoll({
+      structuredContent: { seq: ++seq, events: [{ type: 'session/meta', payload: { sessionId: 's-other', usage: { used: 1, size: 2 } } }] },
+    });
+    await flushMicrotasks();
+    app.render();
+    assert.deepEqual(app.getComposerProps().usage, usageB);
+
+    // current_mode_update-style meta (no agentId, no usage) leaves the meter untouched.
+    pushPoll({
+      structuredContent: { seq: ++seq, events: [{ type: 'session/meta', payload: { sessionId: 's-usage', currentModeId: 'plan' } }] },
+    });
+    await flushMicrotasks();
+    app.render();
+    assert.deepEqual(app.getComposerProps().usage, usageB);
+  } finally {
+    app.unmount();
+  }
+
+  const appSrc = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
+  assert.match(appSrc, /usage=\{activeSession\?\.usage/);
+});
