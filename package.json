@@ -2,6 +2,7 @@
   "name": "acp-agy",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Antigravity-native multi-agent ACP side-pane and sidebar plugin supporting Claude Code, Codex, OpenCode, and custom ACP agents.",
   "bin": {

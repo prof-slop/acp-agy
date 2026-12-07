@@ -2,7 +2,7 @@
   "name": "acp-agy",
   "displayName": "ACP",
   "version": "0.1.0",
-  "description": "Antigravity-native multi-agent ACP side-pane and sidebar plugin connecting Claude Code, Codex, OpenCode, and custom ACP agents to your active workspace.",
+  "description": "Antigravity-native multi-agent ACP side-pane and sidebar plugin connecting Claude Code, Codex, OpenCode, Antigravity (agy), and custom ACP agents to your active workspace.",
   "suggestedPrompts": [
     "Open the ACP side pane",
     "Ask Claude Code in ACP to review my current changes",

@@ -2,7 +2,7 @@
 
 An Antigravity-native MCP App side-pane and sidebar plugin powered by the **Agent Client Protocol (ACP)**.
 
-Run your local OAuth/subscription-backed coding agents — **Claude Code**, **Codex**, **OpenCode**, and custom ACP agents — alongside Antigravity's Gemini models in the same working directory, without API-key workarounds or binary patches.
+Run your local OAuth/subscription-backed coding agents — **Claude Code**, **Codex**, **OpenCode**, **Antigravity (`agy`)**, and custom ACP agents — alongside Antigravity's Gemini models in the same working directory, without API-key workarounds or binary patches.
 
 ## Features
 
@@ -12,12 +12,13 @@ Run your local OAuth/subscription-backed coding agents — **Claude Code**, **Co
   - **Claude Code** via `@agentclientprotocol/claude-agent-acp` (reuses local `claude login`)
   - **Codex** via `@agentclientprotocol/codex-acp` (reuses local `codex login`)
   - **OpenCode** via `opencode acp`
+  - **Antigravity (`agy`)** via `agy acp --stdio` (reuses local `agy` CLI session)
   - **Custom ACP agents** configured in `${PLUGIN_DATA}/agents.json`
 - **Bidirectional Gemini collaboration:**
   - **Pane → Gemini:** Hover any assistant reply to **Send to Gemini**, **Attach** to your next Gemini prompt, or **Copy**.
   - **Gemini → Pane:** Exposes `open_acp`, `acp_list_agents`, `acp_delegate`, `acp_wait`, and `acp_read_session` so Gemini can consult or delegate edits to an ACP agent while execution streams live in the side pane (`✦ Delegated by Gemini`). For long turns, pass `waitSec: 0` to `acp_delegate` and launch its returned `waitCmd` with Antigravity `run_command` in the background. The `scripts/acp-wait.mjs` waiter uses the exact server-resolved state file and exits `0` when completed, `2` when a live pane permission needs attention (approve it in the ACP pane, then run the waiter again), `1` for error, cancellation, server exit, or an already-terminated headless-blocked `needs_permission` turn (`terminal: true` — re-run `acp_delegate` after opening the ACP pane or switching mode to Auto), and `64` for CLI usage errors. This keeps the live side pane visible while Antigravity idles at 0 tokens. `acp_wait` remains a synchronous fallback for up to 300 seconds. Composer drafts are kept per tab, and prompts queued with `queueIfBusy` are saved to disk: after a restart they return paused (shown as an `N queued · Resume · Clear` chip) instead of firing on their own.
 - **Persistent modes & workspace safety:** Starts in `Ask` mode; whichever mode you pick (`Ask`, `Auto`, `Plan`, or agent-specific modes) persists globally across sessions, chats, and restarts. Client-side writes outside the active workspace (including via symlinks) always escalate for confirmation.
-- **Headless CLI (`acp-run`):** Run any configured ACP agent directly from the shell or via Antigravity `run_command` (`node scripts/acp-run.mjs --agent claude --model sonnet --mode auto --json "<prompt>"`) with live progress on `stderr`, clean structured JSON on `stdout`, workspace write-boundary enforcement, native background wakeup (zero MCP stdio blocking), and a `resumeCommand` (`claude --resume <id>`, `codex resume <id>`, `opencode -s <id>`) to jump into the vendor's native TUI. Shipped with the `acp-headless` plugin skill (`skills/acp-headless/SKILL.md`).
+- **Headless CLI (`acp-run`):** Run any configured ACP agent directly from the shell or via Antigravity `run_command` (`node scripts/acp-run.mjs --agent claude --model sonnet --mode auto --json "<prompt>"`) with live progress on `stderr`, clean structured JSON on `stdout`, workspace write-boundary enforcement, native background wakeup (zero MCP stdio blocking), and a `resumeCommand` (`claude --resume <id>`, `codex resume <id>`, `opencode -s <id>`, `agy --conversation <id>`) to jump into the vendor's native TUI. Shipped with the `acp-headless` plugin skill (`skills/acp-headless/SKILL.md`).
 - **Session lifecycle (`delete` vs `close`):** Deleting a session in the top bar prompts for confirmation and propagates removal to the ACP agent — calling `session/delete` when advertised (permanently removing it from the agent's store, e.g., OpenCode / Claude Code), falling back to `session/close` when only close is advertised, or removing local history with an explicit warning if neither capability is advertised (`acp_session_delete` also accepts `localOnly: true` to preserve the agent-side session). On server shutdown, bound ACP sessions are closed cleanly via `session/close` before terminating agent processes.
 
 ## Prerequisites
@@ -28,6 +29,7 @@ Run your local OAuth/subscription-backed coding agents — **Claude Code**, **Co
   - Claude Code (`claude login`)
   - Codex CLI (`codex login`)
   - OpenCode (`opencode`)
+  - Antigravity CLI (`agy`)
 
 ## Installation
 
@@ -44,7 +46,7 @@ Then open **ACP** from Antigravity's side pane **`+`** menu or left sidebar (or 
 
 ## Custom ACP Agents
 
-Add additional ACP-compatible agents in `${PLUGIN_DATA}/agents.json` (typically `~/.gemini/config/plugin_data/acp-agy/agents.json`):
+Add additional ACP-compatible agents in `${PLUGIN_DATA}/agents.json` (typically `~/.gemini/antigravity/plugin_data/acp-agy/agents.json`):
 
 ```json
 {

@@ -65,8 +65,12 @@ export function detectBrowserExecutable() {
 
   // ms-playwright cache: prefer full Chromium builds (highest build first),
   // then headless-shell builds (headless-only but launchable by playwright).
-  const cacheRoot = path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright');
-  if (existsSync(cacheRoot)) {
+  const cacheRoots = [
+    path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright'),
+    path.join(os.homedir(), '.cache', 'ms-playwright'),
+  ];
+  for (const cacheRoot of cacheRoots) {
+    if (!existsSync(cacheRoot)) continue;
     const byVersion = (a, b) => (Number(a.match(/(\d+)/)?.[1] || 0) - Number(b.match(/(\d+)/)?.[1] || 0));
     const groups = [
       readdirSync(cacheRoot).filter((d) => /^chromium-\d+/.test(d)).sort(byVersion).reverse(),
@@ -97,7 +101,7 @@ export function detectBrowserExecutable() {
 
   fail(
     'No Chromium/Chrome executable found. Tried $CHROME_PATH, $PLAYWRIGHT_EXECUTABLE_PATH, ' +
-      `${cacheRoot} (ms-playwright cache), and the usual system Chrome locations. ` +
+      `${cacheRoots.join(', ')} (ms-playwright cache), and the usual system Chrome locations. ` +
       'Install Google Chrome, run `npx playwright install chromium`, or set CHROME_PATH.',
   );
 }

@@ -8,3 +8,5 @@ dist/
 opencode.json
 .claude/
 .playwright-mcp/
+*.log
+coverage/
