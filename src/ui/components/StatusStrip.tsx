@@ -10,8 +10,12 @@ interface StatusStripProps {
   workspaceCwd?: string | null;
   /** #92: Antigravity conversation the side pane is currently showing. */
   conversationId?: string | null;
+  /** #123: manual pin state and latest Antigravity hook directory. */
+  pinned?: boolean;
+  hookCwd?: string | null;
   onJumpToSession: (sessionId: string) => void;
   onSwitchWorkspaceNow: () => void;
+  onFollowActiveWorkspace?: () => void;
 }
 
 function basename(p: string): string {
@@ -83,16 +87,27 @@ export function StatusStrip({
   deferredWorkspaceCwd,
   workspaceCwd,
   conversationId,
+  pinned = false,
+  hookCwd = null,
   onJumpToSession,
   onSwitchWorkspaceNow,
+  onFollowActiveWorkspace,
 }: StatusStripProps) {
   const otherRuns = selectStatusStripRuns(backgroundRuns, {
     activeSessionId,
     workspaceCwd,
     conversationId,
   });
+  const pinnedDriftCwd =
+    pinned &&
+    !deferredWorkspaceCwd &&
+    hookCwd &&
+    workspaceCwd &&
+    normalizeCwd(hookCwd) !== normalizeCwd(workspaceCwd)
+      ? hookCwd
+      : null;
 
-  if (otherRuns.length === 0 && !deferredWorkspaceCwd) return null;
+  if (otherRuns.length === 0 && !deferredWorkspaceCwd && !pinnedDriftCwd) return null;
 
   const agentName = (id: string) => agents.find((a) => a.id === id)?.name || id;
 
@@ -117,6 +132,14 @@ export function StatusStrip({
           <span>Workspace changed to {basename(deferredWorkspaceCwd)}</span>
           <button type="button" className="status-strip-btn" onClick={onSwitchWorkspaceNow}>
             Switch
+          </button>
+        </div>
+      )}
+      {pinnedDriftCwd && onFollowActiveWorkspace && (
+        <div className="status-strip">
+          <span>Pinned · Active project is {basename(pinnedDriftCwd)}</span>
+          <button type="button" className="status-strip-btn" onClick={onFollowActiveWorkspace}>
+            Follow
           </button>
         </div>
       )}

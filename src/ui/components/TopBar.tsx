@@ -24,6 +24,8 @@ interface TopBarProps {
   onNewSession: () => void;
   onDeleteSession: (sessionId: string) => void;
   onPinWorkspace: (cwd: string) => void;
+  /** #123: temporary switch from recent workspaces (unpins on next conversation/project change). */
+  onSwitchWorkspace?: (cwd: string) => void;
   onFollowActiveWorkspace: () => void;
 }
 
@@ -434,6 +436,7 @@ export function TopBar({
   onDeleteSession,
   draftSession = null,
   onPinWorkspace,
+  onSwitchWorkspace,
   onFollowActiveWorkspace,
 }: TopBarProps) {
   const [openMenu, setOpenMenu] = useState<'sessions' | 'workspace' | null>(null);
@@ -1219,22 +1222,29 @@ export function TopBar({
               {workspace.recentWorkspaces.length > 1 && (
                 <>
                   <div className="popover-heading">Recent workspaces</div>
-                  {workspace.recentWorkspaces.slice(0, 6).map((p) => (
-                    <button
-                      key={p}
-                      type="button"
-                      data-nav-item
-                      data-active={p === workspace.cwd ? 'true' : undefined}
-                      className={`popover-item ${p === workspace.cwd ? 'active' : ''}`}
-                      onClick={() => {
-                        onPinWorkspace(p);
-                        closeWorkspaceAfterSelect();
-                      }}
-                    >
-                      <span className="popover-item-title">{basename(p)}</span>
-                      <span className="popover-item-sub">{p.slice(-22)}</span>
-                    </button>
-                  ))}
+                  {workspace.recentWorkspaces.slice(0, 6).map((p) => {
+                    const isActiveHook = Boolean(workspace.hookCwd && p === workspace.hookCwd);
+                    return (
+                      <button
+                        key={p}
+                        type="button"
+                        data-nav-item
+                        data-active={p === workspace.cwd ? 'true' : undefined}
+                        className={`popover-item ${p === workspace.cwd ? 'active' : ''}`}
+                        onClick={() => {
+                          if (isActiveHook) {
+                            onFollowActiveWorkspace();
+                          } else {
+                            (onSwitchWorkspace || onPinWorkspace)(p);
+                          }
+                          closeWorkspaceAfterSelect();
+                        }}
+                      >
+                        <span className="popover-item-title">{basename(p)}</span>
+                        <span className="popover-item-sub">{isActiveHook ? 'active' : p.slice(-22)}</span>
+                      </button>
+                    );
+                  })}
                 </>
               )}
             </div>

@@ -256,6 +256,9 @@ export function createWorkspaceStore(
   const hookFilePath = path.join(dataDir, 'active-workspace.json');
   let cachedMtimeMs = -1;
   let cachedHook = null;
+  // #123: in-memory temporary directory switch (e.g. clicking a Recent workspace)
+  // that never persists to prefs.pinnedCwd and yields on the next conversation/project change.
+  let temporaryCwd = null;
   const fileListCache = new Map();
   const inflightFileScans = new Map();
 
@@ -314,6 +317,7 @@ export function createWorkspaceStore(
       }
     };
     add(prefs.pinnedCwd, { manual: true });
+    add(temporaryCwd, { manual: true });
     add(hook?.cwd);
     for (const p of hook?.recentWorkspaces || []) add(p);
     add(prefs.cwd);
@@ -324,19 +328,22 @@ export function createWorkspaceStore(
     const prefs = prefsStore.load();
     const hook = getHookWorkspace();
     const pinned = Boolean(prefs.pinnedCwd);
+    const temporary = !pinned && Boolean(temporaryCwd);
     const hookCwd = hook?.cwd || null;
-    const cwd = prefs.pinnedCwd || hookCwd || prefs.cwd || normalizeNonEmpty(fallbackCwd) || os.homedir();
+    const cwd = prefs.pinnedCwd || temporaryCwd || hookCwd || prefs.cwd || normalizeNonEmpty(fallbackCwd) || os.homedir();
     const workspacePaths = pinned
       ? [prefs.pinnedCwd]
-      : hook?.workspacePaths?.length
-        ? hook.workspacePaths
-        : [cwd];
+      : temporary
+        ? [temporaryCwd]
+        : hook?.workspacePaths?.length
+          ? hook.workspacePaths
+          : [cwd];
     return {
       cwd,
       workspacePaths,
-      conversationId: pinned ? null : (hook?.conversationId || null),
+      conversationId: pinned || temporary ? null : (hook?.conversationId || null),
       pinned,
-      autoSynced: !pinned && Boolean(hookCwd),
+      autoSynced: !pinned && !temporary && Boolean(hookCwd),
       hookCwd,
       recentWorkspaces: listRecentWorkspaces(prefs, hook),
       updatedAt: hook?.updatedAt ?? null,
@@ -346,12 +353,31 @@ export function createWorkspaceStore(
   function setManualPin(cwd) {
     const cleaned = normalizeNonEmpty(cwd);
     if (!cleaned) return getActiveState();
+    temporaryCwd = null;
     prefsStore.save({ pinnedCwd: path.resolve(cleaned) });
     return getActiveState();
   }
 
   function clearManualPin() {
+    temporaryCwd = null;
     prefsStore.save({ pinnedCwd: null });
+    return getActiveState();
+  }
+
+  function setTemporaryWorkspace(cwd) {
+    const cleaned = normalizeNonEmpty(cwd);
+    if (!cleaned) return getActiveState();
+    const resolved = path.resolve(cleaned);
+    if (prefsStore.load().pinnedCwd) {
+      prefsStore.save({ pinnedCwd: null });
+    }
+    const hook = getHookWorkspace();
+    temporaryCwd = hook?.cwd && path.resolve(hook.cwd) === resolved ? null : resolved;
+    return getActiveState();
+  }
+
+  function clearTemporaryWorkspace() {
+    temporaryCwd = null;
     return getActiveState();
   }
 
@@ -464,6 +490,8 @@ export function createWorkspaceStore(
     getHookWorkspace,
     setManualPin,
     clearManualPin,
+    setTemporaryWorkspace,
+    clearTemporaryWorkspace,
     listRecentWorkspaces,
     searchFiles,
   };

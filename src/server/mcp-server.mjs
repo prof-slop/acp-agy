@@ -336,12 +336,13 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       {
         name: 'acp_workspace_set',
         title: 'Set ACP Workspace',
-        description: 'App-only: pin a manual working directory override or resume following the active Antigravity conversation.',
+        description: 'App-only: switch or pin a working directory override, or resume following the active Antigravity conversation.',
         inputSchema: {
           type: 'object',
           properties: {
             cwd: { type: 'string' },
             followActive: { type: 'boolean' },
+            pin: { type: 'boolean' },
           },
         },
         _meta: APP_ONLY,

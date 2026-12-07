@@ -5,6 +5,7 @@
 //   - delegation.mjs      — turn lifecycle, prompts, delegation, queueing, readSession
 // This file owns shared hub state, agent connections, workspace tracking,
 // bootstrap/poll and the public hub API (unchanged from before the split).
+import { existsSync, watch } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AcpConnection } from './acp-connection.mjs';
@@ -84,11 +85,13 @@ export function createAcpHub({
   const draftStore = injectedDraftStore || createDraftStore(resolvedDataDir);
   const promptQueue = createPromptQueue({ draftStore, eventBus, sessionExists: (id) => Boolean(sessionStore.get(id)) });
   // Mutable hub bookkeeping shared with the extracted modules.
+  const initialWsState = workspaceStore.getActiveState();
+  const initialHookWs = workspaceStore.getHookWorkspace?.();
   const shared = {
     closed: false,
     focusedSessionId: null,
-    lastObservedHookCwd: workspaceStore.getActiveState().hookCwd,
-    lastObservedConversationId: workspaceStore.getActiveState().conversationId,
+    lastObservedHookCwd: initialWsState.hookCwd,
+    lastObservedConversationId: initialHookWs?.conversationId ?? initialWsState.conversationId ?? null,
   };
 
   // Wiring: each module factory receives the shared context and contributes its
@@ -130,13 +133,20 @@ export function createAcpHub({
   ctx.onTurnPermissionResolved = runSets.onTurnPermissionResolved;
 
   function checkWorkspaceChanged() {
-    const state = workspaceStore.getActiveState();
-    const cwdChanged = Boolean(state.hookCwd && state.hookCwd !== shared.lastObservedHookCwd);
+    let state = workspaceStore.getActiveState();
+    const hook = workspaceStore.getHookWorkspace?.();
+    const observedHookCwd = state.hookCwd;
+    const observedHookConvoId = hook?.conversationId ?? state.conversationId ?? null;
+    const cwdChanged = Boolean(observedHookCwd && observedHookCwd !== shared.lastObservedHookCwd);
     const convoChanged =
-      state.conversationId !== shared.lastObservedConversationId &&
-      !(state.conversationId == null && shared.lastObservedConversationId != null && !cwdChanged);
+      observedHookConvoId !== shared.lastObservedConversationId &&
+      !(observedHookConvoId == null && shared.lastObservedConversationId != null && !cwdChanged);
     if (!state.pinned && (cwdChanged || convoChanged)) {
-      if (state.hookCwd) shared.lastObservedHookCwd = state.hookCwd;
+      // #123: a temporary workspace switch yields automatically when Antigravity moves.
+      if (typeof workspaceStore.clearTemporaryWorkspace === 'function') {
+        state = workspaceStore.clearTemporaryWorkspace();
+      }
+      if (observedHookCwd) shared.lastObservedHookCwd = observedHookCwd;
       shared.lastObservedConversationId = state.conversationId;
       // Clear stale focusedSessionId if it belongs to another workspace or conversation
       if (shared.focusedSessionId) {
@@ -155,13 +165,73 @@ export function createAcpHub({
         conversationChanged: convoChanged,
         workspace: state,
       });
+    } else if (state.pinned && (cwdChanged || convoChanged)) {
+      // #123: while explicitly pinned, keep the pinned folder intact but notify
+      // the UI with updated hookCwd so StatusStrip can surface a 1-click Follow action.
+      if (observedHookCwd) shared.lastObservedHookCwd = observedHookCwd;
+      if (observedHookConvoId != null || cwdChanged) {
+        shared.lastObservedConversationId = observedHookConvoId;
+      }
+      eventBus.push('workspace/hook', {
+        cwd: state.cwd,
+        hookCwd: state.hookCwd,
+        conversationId: observedHookConvoId,
+        cwdChanged,
+        conversationChanged: convoChanged,
+        workspace: state,
+      });
     } else if (!state.pinned) {
-      if (state.hookCwd) shared.lastObservedHookCwd = state.hookCwd;
-      if (state.conversationId != null || cwdChanged) {
-        shared.lastObservedConversationId = state.conversationId;
+      if (observedHookCwd) shared.lastObservedHookCwd = observedHookCwd;
+      if (observedHookConvoId != null || cwdChanged) {
+        shared.lastObservedConversationId = observedHookConvoId;
       }
     }
     return state;
+  }
+
+  // #123: watch active-workspace.json so SSE and acp_poll wake up immediately
+  // when Antigravity switches conversations or projects instead of waiting 8-12s.
+  let workspaceWatcher = null;
+  let workspaceWatchTimer = null;
+  function stopWorkspaceWatcher() {
+    if (workspaceWatchTimer) {
+      clearTimeout(workspaceWatchTimer);
+      workspaceWatchTimer = null;
+    }
+    if (workspaceWatcher) {
+      try {
+        workspaceWatcher.close();
+      } catch {
+        // Ignore teardown errors on already-closed watchers.
+      }
+      workspaceWatcher = null;
+    }
+  }
+  try {
+    if (existsSync(resolvedDataDir)) {
+      workspaceWatcher = watch(resolvedDataDir, { persistent: false }, (_eventType, filename) => {
+        if (shared.closed) return;
+        const name = filename ? String(filename) : '';
+        if (name && name !== 'active-workspace.json') return;
+        if (workspaceWatchTimer) clearTimeout(workspaceWatchTimer);
+        workspaceWatchTimer = setTimeout(() => {
+          workspaceWatchTimer = null;
+          if (!shared.closed) {
+            try {
+              checkWorkspaceChanged();
+            } catch {
+              // Non-fatal; next poll will re-check.
+            }
+          }
+        }, 25);
+        workspaceWatchTimer.unref?.();
+      });
+      workspaceWatcher.on('error', () => {
+        stopWorkspaceWatcher();
+      });
+    }
+  } catch {
+    workspaceWatcher = null;
   }
 
   // #92: background runs are scoped to the active workspace folder (matching
@@ -555,11 +625,14 @@ export function createAcpHub({
 
   async function poll({ afterSeq = 0, timeoutMs = 12_000, viewId = 'default' } = {}) {
     const workspaceBefore = checkWorkspaceChanged();
-    const polled = await eventBus.poll(afterSeq, timeoutMs, viewId);
-    const workspace =
-      polled.events.length === 0 && !polled.truncated
-        ? checkWorkspaceChanged()
-        : workspaceBefore;
+    let polled = await eventBus.poll(afterSeq, timeoutMs, viewId);
+    let workspace = workspaceBefore;
+    if (polled.events.length === 0 && !polled.truncated) {
+      workspace = checkWorkspaceChanged();
+      if (eventBus.getSeq() > afterSeq) {
+        polled = await eventBus.poll(afterSeq, 0, viewId);
+      }
+    }
     return {
       ...polled,
       backgroundRuns: listBackgroundRuns({ workspace }),
@@ -567,14 +640,28 @@ export function createAcpHub({
     };
   }
 
-  function setWorkspaceOverride({ cwd, followActive } = {}) {
+  function setWorkspaceOverride({ cwd, followActive, pin = true } = {}) {
     const prevWorkspace = workspaceStore.getActiveState();
     const prevCwd = prevWorkspace.cwd;
     const prevConvo = prevWorkspace.conversationId;
-    const workspace = followActive ? workspaceStore.clearManualPin() : workspaceStore.setManualPin(cwd);
-    if (followActive) {
+    const hookBefore = workspaceStore.getHookWorkspace?.();
+    const matchesActiveHook =
+      !followActive &&
+      pin === false &&
+      typeof cwd === 'string' &&
+      cwd.trim() &&
+      hookBefore?.cwd &&
+      path.resolve(cwd.trim()) === path.resolve(hookBefore.cwd);
+    const shouldFollow = Boolean(followActive || matchesActiveHook);
+    const workspace = shouldFollow
+      ? workspaceStore.clearManualPin()
+      : pin === false && typeof workspaceStore.setTemporaryWorkspace === 'function'
+        ? workspaceStore.setTemporaryWorkspace(cwd)
+        : workspaceStore.setManualPin(cwd);
+    const hookNow = workspaceStore.getHookWorkspace?.();
+    if (shouldFollow || pin === false) {
       if (workspace.hookCwd) shared.lastObservedHookCwd = workspace.hookCwd;
-      shared.lastObservedConversationId = workspace.conversationId;
+      shared.lastObservedConversationId = hookNow?.conversationId ?? workspace.conversationId ?? null;
     }
     const sessions = sessionStore.list(workspace.cwd);
     const candidates = workspace.conversationId
@@ -599,6 +686,7 @@ export function createAcpHub({
   function close() {
     shared.closed = true;
     stopReaper();
+    stopWorkspaceWatcher();
     runSets.markServerExited();
     turnJournal.markServerExited();
     draftStore.flush();

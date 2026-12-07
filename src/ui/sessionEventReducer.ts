@@ -229,6 +229,10 @@ export function reduceEventBatch(state: EventBatchState, batch: EventBatch): Eve
         st.errorBanner = formatAgentErrorBanner(evt.payload, state.agents);
         st.crashAgentId = evt.payload.agentId || null;
       }
+    } else if (evt.type === 'workspace/hook' && evt.payload?.workspace) {
+      // #123: while pinned, refresh workspace metadata (hookCwd) so StatusStrip
+      // can offer a 1-click Follow action without pulling the user off the pin.
+      st.workspace = evt.payload.workspace as WorkspaceState;
     } else if (evt.type === 'workspace/changed' && evt.payload?.workspace) {
       const nextWs = evt.payload.workspace as WorkspaceState;
       const isDifferentCwd =

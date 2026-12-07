@@ -100,6 +100,7 @@ export function App() {
   // #115: the "+" tab stays a local draft (never in `sessions`, never on the server)
   // until the first prompt materializes it.
   const [draftTab, setDraftTab] = useState<SessionRecord | null>(null);
+  const draftTabRef = useRef<SessionRecord | null>(null);
   const [draftActive, setDraftActive] = useState(false);
   const [transcript, setTranscript] = useState<TranscriptItem[]>([]);
   const [pendingPermissions, setPendingPermissions] = useState<PendingPermission[]>([]);
@@ -216,9 +217,10 @@ export function App() {
 
   useEffect(() => {
     activeSessionRef.current = activeSession;
+    draftTabRef.current = draftTab;
     isStreamingRef.current = isStreaming;
     agentsRef.current = agents;
-  }, [activeSession, isStreaming, agents]);
+  }, [activeSession, draftTab, isStreaming, agents]);
 
   const callTool = useCallback(
     async <T = any,>(name: string, args: Record<string, unknown> = {}): Promise<T> => {
@@ -287,7 +289,9 @@ export function App() {
       pendingInitRef.current = {};
       const requestedCwd = overrideCwd !== undefined ? overrideCwd : init.cwd || null;
       if (init.cwd) setEphemeralCwd(init.cwd);
-      if (init.agent) setEphemeralAgent(init.agent);
+      else if (overrideCwd === null) setEphemeralCwd(null);
+      setEphemeralAgent(init.agent || null);
+      setSwitchingAgentId(null);
 
       const data = await callTool<BootstrapPayload>(
         'acp_bootstrap',
@@ -302,14 +306,17 @@ export function App() {
       setPrefs(data.prefs);
       setSessions(data.sessions || []);
       // #115: drop any unprompted draft tab belonging to a different workspace or conversation.
-      setDraftTab((prev) => {
-        if (!prev) return null;
+      const prevDraft = draftTabRef.current;
+      if (prevDraft) {
         const sameScope =
-          prev.cwd === data.workspace.cwd &&
-          (prev.conversationId ?? null) === (data.workspace.conversationId ?? null);
-        if (!sameScope) setDraftActive(false);
-        return sameScope ? prev : null;
-      });
+          prevDraft.cwd === data.workspace.cwd &&
+          (prevDraft.conversationId ?? null) === (data.workspace.conversationId ?? null);
+        if (!sameScope) {
+          draftTabRef.current = null;
+          setDraftTab(null);
+          setDraftActive(false);
+        }
+      }
       setDrafts(data.drafts || {});
       setQueues(data.queues || {});
       // #100: a reload still flags inactive tabs that are waiting on a permission.
@@ -372,7 +379,16 @@ export function App() {
       applyStagedDraft(nextActive?.sessionId || null, data.stagedDraft || null);
       setBootstrapped(true);
 
-      const targetAgent = init.agent || nextActive?.agentId || data.prefs.agent;
+      // #123: when switching to a directory with a blank session, prefer the agent
+      // last used in that directory (if still available) before global prefs.agent.
+      const dirSessionAgent =
+        !nextActive &&
+        Array.isArray(data.sessions) &&
+        data.sessions.length > 0 &&
+        (data.agents || []).some((a) => a.id === data.sessions[0].agentId && a.status === 'available')
+          ? data.sessions[0].agentId
+          : null;
+      const targetAgent = init.agent || nextActive?.agentId || dirSessionAgent || data.prefs.agent;
       if (targetAgent) {
         probeAgentCaps(targetAgent, requestedCwd || data.workspace.cwd);
       }
@@ -587,7 +603,7 @@ export function App() {
       await handleSelectSession(draftTab.sessionId);
       return;
     }
-    const agentId = activeSession?.agentId || prefs.agent;
+    const agentId = activeSession?.agentId || selectedAgentId || prefs.agent;
     const draft = newDraftTab({
       agentId,
       cwd: workspace.cwd,
@@ -706,7 +722,7 @@ export function App() {
       return;
     }
     try {
-      const targetAgent = activeSession?.agentId || prefs.agent;
+      const targetAgent = activeSession?.agentId || selectedAgentId || prefs.agent;
       const res = await callTool<any>('acp_session_configure', {
         sessionId: activeSession?.sessionId,
         agentId: targetAgent,
@@ -796,7 +812,7 @@ export function App() {
         sessionId: target?.sessionId,
         text,
         files,
-        agentId: target?.agentId || ephemeralAgent || prefs.agent,
+        agentId: target?.agentId || selectedAgentId || prefs.agent,
         cwd: effectiveCwd,
         mode: target?.modeId || prefs.mode,
       });
@@ -918,30 +934,44 @@ export function App() {
     }
   };
 
-  const handlePinWorkspace = async (cwd: string) => {
+  const applyWorkspaceOverride = async (cwd: string, pin: boolean) => {
     try {
       setEphemeralCwd(null);
-      const res = await callTool<any>('acp_workspace_set', { cwd });
+      setEphemeralAgent(null);
+      setSwitchingAgentId(null);
+      const res = await callTool<any>('acp_workspace_set', pin ? { cwd } : { cwd, pin: false });
+      workspaceCwdRef.current = res.workspace?.cwd || '';
       setWorkspace(res.workspace);
       setSessions(res.sessions || []);
+      draftTabRef.current = null;
       setDraftTab(null);
       setDraftActive(false);
-      setActiveSession(res.sessions?.[0] || null);
+      setDeferredWorkspaceCwd(null);
+      const nextSession = res.sessions?.[0] || null;
+      activeSessionRef.current = nextSession;
+      setActiveSession(nextSession);
       setTranscript([]);
-      if (res.sessions?.[0]) {
-        handleSelectSession(res.sessions[0].sessionId);
+      if (nextSession) {
+        handleSelectSession(nextSession.sessionId);
       }
     } catch (err: any) {
       setErrorBanner(err?.message || 'Failed to update workspace');
     }
   };
 
+  const handlePinWorkspace = (cwd: string) => applyWorkspaceOverride(cwd, true);
+  const handleSwitchWorkspace = (cwd: string) => applyWorkspaceOverride(cwd, false);
+
   const handleFollowActiveWorkspace = async () => {
     try {
       setEphemeralCwd(null);
+      setEphemeralAgent(null);
+      setSwitchingAgentId(null);
       const res = await callTool<any>('acp_workspace_set', { followActive: true });
+      workspaceCwdRef.current = res.workspace?.cwd || '';
       setWorkspace(res.workspace);
       setSessions(res.sessions || []);
+      draftTabRef.current = null;
       setDraftTab(null);
       setDraftActive(false);
       setDeferredWorkspaceCwd(null);
@@ -1034,8 +1064,21 @@ export function App() {
   const effectiveCwd = ephemeralCwd || workspace.cwd;
   // #115: the draft tab is on screen only while no real session is active.
   const showingDraft = Boolean(draftTab && draftActive && !activeSession);
+  // #123: on a blank session in a directory that already has prior sessions,
+  // default to the agent last used in that directory (if available).
+  const directoryAgentId =
+    !activeSession &&
+    sessions.length > 0 &&
+    agents.some((a) => a.id === sessions[0].agentId && a.status === 'available')
+      ? sessions[0].agentId
+      : null;
   const selectedAgentId =
-    switchingAgentId || activeSession?.agentId || (showingDraft ? draftTab!.agentId : null) || ephemeralAgent || prefs.agent;
+    switchingAgentId ||
+    activeSession?.agentId ||
+    (showingDraft ? draftTab!.agentId : null) ||
+    ephemeralAgent ||
+    directoryAgentId ||
+    prefs.agent;
   const activeAgent = agents.find((a) => a.id === selectedAgentId) || agents[0];
   const currentCaps = agentCaps[selectedAgentId] || {};
   const switchingCaps = switchingAgentId ? agentCaps[switchingAgentId] : null;
@@ -1114,6 +1157,7 @@ export function App() {
         onNewSession={handleNewSession}
         onDeleteSession={handleDeleteSession}
         onPinWorkspace={handlePinWorkspace}
+        onSwitchWorkspace={handleSwitchWorkspace}
         onFollowActiveWorkspace={handleFollowActiveWorkspace}
       />
 
@@ -1124,8 +1168,11 @@ export function App() {
         deferredWorkspaceCwd={deferredWorkspaceCwd}
         workspaceCwd={workspace.cwd}
         conversationId={workspace.conversationId}
+        pinned={workspace.pinned}
+        hookCwd={workspace.hookCwd}
         onJumpToSession={handleSelectSession}
         onSwitchWorkspaceNow={() => refreshBootstrap(null)}
+        onFollowActiveWorkspace={handleFollowActiveWorkspace}
       />
 
       {errorBanner && (
