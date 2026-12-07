@@ -2,6 +2,7 @@ node_modules/
 dist/
 .data/
 .superpowers/
+docs/superpowers/
 .DS_Store
 .env
 .env.*

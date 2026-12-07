@@ -50,7 +50,7 @@ node scripts/gh-issues.mjs close <number> --commit <sha> --note "..."
 Every bug fix or behavior change requires **two atomic commits in order**:
 
 1. **Code & test commit:** `fix(<scope>): <summary> (Fixes #<id>)` — includes the reproducing regression test (TDD) and minimal code change.
-2. **Documentation commit:** `docs: document fix for #<id> in changelog` — immediately updates `CHANGELOG.md` under `## [Unreleased]` (linking `#<id>` and the fix summary), plus `README.md` or `docs/superpowers/specs/` whenever user-visible behavior, tool contracts, configuration, or architecture changed.
+2. **Documentation commit:** `docs: document fix for #<id> in changelog` — immediately updates `CHANGELOG.md` under `## [Unreleased]` (linking `#<id>` and the fix summary), plus `README.md` whenever user-visible behavior, tool contracts, configuration, or architecture changed.
 
 Do not fold unrelated code changes into documentation commits, and do not skip the documentation commit after a fix.
 

@@ -82,4 +82,3 @@ The mock agent used by dogfood mode reacts to prompt triggers: `[tools:N]` (N to
 - `scripts/sync-workspace-hook.mjs` — Fast atomic hook writing active workspace context to `${PLUGIN_DATA}/active-workspace.json`.
 - `src/server/` — Shared stdio MCP server (`mcp-server.mjs`, `index.mjs`), multi-agent hub (`acp-hub.mjs`), ACP stdio connection wrapper (`acp-connection.mjs`), symlink-safe FS/terminal handlers (`fs-terminal.mjs`), agent registry (`agent-registry.mjs`), event bus (`event-bus.mjs`), and persistent JSON stores (`stores.mjs`).
 - `src/ui/` — React + `@modelcontextprotocol/ext-apps/react` single-file MCP App compiled via `esbuild` (`build.mjs`).
-- `docs/superpowers/` — Design specification and implementation plan.
