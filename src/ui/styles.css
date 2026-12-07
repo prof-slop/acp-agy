@@ -329,6 +329,7 @@ button:disabled {
 .dot.claude { background: light-dark(#9a6b47, #c2956e); }
 .dot.codex { background: light-dark(#4e7a6d, #79a89a); }
 .dot.opencode { background: light-dark(#5e6b85, #8f9db8); }
+.dot.agy { background: light-dark(#6c5ce7, #a29bfe); }
 
 @keyframes acp-pulse {
   0%, 100% { opacity: 1; }

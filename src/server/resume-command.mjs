@@ -25,6 +25,8 @@ export function buildResumeCommand(agentId, acpSessionId) {
       return `codex resume ${quoted}`;
     case 'opencode':
       return `opencode -s ${quoted}`;
+    case 'agy':
+      return `agy --conversation ${quoted}`;
     case 'gemini':
       return `gemini --resume ${quoted}`;
     default:

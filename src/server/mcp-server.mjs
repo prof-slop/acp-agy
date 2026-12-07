@@ -46,12 +46,12 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         name: 'open_acp',
         title: 'ACP',
         description:
-          'Open or focus the Antigravity-native ACP side pane or sidebar connected to your local subscription-backed coding agents (Claude Code, Codex, OpenCode, and custom ACP agents). Calling with {} opens the pane synced to the active conversation workspace.',
+          'Open or focus the Antigravity-native ACP side pane or sidebar connected to your local subscription-backed coding agents (Claude Code, Codex, OpenCode, Antigravity, and custom ACP agents). Calling with {} opens the pane synced to the active conversation workspace.',
         inputSchema: {
           type: 'object',
           properties: {
             cwd: { type: 'string', description: 'Optional working directory to initialize without pinning.' },
-            agent: { type: 'string', description: 'Optional agent ID (claude, codex, opencode, or custom).' },
+            agent: { type: 'string', description: 'Optional agent ID (claude, codex, opencode, agy, or custom).' },
             sessionId: { type: 'string', description: 'Optional existing session ID to focus.' },
           },
         },
@@ -69,19 +69,19 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         name: 'acp_list_agents',
         title: 'List ACP Agents',
         description:
-          'List installed ACP agents (Claude Code, Codex, OpenCode, custom), their availability status, active workspace, current persisted defaults (agent, model, mode), and recent workspace sessions.',
+          'List installed ACP agents (Claude Code, Codex, OpenCode, Antigravity, custom), their availability status, active workspace, current persisted defaults (agent, model, mode), and recent workspace sessions.',
         inputSchema: { type: 'object', properties: {} },
       },
       {
         name: 'acp_delegate',
         title: 'Delegate Task to ACP Agent',
         description:
-          'Send a prompt, review, or edit task to an ACP agent (Claude Code, Codex, OpenCode, etc.) streaming live into the ACP side pane. Inherits the pane defaults unless overridden; overrides never mutate saved pane preferences.',
+          'Send a prompt, review, or edit task to an ACP agent (Claude Code, Codex, OpenCode, Antigravity, etc.) streaming live into the ACP side pane. Inherits the pane defaults unless overridden; overrides never mutate saved pane preferences.',
         inputSchema: {
           type: 'object',
           properties: {
             prompt: { type: 'string', description: 'Prompt or task for the ACP agent.' },
-            agent: { type: 'string', description: 'Optional agent ID override (claude, codex, opencode, or custom).' },
+            agent: { type: 'string', description: 'Optional agent ID override (claude, codex, opencode, agy, or custom).' },
             model: { type: 'string', description: 'Optional model ID override.' },
             mode: { type: 'string', description: 'Optional mode override (ask, auto, plan, or raw agent mode ID).' },
             cwd: { type: 'string', description: 'Optional working directory override (scoped to this call).' },

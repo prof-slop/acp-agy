@@ -20,6 +20,7 @@ export function createSessionConfig(ctx) {
     draftStore,
     lastTurnResults,
     promptQueue,
+    cleanAgyConversation,
     shared,
     getConnectionKey,
     resolveConnectionKey,
@@ -535,6 +536,16 @@ export function createSessionConfig(ctx) {
         }
       } else if (startErr) {
         warning = `Could not connect to agent "${agentId}" to remove remote session (${startErr}); removed local history only.`;
+      }
+
+      if (agentId === 'agy' && typeof cleanAgyConversation === 'function') {
+        try {
+          await cleanAgyConversation(acpSessionId);
+          agentDeleted = true;
+          warning = undefined;
+        } catch (err) {
+          warning = `Failed to clean Antigravity CLI conversation "${acpSessionId}" (${err?.message || String(err)}); removed local history only.`;
+        }
       }
     }
 

@@ -167,6 +167,15 @@ export function createAgentRegistry({ pluginRoot, dataDir, env = process.env, ex
       builtIn: true,
       hint: 'Install OpenCode CLI (`opencode`) to enable.',
     },
+    {
+      id: 'agy',
+      name: 'Antigravity',
+      command: 'agy',
+      args: ['acp', '--stdio'],
+      env: { ACP_AGY_NESTED: '1' },
+      builtIn: true,
+      hint: 'Install Antigravity CLI (`agy`) to enable.',
+    },
   ];
 
   function hydrate(def) {

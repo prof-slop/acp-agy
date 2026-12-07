@@ -19,6 +19,7 @@ import { createRunSets } from './run-sets.mjs';
 import { getGitChangeset } from './git-changeset.mjs';
 import { readCodexRateLimits } from './rate-limits.mjs';
 import { buildResumeCommand } from './resume-command.mjs';
+import { cleanAgyConversation as defaultCleanAgyConversation } from './agy-cleanup.mjs';
 import { isSamePath, pruneStaleWorktrees, removeSessionWorktree } from './worktrees.mjs';
 
 const shellQuote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;
@@ -36,9 +37,12 @@ export function createAcpHub({
   codexHome,
   turnJournalOptions,
   draftStore: injectedDraftStore,
+  cleanAgyConversation: injectedCleanAgyConversation,
   isolatedIdleMs = 10 * 60 * 1000,
   reaperIntervalMs = 60 * 1000,
 } = {}) {
+  const cleanAgyConversation =
+    injectedCleanAgyConversation || ((acpSessionId) => defaultCleanAgyConversation(acpSessionId, { agentRegistry }));
   const resolvedDataDir = dataDir || prefsStore?.dataDir || process.env.ACP_AGY_DATA_DIR || process.env.PLUGIN_DATA || path.join(process.cwd(), '.data');
   const turnJournal = createTurnJournal(resolvedDataDir, turnJournalOptions);
   const connections = new Map();
@@ -110,6 +114,7 @@ export function createAcpHub({
     sessionRuntime,
     draftStore,
     promptQueue,
+    cleanAgyConversation,
     shared,
     getConnectionKey,
     resolveConnectionKey,
@@ -454,6 +459,13 @@ export function createAcpHub({
           } catch {
             // Best-effort cleanup; never mask probe return value.
           }
+        }
+      }
+      if (agentId === 'agy' && probeSess?.acpSessionId) {
+        try {
+          await cleanAgyConversation(probeSess.acpSessionId);
+        } catch {
+          // Best-effort cleanup of probe conversation; never throw from finally.
         }
       }
     }

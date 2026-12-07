@@ -3,7 +3,9 @@ import { realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createPrefsStore, createSessionStore, createWorkspaceStore } from './stores.mjs';
 import { createAgentRegistry } from './agent-registry.mjs';
 import { createEventBus } from './event-bus.mjs';
@@ -61,7 +63,29 @@ function isEntrypoint(metaUrl) {
 }
 
 const isMain = isEntrypoint(import.meta.url);
-if (isMain) {
+if (isMain && process.env.ACP_AGY_NESTED === '1') {
+  const server = new Server(
+    { name: 'acp-agy', version: '0.1.0' },
+    { capabilities: { tools: {} } },
+  );
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));
+  server.setRequestHandler(CallToolRequestSchema, async () => ({
+    isError: true,
+    content: [
+      {
+        type: 'text',
+        text: 'Nested ACP panel is disabled inside an ACP-spawned Antigravity session (ACP_AGY_NESTED=1).',
+      },
+    ],
+  }));
+  const transport = new CoercingStdioServerTransport();
+  const shutdown = () => process.exit(0);
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+  process.stdin.on('end', shutdown);
+  process.stdin.on('close', shutdown);
+  await server.connect(transport);
+} else if (isMain) {
   const dataDir = process.env.ACP_AGY_DATA_DIR || process.env.PLUGIN_DATA || path.join(PLUGIN_ROOT, '.data');
   const prefsStore = createPrefsStore(dataDir);
   const workspaceStore = createWorkspaceStore(dataDir, prefsStore, process.cwd() || os.homedir());
