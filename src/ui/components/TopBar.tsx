@@ -16,6 +16,8 @@ interface TopBarProps {
   activeSession: SessionRecord | null;
   /** #115: unprompted local draft tab; shown in the strip, never in History. */
   draftSession?: SessionRecord | null;
+  /** #124/#125: out-of-conversation sessions to keep as tabs (tracked by App per scope). */
+  keepIds?: string[];
   workspace: WorkspaceState;
   backgroundRuns: BackgroundRun[];
   /** #100: unseen outcomes keyed by sessionId; only inactive, idle tabs render a marker. */
@@ -439,6 +441,7 @@ export function TopBar({
   onNewSession,
   onDeleteSession,
   draftSession = null,
+  keepIds,
   onPinWorkspace,
   onSwitchWorkspace,
   onFollowActiveWorkspace,
@@ -462,7 +465,6 @@ export function TopBar({
   const dragRef = useRef<StripDrag | null>(null);
   const suppressClickRef = useRef(false);
   const visibleIdsRef = useRef<string[]>([]);
-  const keptTabsRef = useRef<{ scope: string; ids: string[] }>({ scope: '', ids: [] });
   // Set by manual slides (buttons, wheel, drag); cleared when the active tab changes (#81).
   const userSlidRef = useRef(false);
   // Read by the document-level Alt+Arrow listener, which is registered once (#81).
@@ -553,20 +555,12 @@ export function TopBar({
 
   const runningIds = new Set(backgroundRuns.map((r) => r.sessionId));
   const wsName = basename(workspace.cwd);
-  // #124: remember every real session that was active in this workspace/conversation
-  // scope so it keeps its tab after the user opens a new (draft) tab.
-  const scopeKey = `${workspace.cwd}\n${workspace.conversationId ?? ''}`;
-  if (keptTabsRef.current.scope !== scopeKey) keptTabsRef.current = { scope: scopeKey, ids: [] };
-  const activeId = activeSession?.sessionId;
-  if (activeId && !isDraftSessionId(activeId) && !keptTabsRef.current.ids.includes(activeId)) {
-    keptTabsRef.current.ids.push(activeId);
-  }
   const visibleTabs = selectVisibleTabs(
     draftSession ? [...sessions, draftSession] : sessions,
     activeSession,
     workspace.conversationId,
     tabOrder,
-    keptTabsRef.current.ids,
+    keepIds,
   );
   visibleIdsRef.current = visibleTabs.map((s) => s.sessionId);
   // Drop the confirmation if its tab disappears (deleted elsewhere, workspace switch).

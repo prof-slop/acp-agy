@@ -9,6 +9,8 @@ import { PermissionBanner } from './components/PermissionBanner';
 import { Composer } from './components/Composer';
 import { draftCreateArgs, draftEffort, draftWithAgent, isDraftSessionId, newDraftTab } from './draftTab';
 import { reduceEventBatch } from './sessionEventReducer';
+import { forgetKeptTab, keptTabScope, sessionInScope, trackKeptTabs } from './keptTabs';
+import type { KeptTabs } from './keptTabs';
 import type { EventBatchState } from './sessionEventReducer';
 export { formatAgentErrorBanner } from './agentErrors';
 import type {
@@ -102,6 +104,9 @@ export function App() {
   const [draftTab, setDraftTab] = useState<SessionRecord | null>(null);
   const draftTabRef = useRef<SessionRecord | null>(null);
   const [draftActive, setDraftActive] = useState(false);
+  // #124/#125: tabs opened in the current workspace + conversation scope stay in the
+  // strip; shared by TopBar and the close/delete fallback below.
+  const keptTabsRef = useRef<KeptTabs>({ scope: '', ids: [] });
   const [transcript, setTranscript] = useState<TranscriptItem[]>([]);
   const [pendingPermissions, setPendingPermissions] = useState<PendingPermission[]>([]);
   const [backgroundRuns, setBackgroundRuns] = useState<BackgroundRun[]>([]);
@@ -626,8 +631,13 @@ export function App() {
       setDraftTab(null);
       setDraftActive(false);
       if (!activeSessionRef.current) {
-        const nextTab = selectVisibleTabs(sessions, null, workspace.conversationId)[0] || null;
-        if (nextTab) await handleSelectSession(nextTab.sessionId);
+        // #125: go back to the tab the draft was opened from (the most recently
+        // active kept tab), else the first visible tab.
+        const keepIds = keptTabsRef.current.ids;
+        const lastKeptId = [...keepIds].reverse().find((id) => sessions.some((s) => s.sessionId === id));
+        const nextId =
+          lastKeptId || selectVisibleTabs(sessions, null, workspace.conversationId, undefined, keepIds)[0]?.sessionId;
+        if (nextId) await handleSelectSession(nextId);
       }
       return;
     }
@@ -637,10 +647,12 @@ export function App() {
         { sessionId },
       );
       delete transcriptCacheRef.current[sessionId];
+      keptTabsRef.current = forgetKeptTab(keptTabsRef.current, sessionId);
       const remaining = sessions.filter((s) => s.sessionId !== sessionId);
       setSessions(remaining);
       if (activeSession?.sessionId === sessionId) {
-        const nextTab = selectVisibleTabs(remaining, null, workspace.conversationId)[0] || null;
+        const nextTab =
+          selectVisibleTabs(remaining, null, workspace.conversationId, undefined, keptTabsRef.current.ids)[0] || null;
         if (nextTab) {
           await handleSelectSession(nextTab.sessionId);
         } else {
@@ -971,6 +983,13 @@ export function App() {
       workspaceCwdRef.current = res.workspace?.cwd || '';
       setWorkspace(res.workspace);
       setSessions(res.sessions || []);
+      // #125: refreshBootstrap below is async; drop the previous scope's active tab
+      // now so it is never shown (or kept) as part of the new conversation.
+      if (res.workspace && activeSessionRef.current && !sessionInScope(activeSessionRef.current, res.workspace)) {
+        activeSessionRef.current = null;
+        setActiveSession(null);
+        setTranscript([]);
+      }
       draftTabRef.current = null;
       setDraftTab(null);
       setDraftActive(false);
@@ -1125,6 +1144,9 @@ export function App() {
   // send handoff) is excluded so the banner never flashes for the user's own turn.
   const pendingOpenSessionId = pendingOpenSessionIdRef.current;
   const statusStripRuns = backgroundRuns.filter((r) => r.sessionId !== pendingOpenSessionId);
+  // #124/#125: remember each real session active in this workspace + conversation scope;
+  // a scope change (project or conversation switch) starts a fresh list.
+  keptTabsRef.current = trackKeptTabs(keptTabsRef.current, keptTabScope(workspace), activeSession?.sessionId);
 
   if (connectError) {
     return (
@@ -1149,6 +1171,7 @@ export function App() {
       <TopBar
         sessions={sessions}
         draftSession={draftTab}
+        keepIds={keptTabsRef.current.ids}
         activeSession={activeSession || (showingDraft ? draftTab : null)}
         workspace={workspace}
         backgroundRuns={backgroundRuns}

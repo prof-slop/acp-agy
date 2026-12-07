@@ -92,10 +92,11 @@ export async function mountAppHarness(callServerToolImpl, { realComponents = [] 
         const extra =
           name === 'TopBar'
             ? `
-              export function selectVisibleTabs(sessions, activeSession, conversationId) {
+              export function selectVisibleTabs(sessions, activeSession, conversationId, _tabOrder, keepIds) {
                 const list = Array.isArray(sessions) ? sessions : [];
+                const keep = new Set(Array.isArray(keepIds) ? keepIds : []);
                 const filtered = conversationId
-                  ? list.filter((s) => s.conversationId === conversationId)
+                  ? list.filter((s) => s.conversationId === conversationId || keep.has(s.sessionId))
                   : list.slice();
                 filtered.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || a.sessionId.localeCompare(b.sessionId));
                 if (activeSession && !filtered.some((s) => s.sessionId === activeSession.sessionId)) {

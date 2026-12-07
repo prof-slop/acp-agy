@@ -8,6 +8,7 @@
 import { applyTranscriptEvents } from './transcriptEvents';
 import type { TranscriptEvent } from './transcriptEvents';
 import { formatAgentErrorBanner } from './agentErrors';
+import { sessionInScope } from './keptTabs';
 import type {
   AgentCapabilities,
   AgentDescriptor,
@@ -251,6 +252,13 @@ export function reduceEventBatch(state: EventBatchState, batch: EventBatch): Eve
         st.workspaceCwd = nextWs.cwd || '';
         st.workspace = nextWs;
         st.deferredWorkspaceCwd = null;
+        // #125: drop the previous scope's active tab now; the resync bootstrap is
+        // async, and until it resolves the old session would read as active in
+        // (and be kept by) the new conversation's tab strip.
+        if (st.activeSession && !sessionInScope(st.activeSession, nextWs)) {
+          st.activeSession = null;
+          st.transcript = [];
+        }
         resyncs += 1;
       }
     }
@@ -264,7 +272,7 @@ export function reduceEventBatch(state: EventBatchState, batch: EventBatch): Eve
     st.crashAgentId = null;
   }
   if (hasTranscriptEvents) {
-    st.transcript = applyTranscriptEvents(state.transcript, events, st.activeSession?.sessionId || null);
+    st.transcript = applyTranscriptEvents(st.transcript, events, st.activeSession?.sessionId || null);
   }
 
   return { state: st, resyncs };

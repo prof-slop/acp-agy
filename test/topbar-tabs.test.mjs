@@ -61,13 +61,14 @@ test('opening a new tab keeps the previously active out-of-conversation tab in t
     assert.equal(h.findAll(tree, (n) => n.props?.role === 'tab').length, 2);
 
     // Click "+": the draft becomes the visible tab and no real session is active.
-    tree = h.render({ activeSession: null, draftSession: draft });
+    // #125: App tracks kept tabs per scope and passes them in as keepIds.
+    tree = h.render({ activeSession: null, draftSession: draft, keepIds: ['s4'] });
     const titles = h.findAll(tree, (n) => n.props?.role === 'tab').map((t) => h.textOf(t));
     assert.equal(titles.length, 3, `current chat must stay as a tab next to the new draft, got: ${JSON.stringify(titles)}`);
     assert.ok(titles.some((t) => t.includes('Current chat')));
 
-    // A conversation switch resets the kept tabs.
-    tree = h.render({ activeSession: null, draftSession: null, workspace: { ...ws, conversationId: 'conv_2' } });
+    // A conversation switch resets the kept tabs (App sends an empty list for the new scope).
+    tree = h.render({ activeSession: null, draftSession: null, keepIds: [], workspace: { ...ws, conversationId: 'conv_2' } });
     assert.equal(h.findAll(tree, (n) => n.props?.role === 'tab').length, 0);
   } finally {
     h.cleanup();

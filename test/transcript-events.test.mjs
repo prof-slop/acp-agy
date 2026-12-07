@@ -187,7 +187,8 @@ test('sessionEventReducer coalesces batched transcript updates via applyTranscri
   // App consumes the pure reducer; the reducer owns transcript coalescing.
   assert.match(appSrc, /import\s*\{\s*reduceEventBatch\s*\}\s*from\s*'\.\/sessionEventReducer'/);
   assert.match(reducerSrc, /import\s*\{\s*applyTranscriptEvents\s*\}\s*from\s*'\.\/transcriptEvents'/);
-  assert.match(reducerSrc, /applyTranscriptEvents\(state\.transcript,\s*events,\s*st\.activeSession\?\.sessionId\s*\|\|\s*null\)/);
+  // #125: folds into st.transcript so a same-batch workspace/changed clear is not undone.
+  assert.match(reducerSrc, /applyTranscriptEvents\(st\.transcript,\s*events,\s*st\.activeSession\?\.sessionId\s*\|\|\s*null\)/);
   assert.equal(
     (reducerSrc.match(/applyTranscriptEvents\(/g) || []).length,
     1,
