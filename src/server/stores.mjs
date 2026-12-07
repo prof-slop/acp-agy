@@ -259,6 +259,15 @@ export function createWorkspaceStore(
   // #123: in-memory temporary directory switch (e.g. clicking a Recent workspace)
   // that never persists to prefs.pinnedCwd and yields on the next conversation/project change.
   let temporaryCwd = null;
+  // #126: per-conversation state for side panes bound to an Antigravity
+  // conversation (`_meta["antigravity.google/conversation_id"]`). In memory only:
+  //   convoOverrides: conversationId -> { cwd, pinned } (folder picked in that pane)
+  //   convoFallbacks: conversationId -> { cwd, workspacePaths } frozen copy of the
+  //     global workspace for a conversation the hook has not recorded yet, so a
+  //     turn in another conversation never moves this pane.
+  const convoOverrides = new Map();
+  const convoFallbacks = new Map();
+  const MAX_CONVO_STATE = 200;
   const fileListCache = new Map();
   const inflightFileScans = new Map();
 
@@ -288,14 +297,29 @@ export function createWorkspaceStore(
       const workspacePaths = stale ? [] : durablePaths(parsed.workspacePaths);
       const cwd = stale ? null : reportedCwd || workspacePaths[0] || null;
       const recentWorkspaces = durablePaths(parsed.recentWorkspaces);
+      const conversations = {};
+      if (parsed.conversations && typeof parsed.conversations === 'object' && !Array.isArray(parsed.conversations)) {
+        for (const [id, entry] of Object.entries(parsed.conversations)) {
+          const key = normalizeNonEmpty(id);
+          const entryCwd = normalizeNonEmpty(entry?.cwd);
+          if (!key || !entryCwd || isEphemeralWorktreePath(entryCwd)) continue;
+          const paths = durablePaths(entry.workspacePaths);
+          conversations[key] = {
+            cwd: entryCwd,
+            workspacePaths: paths.length > 0 ? paths : [entryCwd],
+            updatedAt: typeof entry.updatedAt === 'number' ? entry.updatedAt : null,
+          };
+        }
+      }
       cachedMtimeMs = stat.mtimeMs;
-      cachedHook = cwd || recentWorkspaces.length > 0
+      cachedHook = cwd || recentWorkspaces.length > 0 || Object.keys(conversations).length > 0
         ? {
             cwd,
             workspacePaths: workspacePaths.length > 0 || !cwd ? workspacePaths : [cwd],
             conversationId: cwd ? normalizeNonEmpty(parsed.conversationId) : null,
             updatedAt: cwd && typeof parsed.updatedAt === 'number' ? parsed.updatedAt : null,
             recentWorkspaces,
+            conversations,
           }
         : null;
       return cachedHook;
@@ -306,7 +330,7 @@ export function createWorkspaceStore(
     }
   }
 
-  function listRecentWorkspaces(prefs = prefsStore.load(), hook = getHookWorkspace()) {
+  function listRecentWorkspaces(prefs = prefsStore.load(), hook = getHookWorkspace(), { includeGlobalOverrides = true } = {}) {
     const out = [];
     const seen = new Set();
     const add = (p, { manual = false } = {}) => {
@@ -316,15 +340,75 @@ export function createWorkspaceStore(
         out.push(cleaned);
       }
     };
-    add(prefs.pinnedCwd, { manual: true });
-    add(temporaryCwd, { manual: true });
+    if (includeGlobalOverrides) {
+      add(prefs.pinnedCwd, { manual: true });
+      add(temporaryCwd, { manual: true });
+    }
     add(hook?.cwd);
     for (const p of hook?.recentWorkspaces || []) add(p);
     add(prefs.cwd);
     return out.slice(0, 10);
   }
 
-  function getActiveState() {
+  function boundedSet(map, key, value) {
+    map.delete(key);
+    map.set(key, value);
+    while (map.size > MAX_CONVO_STATE) map.delete(map.keys().next().value);
+  }
+
+  // #126: the hook's record for one conversation. A pre-#126 file has no
+  // `conversations` map, but its top-level record still describes the
+  // conversation named in `conversationId`.
+  function conversationEntry(hook, conversationId) {
+    const entry = hook?.conversations?.[conversationId];
+    if (entry) return entry;
+    if (hook?.cwd && hook.conversationId === conversationId) {
+      return { cwd: hook.cwd, workspacePaths: hook.workspacePaths, updatedAt: hook.updatedAt };
+    }
+    return null;
+  }
+
+  function getConversationState(conversationId) {
+    const prefs = prefsStore.load();
+    const hook = getHookWorkspace();
+    const entry = conversationEntry(hook, conversationId);
+    let base = entry;
+    if (entry) {
+      convoFallbacks.delete(conversationId);
+    } else {
+      // Unknown conversation: fall back to the global workspace as it was when
+      // this pane first asked, and never write it into the durable map.
+      base = convoFallbacks.get(conversationId) || null;
+      if (!base && hook?.cwd) {
+        base = { cwd: hook.cwd, workspacePaths: hook.workspacePaths, updatedAt: hook.updatedAt };
+        boundedSet(convoFallbacks, conversationId, base);
+      }
+    }
+    const override = convoOverrides.get(conversationId) || null;
+    const hookCwd = base?.cwd || null;
+    const cwd = override?.cwd || hookCwd || prefs.cwd || normalizeNonEmpty(fallbackCwd) || os.homedir();
+    const workspacePaths = override ? [override.cwd] : base?.workspacePaths?.length ? base.workspacePaths : [cwd];
+    const recent = [];
+    for (const p of [override?.cwd, hookCwd, ...listRecentWorkspaces(prefs, hook, { includeGlobalOverrides: false })]) {
+      if (p && !recent.includes(p)) recent.push(p);
+    }
+    return {
+      cwd,
+      workspacePaths,
+      conversationId: override ? null : conversationId,
+      pinned: Boolean(override?.pinned),
+      autoSynced: !override && Boolean(hookCwd),
+      hookCwd,
+      recentWorkspaces: recent.slice(0, 10),
+      updatedAt: base?.updatedAt ?? null,
+      ownerConversationId: conversationId,
+      conversationKnown: Boolean(entry),
+    };
+  }
+
+  function getActiveState({ conversationId } = {}) {
+    const convo = normalizeNonEmpty(conversationId);
+    if (convo) return getConversationState(convo);
     const prefs = prefsStore.load();
     const hook = getHookWorkspace();
     const pinned = Boolean(prefs.pinnedCwd);
@@ -350,22 +434,46 @@ export function createWorkspaceStore(
     };
   }
 
-  function setManualPin(cwd) {
+  // #126: every override accepts `{ conversationId }`; with one, only that
+  // conversation's pane changes and the global pin/prefs are left alone.
+  function setManualPin(cwd, { conversationId } = {}) {
+    const convo = normalizeNonEmpty(conversationId);
     const cleaned = normalizeNonEmpty(cwd);
+    if (convo) {
+      if (cleaned) boundedSet(convoOverrides, convo, { cwd: path.resolve(cleaned), pinned: true });
+      return getActiveState({ conversationId: convo });
+    }
     if (!cleaned) return getActiveState();
     temporaryCwd = null;
     prefsStore.save({ pinnedCwd: path.resolve(cleaned) });
     return getActiveState();
   }
 
-  function clearManualPin() {
+  function clearManualPin({ conversationId } = {}) {
+    const convo = normalizeNonEmpty(conversationId);
+    if (convo) {
+      convoOverrides.delete(convo);
+      return getActiveState({ conversationId: convo });
+    }
     temporaryCwd = null;
     prefsStore.save({ pinnedCwd: null });
     return getActiveState();
   }
 
-  function setTemporaryWorkspace(cwd) {
+  function setTemporaryWorkspace(cwd, { conversationId } = {}) {
+    const convo = normalizeNonEmpty(conversationId);
     const cleaned = normalizeNonEmpty(cwd);
+    if (convo) {
+      if (cleaned) {
+        const resolved = path.resolve(cleaned);
+        convoOverrides.delete(convo);
+        const { hookCwd } = getActiveState({ conversationId: convo });
+        if (!hookCwd || path.resolve(hookCwd) !== resolved) {
+          boundedSet(convoOverrides, convo, { cwd: resolved, pinned: false });
+        }
+      }
+      return getActiveState({ conversationId: convo });
+    }
     if (!cleaned) return getActiveState();
     const resolved = path.resolve(cleaned);
     if (prefsStore.load().pinnedCwd) {
@@ -376,7 +484,12 @@ export function createWorkspaceStore(
     return getActiveState();
   }
 
-  function clearTemporaryWorkspace() {
+  function clearTemporaryWorkspace({ conversationId } = {}) {
+    const convo = normalizeNonEmpty(conversationId);
+    if (convo) {
+      if (convoOverrides.get(convo)?.pinned === false) convoOverrides.delete(convo);
+      return getActiveState({ conversationId: convo });
+    }
     temporaryCwd = null;
     return getActiveState();
   }

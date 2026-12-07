@@ -119,6 +119,9 @@ export function createSseServer({
       const rawAfterSeq = Number(reqUrl.searchParams.get('afterSeq'));
       let cursor = Number.isFinite(rawAfterSeq) ? rawAfterSeq : 0;
       const viewId = reqUrl.searchParams.get('viewId') || 'sse';
+      // #126: a pane bound to an Antigravity conversation only gets that
+      // conversation's workspace events (SSE requests carry no MCP _meta).
+      const callerConversationId = reqUrl.searchParams.get('conversationId') || null;
 
       eventBus?.markPollerSeen?.(viewId);
 
@@ -126,7 +129,7 @@ export function createSseServer({
         let polled;
         try {
           polled = await Promise.race([
-            hub.poll({ afterSeq: cursor, timeoutMs: heartbeatMs, viewId }),
+            hub.poll({ afterSeq: cursor, timeoutMs: heartbeatMs, viewId, callerConversationId }),
             abortPromise.then(() => null),
           ]);
         } catch {
@@ -137,6 +140,9 @@ export function createSseServer({
         if ((Array.isArray(polled.events) && polled.events.length > 0) || polled.truncated) {
           if (!writeSse(`data: ${JSON.stringify(polled)}\n\n`)) break;
           if (typeof polled.seq === 'number') cursor = polled.seq;
+        } else if (typeof polled.seq === 'number' && polled.seq > cursor) {
+          // #126: every new event was addressed to another pane; skip past them.
+          cursor = polled.seq;
         } else if (!writeSse(': ping\n\n')) {
           break;
         }

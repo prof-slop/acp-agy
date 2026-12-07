@@ -198,6 +198,7 @@ export function createRunSets(ctx) {
         title: task.title,
         batchId: batch.batchId,
         waitSec: 0,
+        callerConversationId: batch.callerConversationId || null,
       });
 
       if (batch.serverExited) return;
@@ -251,13 +252,13 @@ export function createRunSets(ctx) {
     }
   }
 
-  async function startRunSet({ tasks, baseRef = 'HEAD', maxParallel, cwd, waitSec = 0 } = {}) {
+  async function startRunSet({ tasks, baseRef = 'HEAD', maxParallel, cwd, waitSec = 0, callerConversationId = null } = {}) {
     if (!Array.isArray(tasks) || tasks.length === 0) {
       return { status: 'error', error: 'tasks must be a non-empty array of explicit task definitions' };
     }
 
     const prefs = prefsStore.load();
-    const ws = workspaceStore.getActiveState();
+    const ws = workspaceStore.getActiveState({ conversationId: callerConversationId });
     const targetCwd = cwd ? path.resolve(cwd) : ws.cwd;
 
     let repoRoot;
@@ -334,6 +335,7 @@ export function createRunSets(ctx) {
       createdAt: now,
       updatedAt: now,
       tasks: normalizedTasks,
+      callerConversationId,
       donePromise,
       resolveDone,
     };

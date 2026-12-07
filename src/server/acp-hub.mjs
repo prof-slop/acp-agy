@@ -87,12 +87,42 @@ export function createAcpHub({
   // Mutable hub bookkeeping shared with the extracted modules.
   const initialWsState = workspaceStore.getActiveState();
   const initialHookWs = workspaceStore.getHookWorkspace?.();
+  // #126: focused tab per Antigravity conversation ('' = global / no _meta), so
+  // panes bound to different conversations keep their own active tab.
+  const focusedByConvo = new Map();
+  const focusKey = (conversationId) => (typeof conversationId === 'string' && conversationId.trim() ? conversationId.trim() : '');
+  function getFocusedSessionId(conversationId) {
+    return focusedByConvo.get(focusKey(conversationId)) || null;
+  }
+  function setFocusedSessionId(conversationId, sessionId) {
+    const key = focusKey(conversationId);
+    if (sessionId) {
+      focusedByConvo.delete(key);
+      focusedByConvo.set(key, sessionId);
+      while (focusedByConvo.size > 200) focusedByConvo.delete(focusedByConvo.keys().next().value);
+    } else {
+      focusedByConvo.delete(key);
+    }
+  }
+  function forgetFocusedSession(sessionId) {
+    for (const [key, id] of Array.from(focusedByConvo)) {
+      if (id === sessionId) focusedByConvo.delete(key);
+    }
+  }
   const shared = {
     closed: false,
-    focusedSessionId: null,
+    // Global (no conversation) focus; kept as a property for existing callers.
+    get focusedSessionId() {
+      return getFocusedSessionId(null);
+    },
+    set focusedSessionId(sessionId) {
+      setFocusedSessionId(null, sessionId);
+    },
     lastObservedHookCwd: initialWsState.hookCwd,
     lastObservedConversationId: initialHookWs?.conversationId ?? initialWsState.conversationId ?? null,
   };
+  // #126: last observed resolved workspace per conversation-bound pane.
+  const convoObserved = new Map(); // conversationId -> { hookCwd, known }
 
   // Wiring: each module factory receives the shared context and contributes its
   // functions back onto it, so cross-module calls (e.g. deleteSession ->
@@ -119,6 +149,9 @@ export function createAcpHub({
     promptQueue,
     cleanAgyConversation,
     shared,
+    getFocusedSessionId,
+    setFocusedSessionId,
+    forgetFocusedSession,
     getConnectionKey,
     resolveConnectionKey,
     touchConnectionActivity,
@@ -164,6 +197,7 @@ export function createAcpHub({
         cwdChanged,
         conversationChanged: convoChanged,
         workspace: state,
+        targetConversationId: null,
       });
     } else if (state.pinned && (cwdChanged || convoChanged)) {
       // #123: while explicitly pinned, keep the pinned folder intact but notify
@@ -179,6 +213,7 @@ export function createAcpHub({
         cwdChanged,
         conversationChanged: convoChanged,
         workspace: state,
+        targetConversationId: null,
       });
     } else if (!state.pinned) {
       if (observedHookCwd) shared.lastObservedHookCwd = observedHookCwd;
@@ -187,6 +222,68 @@ export function createAcpHub({
       }
     }
     return state;
+  }
+
+  // #126: the per-conversation counterpart of checkWorkspaceChanged(). A pane
+  // bound to conversation X only moves when X's own hook entry changes (or X is
+  // recorded for the first time); turns in other conversations never touch it.
+  function checkConversationWorkspace(conversationId) {
+    let state = workspaceStore.getActiveState({ conversationId });
+    const prev = convoObserved.get(conversationId);
+    const observed = { hookCwd: state.hookCwd || null, known: Boolean(state.conversationKnown) };
+    convoObserved.delete(conversationId);
+    convoObserved.set(conversationId, observed);
+    while (convoObserved.size > 200) convoObserved.delete(convoObserved.keys().next().value);
+    if (!prev) return state;
+    const cwdChanged = Boolean(observed.hookCwd && observed.hookCwd !== prev.hookCwd);
+    const becameKnown = observed.known && !prev.known;
+    if (!cwdChanged && !becameKnown) return state;
+    if (!state.pinned) {
+      const prevCwd = state.cwd;
+      if (typeof workspaceStore.clearTemporaryWorkspace === 'function') state = workspaceStore.clearTemporaryWorkspace({ conversationId });
+      const focusedId = getFocusedSessionId(conversationId);
+      const focused = focusedId ? sessionStore.get(focusedId) : null;
+      if (focusedId && (!focused || path.resolve(focused.cwd) !== path.resolve(state.cwd))) {
+        setFocusedSessionId(conversationId, null);
+      }
+      eventBus.push('workspace/changed', {
+        cwd: state.cwd,
+        workspacePaths: state.workspacePaths,
+        conversationId: state.conversationId,
+        cwdChanged: cwdChanged || path.resolve(prevCwd) !== path.resolve(state.cwd),
+        conversationChanged: false,
+        workspace: state,
+        targetConversationId: conversationId,
+      });
+    } else {
+      eventBus.push('workspace/hook', {
+        cwd: state.cwd,
+        hookCwd: state.hookCwd,
+        conversationId,
+        cwdChanged,
+        conversationChanged: false,
+        workspace: state,
+        targetConversationId: conversationId,
+      });
+    }
+    return state;
+  }
+
+  function checkWorkspaceFor(conversationId) {
+    const convo = focusKey(conversationId);
+    return convo ? checkConversationWorkspace(convo) : checkWorkspaceChanged();
+  }
+
+  function checkAllWorkspaces() {
+    checkWorkspaceChanged();
+    for (const convo of Array.from(convoObserved.keys())) checkConversationWorkspace(convo);
+  }
+
+  // #126: workspace events are addressed to one pane scope: null = global views,
+  // otherwise the pane bound to that Antigravity conversation.
+  function isEventVisibleTo(evt, conversationId) {
+    if (evt?.type !== 'workspace/changed' && evt?.type !== 'workspace/hook') return true;
+    return (evt.payload?.targetConversationId ?? null) === (focusKey(conversationId) || null);
   }
 
   // #123: watch active-workspace.json so SSE and acp_poll wake up immediately
@@ -218,7 +315,7 @@ export function createAcpHub({
           workspaceWatchTimer = null;
           if (!shared.closed) {
             try {
-              checkWorkspaceChanged();
+              checkAllWorkspaces();
             } catch {
               // Non-fatal; next poll will re-check.
             }
@@ -374,8 +471,10 @@ export function createAcpHub({
       resolveSessionContext: ({ localSessionId }) => {
         const rt = sessionRuntime.get(localSessionId);
         const turn = activeTurns.get(localSessionId);
-        const ws = workspaceStore.getActiveState();
-        const cwd = rt?.cwd || sessionStore.get(localSessionId)?.cwd || ws.cwd;
+        const stored = sessionStore.get(localSessionId);
+        // #126: allowed roots come from the session's own conversation workspace.
+        const ws = workspaceStore.getActiveState({ conversationId: stored?.conversationId || null });
+        const cwd = rt?.cwd || stored?.cwd || ws.cwd;
         const mode = turn?.mode || rt?.mode || prefsStore.load().mode;
         const allowedRoots = isPathWithinRoots(cwd, ws.workspacePaths || [])
           ? Array.from(new Set([cwd, ...(ws.workspacePaths || [])]))
@@ -569,9 +668,10 @@ export function createAcpHub({
     return { ...withResume, usage: { ...baseUsage, rateLimits } };
   }
 
-  function bootstrap({ cwd } = {}) {
+  function bootstrap({ cwd, callerConversationId } = {}) {
     sessionStore?.ingestHeadlessRuns?.();
-    const workspace = checkWorkspaceChanged();
+    const ownerConversationId = focusKey(callerConversationId) || null;
+    const workspace = checkWorkspaceFor(ownerConversationId);
     const effectiveCwd = typeof cwd === 'string' && cwd.trim() ? path.resolve(cwd.trim()) : workspace.cwd;
     const overridden = effectiveCwd !== workspace.cwd;
     const effectiveWorkspace = overridden ? { ...workspace, cwd: effectiveCwd, conversationId: null } : workspace;
@@ -591,11 +691,12 @@ export function createAcpHub({
     const candidateSessions = activeConvoId
       ? sessions.filter((s) => s.conversationId === activeConvoId)
       : sessions;
+    const focusedId = getFocusedSessionId(ownerConversationId);
     const activeSession =
-      (shared.focusedSessionId && candidateSessions.find((s) => s.sessionId === shared.focusedSessionId)) ||
+      (focusedId && candidateSessions.find((s) => s.sessionId === focusedId)) ||
       candidateSessions[0] ||
       null;
-    shared.focusedSessionId = activeSession ? activeSession.sessionId : null;
+    setFocusedSessionId(ownerConversationId, activeSession ? activeSession.sessionId : null);
     const transcript = activeSession ? sessionStore.readTranscript(activeSession.sessionId) : [];
     const activeCapabilities =
       activeSession && (sessionRuntime.has(activeSession.sessionId) || agentMetaCache.get(activeSession.agentId)?.probed)
@@ -603,6 +704,7 @@ export function createAcpHub({
         : null;
     return {
       workspace: effectiveWorkspace,
+      ownerConversationId,
       agents,
       prefs,
       sessions,
@@ -623,24 +725,38 @@ export function createAcpHub({
     };
   }
 
-  async function poll({ afterSeq = 0, timeoutMs = 12_000, viewId = 'default' } = {}) {
-    const workspaceBefore = checkWorkspaceChanged();
-    let polled = await eventBus.poll(afterSeq, timeoutMs, viewId);
-    let workspace = workspaceBefore;
-    if (polled.events.length === 0 && !polled.truncated) {
-      workspace = checkWorkspaceChanged();
-      if (eventBus.getSeq() > afterSeq) {
-        polled = await eventBus.poll(afterSeq, 0, viewId);
+  async function poll({ afterSeq = 0, timeoutMs = 12_000, viewId = 'default', callerConversationId } = {}) {
+    const owner = focusKey(callerConversationId) || null;
+    const deadline = Date.now() + (Number(timeoutMs) || 12_000);
+    let cursor = afterSeq;
+    let workspace = checkWorkspaceFor(owner);
+    let polled;
+    let events;
+    for (;;) {
+      polled = await eventBus.poll(cursor, Math.max(50, deadline - Date.now()), viewId);
+      if (polled.events.length === 0 && !polled.truncated) {
+        workspace = checkWorkspaceFor(owner);
+        if (eventBus.getSeq() > cursor) {
+          polled = await eventBus.poll(cursor, 0, viewId);
+        }
       }
+      events = polled.events.filter((evt) => isEventVisibleTo(evt, owner));
+      // #126: if every new event was addressed to another pane, keep waiting
+      // past them instead of waking this pane with an empty batch.
+      if (events.length > 0 || polled.truncated || polled.events.length === 0 || deadline - Date.now() <= 50) break;
+      cursor = polled.seq;
     }
     return {
       ...polled,
+      events,
       backgroundRuns: listBackgroundRuns({ workspace }),
       workspace,
     };
   }
 
-  function setWorkspaceOverride({ cwd, followActive, pin = true } = {}) {
+  function setWorkspaceOverride({ cwd, followActive, pin = true, callerConversationId } = {}) {
+    const owner = focusKey(callerConversationId) || null;
+    if (owner) return setConversationWorkspaceOverride(owner, { cwd, followActive, pin });
     const prevWorkspace = workspaceStore.getActiveState();
     const prevCwd = prevWorkspace.cwd;
     const prevConvo = prevWorkspace.conversationId;
@@ -675,6 +791,37 @@ export function createAcpHub({
       cwdChanged: path.resolve(prevCwd) !== path.resolve(workspace.cwd),
       conversationChanged: prevConvo !== workspace.conversationId,
       workspace,
+      targetConversationId: null,
+    });
+    return { workspace, sessions };
+  }
+
+  // #126: a folder switch in a conversation-bound pane only changes that pane.
+  function setConversationWorkspaceOverride(conversationId, { cwd, followActive, pin = true } = {}) {
+    const scope = { conversationId };
+    const prevWorkspace = workspaceStore.getActiveState(scope);
+    const target = typeof cwd === 'string' && cwd.trim() ? path.resolve(cwd.trim()) : null;
+    const matchesHook =
+      !followActive && pin === false && target && prevWorkspace.hookCwd && target === path.resolve(prevWorkspace.hookCwd);
+    const workspace = followActive || matchesHook || !target
+      ? workspaceStore.clearManualPin(scope)
+      : pin === false
+        ? workspaceStore.setTemporaryWorkspace(target, scope)
+        : workspaceStore.setManualPin(target, scope);
+    convoObserved.set(conversationId, { hookCwd: workspace.hookCwd || null, known: Boolean(workspace.conversationKnown) });
+    const sessions = sessionStore.list(workspace.cwd);
+    const candidates = workspace.conversationId
+      ? sessions.filter((s) => s.conversationId === workspace.conversationId)
+      : sessions;
+    setFocusedSessionId(conversationId, candidates[0]?.sessionId || null);
+    eventBus.push('workspace/changed', {
+      cwd: workspace.cwd,
+      workspacePaths: workspace.workspacePaths,
+      conversationId: workspace.conversationId,
+      cwdChanged: path.resolve(prevWorkspace.cwd) !== path.resolve(workspace.cwd),
+      conversationChanged: prevWorkspace.conversationId !== workspace.conversationId,
+      workspace,
+      targetConversationId: conversationId,
     });
     return { workspace, sessions };
   }
@@ -768,13 +915,14 @@ export function createAcpHub({
     clearQueue: ctx.clearQueue,
     getQueueState: (sessionId) => promptQueue.state(sessionId),
     readSession: ctx.readSession,
-    getSessionChangeset({ sessionId, cwd } = {}) {
+    getSessionChangeset({ sessionId, cwd, callerConversationId } = {}) {
       const session = sessionId ? sessionStore.get(sessionId) : null;
-      const targetCwd = session?.cwd || cwd || workspaceStore.getActiveState().cwd;
+      const targetCwd = session?.cwd || cwd || workspaceStore.getActiveState({ conversationId: callerConversationId }).cwd;
       return getGitChangeset(targetCwd);
     },
     poll,
     setWorkspaceOverride,
+    getWorkspace: (callerConversationId) => workspaceStore.getActiveState({ conversationId: callerConversationId }),
     getRuntimeModelForTest,
     listRunningSessionIds,
     getTurnWaitInfo(sessionId, turnId) {

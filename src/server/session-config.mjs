@@ -330,9 +330,11 @@ export function createSessionConfig(ctx) {
     focus = true,
     persistPrefs = false,
     backgroundBind = false,
+    callerConversationId = null,
   } = {}) {
     const prefs = prefsStore.load();
-    const ws = workspaceStore.getActiveState();
+    // #126: resolve against the calling conversation's workspace.
+    const ws = workspaceStore.getActiveState({ conversationId: callerConversationId });
     const resolvedAgent = agentId || prefs.agent;
     const resolvedCwd = cwd ? path.resolve(cwd) : ws.cwd;
     const resolvedMode = mode || prefs.mode;
@@ -383,7 +385,7 @@ export function createSessionConfig(ctx) {
             error: err?.message || String(err),
           });
         });
-      if (focus) shared.focusedSessionId = session.sessionId;
+      if (focus) ctx.setFocusedSessionId(callerConversationId, session.sessionId);
       const hydrated = ctx.hydrateSessionUsage ? ctx.hydrateSessionUsage(session) : session;
       eventBus.push('session/created', { session: hydrated });
       return { session: hydrated, capabilities, ...(agentError ? { agentError } : {}) };
@@ -405,7 +407,7 @@ export function createSessionConfig(ctx) {
       agentError = err?.message || String(err);
     }
 
-    if (focus) shared.focusedSessionId = session.sessionId;
+    if (focus) ctx.setFocusedSessionId(callerConversationId, session.sessionId);
     const rawUpdated = sessionStore.get(session.sessionId) || session;
     const updated = ctx.hydrateSessionUsage ? ctx.hydrateSessionUsage(rawUpdated) : rawUpdated;
     eventBus.push('session/created', { session: updated });
@@ -417,11 +419,11 @@ export function createSessionConfig(ctx) {
     };
   }
 
-  async function openSession(sessionId, { focus = true, backgroundBind = false } = {}) {
+  async function openSession(sessionId, { focus = true, backgroundBind = false, callerConversationId = null } = {}) {
     sessionStore?.ingestHeadlessRuns?.();
     const session = sessionStore.get(sessionId);
     if (!session) throw new Error(`Session not found: ${sessionId}`);
-    if (focus) shared.focusedSessionId = session.sessionId;
+    if (focus) ctx.setFocusedSessionId(callerConversationId, session.sessionId);
     const transcript = sessionStore.readTranscript(session.sessionId);
 
     // #82: interactive UI tab switches must return the persisted transcript immediately
@@ -500,7 +502,7 @@ export function createSessionConfig(ctx) {
     lastTurnResults.delete(sessionId);
     draftStore.deleteSession(sessionId);
     promptQueue.forget(sessionId, { persistDeletion: false });
-    if (shared.focusedSessionId === sessionId) shared.focusedSessionId = null;
+    ctx.forgetFocusedSession(sessionId);
 
     let agentDeleted = false;
     let agentClosed = false;
@@ -563,8 +565,9 @@ export function createSessionConfig(ctx) {
     };
   }
 
-  async function configureSession({ sessionId, agentId, modelId, mode, configId, value } = {}) {
-    const targetSession = sessionId ? sessionStore.get(sessionId) : shared.focusedSessionId ? sessionStore.get(shared.focusedSessionId) : null;
+  async function configureSession({ sessionId, agentId, modelId, mode, configId, value, callerConversationId = null } = {}) {
+    const focusedId = ctx.getFocusedSessionId(callerConversationId);
+    const targetSession = sessionId ? sessionStore.get(sessionId) : focusedId ? sessionStore.get(focusedId) : null;
     const targetAgent = agentId || targetSession?.agentId || prefsStore.load().agent;
 
     const patch = {};

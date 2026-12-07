@@ -52,6 +52,8 @@ export interface EventBatchState {
   crashAgentId: string | null;
   agents: AgentDescriptor[];
   isStreaming: boolean;
+  /** #126: conversation this pane is bound to; null/absent for global views. */
+  ownerConversationId?: string | null;
 }
 
 /** A raw poll/SSE response; the reducer defensively checks the events array. */
@@ -230,6 +232,13 @@ export function reduceEventBatch(state: EventBatchState, batch: EventBatch): Eve
         st.errorBanner = formatAgentErrorBanner(evt.payload, state.agents);
         st.crashAgentId = evt.payload.agentId || null;
       }
+    } else if (
+      (evt.type === 'workspace/hook' || evt.type === 'workspace/changed') &&
+      evt.payload?.targetConversationId !== undefined &&
+      (evt.payload.targetConversationId ?? null) !== (state.ownerConversationId ?? null)
+    ) {
+      // #126: addressed to another pane scope (another conversation or the
+      // global view); applying it would pull this pane to that workspace.
     } else if (evt.type === 'workspace/hook' && evt.payload?.workspace) {
       // #123: while pinned, refresh workspace metadata (hookCwd) so StatusStrip
       // can offer a 1-click Follow action without pulling the user off the pin.

@@ -54,6 +54,9 @@ function basename(p: string): string {
 
 export function App() {
   const viewIdRef = useRef(`view_${Math.random().toString(36).slice(2, 10)}`);
+  // #126: conversation this pane is bound to (from acp_bootstrap); scopes SSE
+  // and drops workspace events addressed to other conversations' panes.
+  const ownerConversationIdRef = useRef<string | null>(null);
   const seqRef = useRef(0);
   const bootstrapSeqRef = useRef(0);
   const agentSwitchSeqRef = useRef(0);
@@ -218,6 +221,7 @@ export function App() {
     crashAgentId: crashBannerAgentId,
     agents: agentsRef.current,
     isStreaming: isStreamingRef.current,
+    ownerConversationId: ownerConversationIdRef.current,
   };
 
   useEffect(() => {
@@ -304,6 +308,7 @@ export function App() {
       );
       if (seq !== bootstrapSeqRef.current) return;
       seqRef.current = data.seq || 0;
+      ownerConversationIdRef.current = data.ownerConversationId ?? null;
       workspaceCwdRef.current = data.workspace.cwd || '';
       setWorkspace(data.workspace);
       agentsRef.current = data.agents || [];
@@ -478,7 +483,9 @@ export function App() {
     );
 
     if (canUseSse && sseConfig && sseKey) {
-      const streamUrl = `${sseConfig.url}?token=${encodeURIComponent(sseConfig.token)}&afterSeq=${seqRef.current}&viewId=${encodeURIComponent(viewIdRef.current)}`;
+      const streamUrl = `${sseConfig.url}?token=${encodeURIComponent(sseConfig.token)}&afterSeq=${seqRef.current}&viewId=${encodeURIComponent(viewIdRef.current)}${
+        ownerConversationIdRef.current ? `&conversationId=${encodeURIComponent(ownerConversationIdRef.current)}` : ''
+      }`;
       try {
         const es = new EventSource(streamUrl);
         es.onmessage = (msg) => {

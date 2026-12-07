@@ -144,7 +144,7 @@ test('AcpConnection.loadSession rejects cleanly when loadTimeoutMs expires (#82)
 
 test('mcp-server acp_session_open uses backgroundBind and App.tsx switches optimistically with sequence guard (#82)', () => {
   const serverSrc = readFileSync(path.resolve('src/server/mcp-server.mjs'), 'utf8');
-  assert.match(serverSrc, /openSession\(args\.sessionId,\s*\{\s*focus:\s*true,\s*backgroundBind:\s*true\s*\}\)/);
+  assert.match(serverSrc, /openSession\(args\.sessionId,\s*\{\s*focus:\s*true,\s*backgroundBind:\s*true(?:,\s*callerConversationId)?\s*\}\)/);
 
   const appSrc = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
   assert.match(appSrc, /selectSeqRef/);

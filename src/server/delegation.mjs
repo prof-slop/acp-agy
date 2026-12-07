@@ -295,16 +295,16 @@ export function createDelegation(ctx) {
     };
   }
 
-  async function sendUserPrompt({ sessionId, text, files = [], agentId, cwd, modelId, mode } = {}) {
+  async function sendUserPrompt({ sessionId, text, files = [], agentId, cwd, modelId, mode, callerConversationId = null } = {}) {
     const cleaned = String(text || '').trim();
     if (!cleaned) throw new Error('Prompt text is required');
 
     let session = sessionId ? sessionStore.get(sessionId) : null;
     if (!session) {
-      const created = await createSession({ agentId, cwd, modelId, mode, focus: true, persistPrefs: true });
+      const created = await createSession({ agentId, cwd, modelId, mode, focus: true, persistPrefs: true, callerConversationId });
       session = created.session;
     } else {
-      shared.focusedSessionId = session.sessionId;
+      ctx.setFocusedSessionId(callerConversationId, session.sessionId);
     }
 
     // #54: user-initiated pane prompts make the active agent sticky; acp_delegate
@@ -409,6 +409,7 @@ export function createDelegation(ctx) {
     stageOnly = false,
     queueIfBusy = false,
     onProgress,
+    callerConversationId = null,
   } = {}) {
     const cleaned = String(prompt || '').trim();
     if (!cleaned) {
@@ -426,7 +427,9 @@ export function createDelegation(ctx) {
     }
 
     const prefs = prefsStore.load();
-    const ws = workspaceStore.getActiveState();
+    // #126: Gemini's calls carry their conversation; resolve and focus within it.
+    const ws = workspaceStore.getActiveState({ conversationId: callerConversationId });
+    const focusedSessionId = ctx.getFocusedSessionId(callerConversationId);
     const targetAgent = agent || prefs.agent;
     const targetCwd = cwd ? path.resolve(cwd) : ws.cwd;
     const targetMode = mode || prefs.mode;
@@ -471,8 +474,8 @@ export function createDelegation(ctx) {
         ...(batchId ? { batchId } : {}),
         lastSource: 'gemini',
       });
-      if (!shared.focusedSessionId) {
-        shared.focusedSessionId = session.sessionId;
+      if (!focusedSessionId) {
+        ctx.setFocusedSessionId(callerConversationId, session.sessionId);
       }
       const hydrated = ctx.hydrateSessionUsage ? ctx.hydrateSessionUsage(session) : session;
       eventBus.push('session/created', { session: hydrated });
@@ -498,8 +501,8 @@ export function createDelegation(ctx) {
           touchedFiles: [],
         };
       }
-    } else if (!newSession && shared.focusedSessionId) {
-      const focused = sessionStore.get(shared.focusedSessionId);
+    } else if (!newSession && focusedSessionId) {
+      const focused = sessionStore.get(focusedSessionId);
       const focusedModel = focused ? focused.modelId || prefs.modelsByAgent[targetAgent] || null : null;
       const modelMatches = !explicitModel || explicitModel === focusedModel;
       const convoMatches = !ws.conversationId || focused?.conversationId === ws.conversationId;
@@ -534,8 +537,9 @@ export function createDelegation(ctx) {
         modelId: targetModel,
         mode: targetMode,
         isolateProcess: Boolean(isolateProcess),
-        focus: !shared.focusedSessionId,
+        focus: !focusedSessionId,
         persistPrefs: false,
+        callerConversationId,
       });
       session = created.session;
     }
@@ -623,10 +627,11 @@ export function createDelegation(ctx) {
     };
   }
 
-  function readSession({ sessionId, maxTurns = 10 } = {}) {
+  function readSession({ sessionId, maxTurns = 10, callerConversationId = null } = {}) {
     sessionStore?.ingestHeadlessRuns?.();
-    const activeCwd = workspaceStore.getActiveState().cwd;
-    const focused = shared.focusedSessionId ? sessionStore.get(shared.focusedSessionId) : null;
+    const activeCwd = workspaceStore.getActiveState({ conversationId: callerConversationId }).cwd;
+    const focusedId = ctx.getFocusedSessionId(callerConversationId);
+    const focused = focusedId ? sessionStore.get(focusedId) : null;
     const validFocused = focused && path.resolve(focused.cwd) === path.resolve(activeCwd) ? focused.sessionId : null;
     const targetId = sessionId || validFocused || sessionStore.list(activeCwd)[0]?.sessionId || null;
     if (!targetId) {

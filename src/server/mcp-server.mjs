@@ -22,6 +22,15 @@ const RESOURCE_META = {
 
 const APP_ONLY = { ui: { visibility: ['app'] } };
 
+// #126: Antigravity tags every tools/call made from a conversation (including the
+// side-pane iframe's app-only calls) with this key; global sidebar views omit it.
+export const CONVERSATION_META_KEY = 'antigravity.google/conversation_id';
+
+export function getCallerConversationId(req, extra) {
+  const raw = req?.params?._meta?.[CONVERSATION_META_KEY] ?? extra?._meta?.[CONVERSATION_META_KEY];
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+}
+
 export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appHtmlPath = DEFAULT_HTML_PATH } = {}) {
   const getResourceMeta = () => {
     const origin = sseServer?.getClientConfig()?.origin;
@@ -421,13 +430,14 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
     };
   });
 
-  server.setRequestHandler(CallToolRequestSchema, async (req) => {
+  server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
     const name = req.params.name;
     const args = req.params.arguments && typeof req.params.arguments === 'object' ? req.params.arguments : {};
+    const callerConversationId = getCallerConversationId(req, extra);
 
     try {
       if (name === 'open_acp') {
-        const boot = hub.bootstrap();
+        const boot = hub.bootstrap({ callerConversationId });
         const initialCwd = typeof args.cwd === 'string' && args.cwd.trim() ? path.resolve(args.cwd.trim()) : null;
         const initialAgent = typeof args.agent === 'string' && args.agent.trim() ? args.agent.trim() : null;
         const initialSessionId = typeof args.sessionId === 'string' && args.sessionId.trim() ? args.sessionId.trim() : null;
@@ -444,7 +454,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       }
 
       if (name === 'acp_list_agents') {
-        const boot = hub.bootstrap();
+        const boot = hub.bootstrap({ callerConversationId });
         const summary = boot.agents
           .map((a) => {
             const defaultModel = boot.prefs?.modelsByAgent?.[a.id];
@@ -515,7 +525,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       }
 
       if (name === 'acp_delegate') {
-        let result = await hub.delegatePrompt(args);
+        let result = await hub.delegatePrompt({ ...args, callerConversationId });
         let waiterText = '';
         if (['running', 'needs_permission'].includes(result.status) && result.sessionId && result.turnId) {
           const waitInfo = hub.getTurnWaitInfo?.(result.sessionId, result.turnId);
@@ -573,7 +583,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       }
 
       if (name === 'acp_read_session') {
-        const data = hub.readSession(args);
+        const data = hub.readSession({ ...args, callerConversationId });
         const text = data.session
           ? `Session "${data.session.title}" (${data.session.agentId}, ${data.status}, ${data.turns.length} items, ${data.touchedFiles.length} touched files).`
           : 'No active ACP session found for this workspace.';
@@ -584,7 +594,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       }
 
       if (name === 'acp_run_set') {
-        const result = await hub.startRunSet(args);
+        const result = await hub.startRunSet({ ...args, callerConversationId });
         if (result.status === 'error' && !result.batchId) {
           return {
             isError: true,
@@ -625,7 +635,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       }
 
       if (name === 'acp_bootstrap') {
-        const data = hub.bootstrap({ cwd: args.cwd });
+        const data = hub.bootstrap({ cwd: args.cwd, callerConversationId });
         const sseCfg = sseServer?.getClientConfig();
         const structuredContent = sseCfg
           ? { ...data, sse: { url: sseCfg.url, token: sseCfg.token } }
@@ -646,7 +656,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
 
       if (name === 'acp_session_create') {
         // #85: return the new tab immediately; the agent binds in the background.
-        const data = await hub.createSession({ ...args, focus: true, persistPrefs: true, backgroundBind: true });
+        const data = await hub.createSession({ ...args, focus: true, persistPrefs: true, backgroundBind: true, callerConversationId });
         return {
           content: [{ type: 'text', text: `Created session ${data.session.sessionId}.` }],
           structuredContent: data,
@@ -654,7 +664,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       }
 
       if (name === 'acp_session_open') {
-        const data = await hub.openSession(args.sessionId, { focus: true, backgroundBind: true });
+        const data = await hub.openSession(args.sessionId, { focus: true, backgroundBind: true, callerConversationId });
         return {
           content: [{ type: 'text', text: `Opened session ${data.session.sessionId}.` }],
           structuredContent: data,
@@ -662,7 +672,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       }
 
       if (name === 'acp_session_changeset') {
-        const data = hub.getSessionChangeset({ sessionId: args.sessionId, cwd: args.cwd });
+        const data = hub.getSessionChangeset({ sessionId: args.sessionId, cwd: args.cwd, callerConversationId });
         const text = data.isGitRepo
           ? `${data.files.length} changed file${data.files.length === 1 ? '' : 's'} (+${data.totalAdded} -${data.totalRemoved})${data.branch ? ` on ${data.branch}` : ''}.`
           : 'Workspace is not a Git repository.';
@@ -702,7 +712,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       }
 
       if (name === 'acp_prompt_send') {
-        const data = await hub.sendUserPrompt(args);
+        const data = await hub.sendUserPrompt({ ...args, callerConversationId });
         return {
           content: [{ type: 'text', text: `Started turn ${data.turnId} on ${data.sessionId}.` }],
           structuredContent: data,
@@ -718,7 +728,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       }
 
       if (name === 'acp_session_configure') {
-        const data = await hub.configureSession(args);
+        const data = await hub.configureSession({ ...args, callerConversationId });
         return {
           content: [{ type: 'text', text: 'Updated ACP configuration.' }],
           structuredContent: data,
@@ -726,7 +736,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       }
 
       if (name === 'acp_workspace_set') {
-        const data = hub.setWorkspaceOverride(args);
+        const data = hub.setWorkspaceOverride({ ...args, callerConversationId });
         return {
           content: [{ type: 'text', text: `Active workspace set to ${data.workspace.cwd}.` }],
           structuredContent: data,
@@ -734,7 +744,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       }
 
       if (name === 'acp_workspace_files') {
-        const targetCwd = args.cwd || workspaceStore.getActiveState().cwd;
+        const targetCwd = args.cwd || workspaceStore.getActiveState({ conversationId: callerConversationId }).cwd;
         const files = await workspaceStore.searchFiles(targetCwd, args.query || '', args.limit || 30);
         return {
           content: [{ type: 'text', text: `Found ${files.length} files.` }],
@@ -760,6 +770,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
           afterSeq: args.afterSeq ?? 0,
           timeoutMs: args.timeoutMs ?? 12_000,
           viewId: args.viewId || 'default',
+          callerConversationId,
         });
         return {
           content: [{ type: 'text', text: `Polled ${data.events.length} events (seq ${data.seq}).` }],

@@ -57,6 +57,10 @@ export interface WorkspaceState {
   hookCwd: string | null;
   recentWorkspaces: string[];
   updatedAt: number | null;
+  /** #126: the Antigravity conversation this pane is bound to (absent for global views). */
+  ownerConversationId?: string | null;
+  /** #126: false while the hook has not recorded the owner conversation yet. */
+  conversationKnown?: boolean;
 }
 
 export interface PrefsState {
@@ -239,4 +243,6 @@ export interface BootstrapPayload {
   backgroundRuns: BackgroundRun[];
   seq: number;
   sse?: { url: string; token: string } | null;
+  /** #126: conversation id from the host's request `_meta`; null in global views. */
+  ownerConversationId?: string | null;
 }

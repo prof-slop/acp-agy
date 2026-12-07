@@ -10,6 +10,8 @@ import {
 } from '../src/server/ephemeral-workspace.mjs';
 
 const MAX_RECENT = 10;
+// #126: per-conversation workspace map, bounded so long-lived installs stay small.
+export const MAX_CONVERSATIONS = 200;
 
 function normalizeString(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
@@ -33,6 +35,33 @@ function isIgnoredWorkspacePath(p) {
   return isEphemeralWorktreePath(p) || isLinkedGitWorktree(p);
 }
 
+// Keep only well-formed, durable entries from a previously written map.
+function sanitizeConversations(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [id, entry] of Object.entries(raw)) {
+    const key = normalizeString(id);
+    const cwd = normalizeString(entry?.cwd);
+    if (!key || !cwd || isEphemeralWorktreePath(cwd)) continue;
+    const paths = normalizePathList(entry.workspacePaths).filter((p) => !isEphemeralWorktreePath(p));
+    out[key] = {
+      cwd,
+      workspacePaths: paths.length > 0 ? paths : [cwd],
+      updatedAt: Number(entry.updatedAt) || 0,
+    };
+  }
+  return out;
+}
+
+// LRU by updatedAt: newest MAX_CONVERSATIONS entries survive (the one just
+// written always does, even on an updatedAt tie).
+function trimConversations(map, keepId) {
+  const entries = Object.entries(map);
+  if (entries.length <= MAX_CONVERSATIONS) return map;
+  entries.sort((a, b) => (b[0] === keepId) - (a[0] === keepId) || b[1].updatedAt - a[1].updatedAt);
+  return Object.fromEntries(entries.slice(0, MAX_CONVERSATIONS));
+}
+
 export function syncWorkspacePayload(payload, dataDir, { env = process.env } = {}) {
   const dir = normalizeString(dataDir);
   if (!dir || !payload || typeof payload !== 'object') return false;
@@ -50,6 +79,7 @@ export function syncWorkspacePayload(payload, dataDir, { env = process.env } = {
   const filePath = path.join(dir, 'active-workspace.json');
 
   let existingRecent = [];
+  let existingConversations = {};
   try {
     if (existsSync(filePath)) {
       const prev = JSON.parse(readFileSync(filePath, 'utf8'));
@@ -59,19 +89,28 @@ export function syncWorkspacePayload(payload, dataDir, { env = process.env } = {
       if (!conversationId && prev?.cwd === cwd) {
         conversationId = normalizeString(prev.conversationId);
       }
+      existingConversations = sanitizeConversations(prev?.conversations);
     }
   } catch {
     existingRecent = [];
+    existingConversations = {};
   }
+
+  const updatedAt = Date.now();
+  const resolvedPaths = workspacePaths.length > 0 ? workspacePaths : [cwd];
 
   const recentWorkspaces = [cwd, ...existingRecent.filter((p) => p !== cwd && !isIgnoredWorkspacePath(p))]
     .slice(0, MAX_RECENT);
+  const conversations = conversationId
+    ? { ...existingConversations, [conversationId]: { cwd, workspacePaths: resolvedPaths, updatedAt } }
+    : existingConversations;
   const record = {
     cwd,
-    workspacePaths: workspacePaths.length > 0 ? workspacePaths : [cwd],
+    workspacePaths: resolvedPaths,
     conversationId,
-    updatedAt: Date.now(),
+    updatedAt,
     recentWorkspaces,
+    conversations: trimConversations(conversations, conversationId),
   };
 
   mkdirSync(dir, { recursive: true });
