@@ -636,6 +636,7 @@ export const ErrorRow = memo(function ErrorRow({
 const AssistantRow = memo(function AssistantRow({
   item,
   attribution,
+  showHoverActions,
   canSendToHost,
   canAttachToHost,
   onSendToGemini,
@@ -645,6 +646,7 @@ const AssistantRow = memo(function AssistantRow({
 }: {
   item: TranscriptItem;
   attribution?: string;
+  showHoverActions: boolean;
   canSendToHost: boolean;
   canAttachToHost: boolean;
   onSendToGemini: (text: string) => void;
@@ -677,7 +679,7 @@ const AssistantRow = memo(function AssistantRow({
     <div className="assistant-block">
       {attribution && <div className="turn-attribution">{attribution}</div>}
       <div className="assistant-prose" onClick={handleProseClick} dangerouslySetInnerHTML={{ __html: html }} />
-      {!item.streaming && item.text && (
+      {showHoverActions && !item.streaming && item.text && (
         <div className="hover-actions">
           {canSendToHost && (
             <button type="button" className="action-chip accent" onClick={() => onSendToGemini(item.text || '')}>
@@ -719,6 +721,48 @@ export function buildReviewPrompt(cs: GitChangeset): string {
     ? `\n\n\`\`\`diff\n${cs.patch}\n\`\`\`${cs.truncated ? '\n(diff truncated)' : ''}`
     : '';
   return `${header}\n${list}${diffBlock}`;
+}
+
+/**
+ * #117: returns the ids of assistant items that represent each turn's final
+ * output (the only rows that should render `.hover-actions`).
+ */
+function computeFinalTurnOutputIds(items: TranscriptItem[], isStreaming?: boolean): Set<string> {
+  const turns = new Map<string, { lastAssistant: TranscriptItem | null; hasTrailingWork: boolean }>();
+  let legacyTurn = 0;
+  let trailingTurnKey: string | null = null;
+
+  for (const it of items) {
+    if (it.kind === 'user') {
+      legacyTurn += 1;
+      trailingTurnKey = it.turnId ? `turn:${it.turnId}` : `legacy:${legacyTurn}`;
+      continue;
+    }
+    const turnKey = it.turnId ? `turn:${it.turnId}` : `legacy:${legacyTurn}`;
+    trailingTurnKey = turnKey;
+    let entry = turns.get(turnKey);
+    if (!entry) {
+      entry = { lastAssistant: null, hasTrailingWork: false };
+      turns.set(turnKey, entry);
+    }
+    if (it.kind === 'assistant') {
+      entry.lastAssistant = it;
+      entry.hasTrailingWork = false;
+    } else if (it.kind === 'tool' || it.kind === 'thought') {
+      entry.hasTrailingWork = true;
+    }
+  }
+
+  const out = new Set<string>();
+  for (const [turnKey, entry] of turns) {
+    if (isStreaming && turnKey === trailingTurnKey) continue;
+    const last = entry.lastAssistant;
+    if (!last || entry.hasTrailingWork) continue;
+    if (!last.streaming && Boolean(last.text)) {
+      out.add(last.id);
+    }
+  }
+  return out;
 }
 
 export function Transcript({
@@ -1008,6 +1052,7 @@ export function Transcript({
     if (!firstReplyByTurn.has(key)) firstReplyByTurn.set(key, it.id);
     lastReplyByTurn.set(key, it);
   }
+  const finalOutputIds = computeFinalTurnOutputIds(items, isStreaming);
 
   return (
     <div className="transcript-wrap">
@@ -1077,6 +1122,7 @@ export function Transcript({
             <AssistantRow
               key={item.id}
               attribution={attribution}
+              showHoverActions={finalOutputIds.has(item.id)}
               item={item}
               canSendToHost={canSendToHost}
               canAttachToHost={canAttachToHost}

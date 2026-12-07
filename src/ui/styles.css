@@ -1314,7 +1314,7 @@ button:disabled {
    When another row follows (tool calls, thought, next reply) reserve room for them so they
    never sit on top of that row's text. A user row has its own 12px top margin; the last
    reply keeps the compact layout from #96. */
-.assistant-block:has(+ :not(.user-row)) {
+.assistant-block:has(.hover-actions):has(+ :not(.user-row)) {
   margin-bottom: 18px;
 }
 
