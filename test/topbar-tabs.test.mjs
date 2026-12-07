@@ -40,6 +40,40 @@ test('selectVisibleTabs filters by conversationId, sorts by createdAt asc, and f
   }
 });
 
+test('opening a new tab keeps the previously active out-of-conversation tab in the strip (#124)', async () => {
+  const ws = { cwd: '/repo', workspacePaths: ['/repo'], conversationId: 'conv_1', pinned: false, autoSynced: true, hookCwd: '/repo', recentWorkspaces: ['/repo'], updatedAt: 900 };
+  const s1 = { sessionId: 's1', conversationId: 'conv_1', createdAt: 100, updatedAt: 500, agentId: 'claude', modelId: 'opus', title: 'In convo', cwd: '/repo', modeId: 'auto', acpSessionId: null, lastSource: 'user' };
+  const sLegacy = { sessionId: 's4', conversationId: null, createdAt: 200, updatedAt: 600, agentId: 'claude', modelId: 'opus', title: 'Current chat', cwd: '/repo', modeId: 'auto', acpSessionId: null, lastSource: 'user' };
+  const draft = { sessionId: 'draft_1', conversationId: 'conv_1', createdAt: 300, updatedAt: 300, agentId: 'claude', modelId: 'opus', title: 'New session', cwd: '/repo', modeId: 'auto', acpSessionId: null, lastSource: 'user' };
+  const h = await mountTopBarHarness({
+    sessions: [s1, sLegacy],
+    activeSession: sLegacy,
+    workspace: ws,
+    backgroundRuns: [],
+    onSelectSession: () => {},
+    onNewSession: () => {},
+    onDeleteSession: () => {},
+    onPinWorkspace: () => {},
+    onFollowActiveWorkspace: () => {},
+  });
+  try {
+    let tree = h.render();
+    assert.equal(h.findAll(tree, (n) => n.props?.role === 'tab').length, 2);
+
+    // Click "+": the draft becomes the visible tab and no real session is active.
+    tree = h.render({ activeSession: null, draftSession: draft });
+    const titles = h.findAll(tree, (n) => n.props?.role === 'tab').map((t) => h.textOf(t));
+    assert.equal(titles.length, 3, `current chat must stay as a tab next to the new draft, got: ${JSON.stringify(titles)}`);
+    assert.ok(titles.some((t) => t.includes('Current chat')));
+
+    // A conversation switch resets the kept tabs.
+    tree = h.render({ activeSession: null, draftSession: null, workspace: { ...ws, conversationId: 'conv_2' } });
+    assert.equal(h.findAll(tree, (n) => n.props?.role === 'tab').length, 0);
+  } finally {
+    h.cleanup();
+  }
+});
+
 test('formatTabLabel derives concise model/agent labels and disambiguates duplicates (#43)', async () => {
   const h = await mountTopBarHarness({
     sessions: [],
