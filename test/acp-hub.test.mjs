@@ -507,7 +507,7 @@ test('probeAgent closes temporary ACP probe sessions instead of leaking them (#4
   writeFileSync(
     path.join(dataDir, 'agents.json'),
     JSON.stringify({
-      agents: [{ id: 'mock-a', name: 'Mock A', command: process.execPath, args: [path.resolve('test/mock-acp-agent.mjs')] }],
+      agents: [{ id: 'mock-a', name: 'Mock A', command: process.execPath, args: [path.resolve('test/mock-acp-agent.mjs'), '--caps=close'] }],
     }),
   );
   const prefsStore = createPrefsStore(dataDir);
@@ -541,6 +541,175 @@ test('probeAgent closes temporary ACP probe sessions instead of leaking them (#4
     assert.equal(probed.status, 'available');
     assert.ok(probed.models.length >= 2);
     assert.equal(closedSessions.length, 1, 'Expected probeAgent to close its temporary probe session');
+    assert.equal(activeConn.sessionMeta.size, 0, 'Temporary probe session metadata should be cleaned up');
+  } finally {
+    hub.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('probeAgent deletes temporary probe session when agent advertises sessionCapabilities.delete (#119)', async () => {
+  const deletedSessions = [];
+  const closedSessions = [];
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'acp-probe-del-'));
+  const repoA = path.join(dataDir, 'repo-a');
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(repoA, { recursive: true });
+  writeFileSync(
+    path.join(dataDir, 'agents.json'),
+    JSON.stringify({
+      agents: [{ id: 'mock-a', name: 'Mock A', command: process.execPath, args: [path.resolve('test/mock-acp-agent.mjs')] }],
+    }),
+  );
+  const prefsStore = createPrefsStore(dataDir);
+  const workspaceStore = createWorkspaceStore(dataDir, prefsStore, repoA);
+  const sessionStore = createSessionStore(dataDir);
+  const agentRegistry = createAgentRegistry({ pluginRoot: path.resolve('.'), dataDir });
+  const eventBus = createEventBus();
+  const { AcpConnection } = await import('../src/server/acp-connection.mjs');
+
+  let activeConn = null;
+  const hub = createAcpHub({
+    prefsStore,
+    workspaceStore,
+    sessionStore,
+    agentRegistry,
+    eventBus,
+    connectionFactory: (opts) => {
+      const conn = new AcpConnection(opts);
+      activeConn = conn;
+      const origDelete = conn.deleteSession.bind(conn);
+      conn.deleteSession = async (sid) => {
+        deletedSessions.push(sid);
+        return origDelete(sid);
+      };
+      const origClose = conn.closeSession.bind(conn);
+      conn.closeSession = async (sid) => {
+        closedSessions.push(sid);
+        return origClose(sid);
+      };
+      return conn;
+    },
+  });
+
+  try {
+    const probed = await hub.probeAgent('mock-a', repoA);
+    assert.equal(probed.status, 'available');
+    assert.ok(probed.models.length >= 2);
+    assert.equal(deletedSessions.length, 1, 'Expected probeAgent to delete its temporary probe session');
+    assert.equal(closedSessions.length, 0, 'Expected probeAgent not to call session/close when session/delete succeeds');
+    assert.equal(activeConn.sessionMeta.size, 0, 'Temporary probe session metadata should be cleaned up');
+  } finally {
+    hub.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('probeAgent falls back to session/close when sessionCapabilities.delete is not advertised (#119)', async () => {
+  const deletedSessions = [];
+  const closedSessions = [];
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'acp-probe-close-only-'));
+  const repoA = path.join(dataDir, 'repo-a');
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(repoA, { recursive: true });
+  writeFileSync(
+    path.join(dataDir, 'agents.json'),
+    JSON.stringify({
+      agents: [{ id: 'mock-a', name: 'Mock A', command: process.execPath, args: [path.resolve('test/mock-acp-agent.mjs'), '--caps=close'] }],
+    }),
+  );
+  const prefsStore = createPrefsStore(dataDir);
+  const workspaceStore = createWorkspaceStore(dataDir, prefsStore, repoA);
+  const sessionStore = createSessionStore(dataDir);
+  const agentRegistry = createAgentRegistry({ pluginRoot: path.resolve('.'), dataDir });
+  const eventBus = createEventBus();
+  const { AcpConnection } = await import('../src/server/acp-connection.mjs');
+
+  let activeConn = null;
+  const hub = createAcpHub({
+    prefsStore,
+    workspaceStore,
+    sessionStore,
+    agentRegistry,
+    eventBus,
+    connectionFactory: (opts) => {
+      const conn = new AcpConnection(opts);
+      activeConn = conn;
+      const origDelete = conn.deleteSession.bind(conn);
+      conn.deleteSession = async (sid) => {
+        deletedSessions.push(sid);
+        return origDelete(sid);
+      };
+      const origClose = conn.closeSession.bind(conn);
+      conn.closeSession = async (sid) => {
+        closedSessions.push(sid);
+        return origClose(sid);
+      };
+      return conn;
+    },
+  });
+
+  try {
+    const probed = await hub.probeAgent('mock-a', repoA);
+    assert.equal(probed.status, 'available');
+    assert.equal(deletedSessions.length, 0, 'Expected probeAgent not to call session/delete when unsupported');
+    assert.equal(closedSessions.length, 1, 'Expected probeAgent to fall back to session/close');
+    assert.equal(activeConn.sessionMeta.size, 0, 'Temporary probe session metadata should be cleaned up');
+  } finally {
+    hub.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('probeAgent falls back to session/close when session/delete fails (#119)', async () => {
+  const deletedSessions = [];
+  const closedSessions = [];
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'acp-probe-del-fail-'));
+  const repoA = path.join(dataDir, 'repo-a');
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(repoA, { recursive: true });
+  writeFileSync(
+    path.join(dataDir, 'agents.json'),
+    JSON.stringify({
+      agents: [{ id: 'mock-a', name: 'Mock A', command: process.execPath, args: [path.resolve('test/mock-acp-agent.mjs')] }],
+    }),
+  );
+  const prefsStore = createPrefsStore(dataDir);
+  const workspaceStore = createWorkspaceStore(dataDir, prefsStore, repoA);
+  const sessionStore = createSessionStore(dataDir);
+  const agentRegistry = createAgentRegistry({ pluginRoot: path.resolve('.'), dataDir });
+  const eventBus = createEventBus();
+  const { AcpConnection } = await import('../src/server/acp-connection.mjs');
+
+  let activeConn = null;
+  const hub = createAcpHub({
+    prefsStore,
+    workspaceStore,
+    sessionStore,
+    agentRegistry,
+    eventBus,
+    connectionFactory: (opts) => {
+      const conn = new AcpConnection(opts);
+      activeConn = conn;
+      conn.deleteSession = async (sid) => {
+        deletedSessions.push(sid);
+        return { ok: false, supported: true, error: 'simulated delete failure' };
+      };
+      const origClose = conn.closeSession.bind(conn);
+      conn.closeSession = async (sid) => {
+        closedSessions.push(sid);
+        return origClose(sid);
+      };
+      return conn;
+    },
+  });
+
+  try {
+    const probed = await hub.probeAgent('mock-a', repoA);
+    assert.equal(probed.status, 'available');
+    assert.ok(probed.models.length >= 2);
+    assert.equal(deletedSessions.length, 1, 'Expected probeAgent to attempt session/delete first');
+    assert.equal(closedSessions.length, 1, 'Expected probeAgent to fall back to session/close when session/delete fails');
     assert.equal(activeConn.sessionMeta.size, 0, 'Temporary probe session metadata should be cleaned up');
   } finally {
     hub.close();

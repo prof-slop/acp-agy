@@ -435,8 +435,26 @@ export function createAcpHub({
         commands: meta.commands,
       };
     } finally {
-      if (probeSess?.acpSessionId && typeof conn.closeSession === 'function') {
-        await conn.closeSession(probeSess.acpSessionId);
+      if (probeSess?.acpSessionId) {
+        const supportsDelete =
+          Boolean(conn.getCapabilities?.()?.sessionCapabilities?.delete) &&
+          typeof conn.deleteSession === 'function';
+        let deleted = false;
+        if (supportsDelete) {
+          try {
+            const res = await conn.deleteSession(probeSess.acpSessionId);
+            deleted = Boolean(res?.ok);
+          } catch {
+            // Fall back to closeSession without masking probe result.
+          }
+        }
+        if (!deleted && typeof conn.closeSession === 'function') {
+          try {
+            await conn.closeSession(probeSess.acpSessionId);
+          } catch {
+            // Best-effort cleanup; never mask probe return value.
+          }
+        }
       }
     }
   }
