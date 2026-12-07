@@ -1,8 +1,127 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const PLACEHOLDER_USERS = new Set([
+  'user',
+  'username',
+  'you',
+  'me',
+  'u',
+  'example',
+  'alice',
+  'bob',
+  'dev',
+  'runner',
+  'ubuntu',
+  'runneradmin',
+  'root',
+  'admin',
+  'vscode',
+  'codespace',
+  'node',
+  'test',
+  'guest',
+  'owner',
+  'default',
+  'agent',
+  'ci',
+  'build',
+  '...',
+  '…',
+]);
+
+function isPlaceholderSegment(segment) {
+  const trimmed = String(segment || '').trim();
+  if (!trimmed) return true;
+  if (/^[<{\[][A-Za-z0-9._-]+[>}\]]$/.test(trimmed)) return true;
+  return PLACEHOLDER_USERS.has(trimmed.toLowerCase());
+}
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function defaultOsIdentity() {
+  let username = '';
+  let homedir = '';
+  try {
+    username = os.userInfo().username || '';
+  } catch {
+    username = process.env.USER || process.env.USERNAME || '';
+  }
+  try {
+    homedir = os.homedir() || '';
+  } catch {
+    homedir = '';
+  }
+  return { username, homedir };
+}
+
+export function findLocalPathLeaks(text, opts = {}) {
+  const value = String(text || '');
+  if (!value) return [];
+
+  const identity = defaultOsIdentity();
+  const username = opts.username !== undefined ? String(opts.username || '') : identity.username;
+  const homedir = opts.homedir !== undefined ? String(opts.homedir || '') : identity.homedir;
+
+  const leaks = [];
+  const seen = new Set();
+  const addLeak = (reason) => {
+    if (!seen.has(reason)) {
+      seen.add(reason);
+      leaks.push(reason);
+    }
+  };
+
+  // macOS (/Users/<name>) and Linux (/home/<name>) home paths (case-sensitive to avoid Up/Down/Home/End)
+  const posixHomeRe = /(?<![A-Za-z0-9._-])\/(?:Users|home)\/([^\s/\\'"`),;:\]]+)/g;
+  for (const match of value.matchAll(posixHomeRe)) {
+    if (!isPlaceholderSegment(match[1])) {
+      addLeak('POSIX home-directory path');
+    }
+  }
+
+  // Windows (C:\Users\<name> or C:/Users/<name>) home paths
+  const winHomeRe = /(?<![A-Za-z0-9])[A-Za-z]:[\\/]+Users[\\/]+([^\s/\\'"`),;:\]]+)/gi;
+  for (const match of value.matchAll(winHomeRe)) {
+    if (!isPlaceholderSegment(match[1])) {
+      addLeak('Windows home-directory path');
+    }
+  }
+
+  const isGenericUser = !username || username.length < 4 || PLACEHOLDER_USERS.has(username.toLowerCase());
+  if (!isGenericUser) {
+    if (homedir && homedir.length > 1) {
+      const normalizedVariants = new Set([homedir, homedir.replace(/\\/g, '/'), homedir.replace(/\//g, '\\')]);
+      for (const variant of normalizedVariants) {
+        if (variant && value.includes(variant)) {
+          addLeak('current OS home directory');
+          break;
+        }
+      }
+    }
+    const userRe = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(username)}(?![A-Za-z0-9])`, 'i');
+    if (userRe.test(value)) {
+      addLeak('current OS username');
+    }
+  }
+
+  return leaks;
+}
+
+export function assertNoLocalPathLeaks(text, fieldName, opts = {}) {
+  const leaks = findLocalPathLeaks(text, opts);
+  if (leaks.length > 0) {
+    throw new Error(
+      `Refusing to send local path or username to GitHub in ${fieldName} (${leaks.join(', ')}). Replace with a generic placeholder such as /Users/<user>/... or /workspace/acp-agy.`,
+    );
+  }
+}
 
 export const STANDARD_LABELS = [
   { name: 'P0', color: 'b60205', description: 'Critical correctness, security, or severe performance issue' },
@@ -51,8 +170,9 @@ function splitLabels(raw) {
     .filter(Boolean);
 }
 
-export function buildGhArgs({ command, positionals = [], flags = {} }, { isTTY = true } = {}) {
+export function buildGhArgs({ command, positionals = [], flags = {} }, { isTTY = true, username, homedir } = {}) {
   const repoArgs = flags.repo ? ['--repo', String(flags.repo)] : [];
+  const leakOpts = { username, homedir };
 
   if (command === 'list') {
     const out = ['issue', 'list', ...repoArgs, '--state', String(flags.state || 'open'), '--limit', String(flags.limit || 50)];
@@ -80,6 +200,8 @@ export function buildGhArgs({ command, positionals = [], flags = {} }, { isTTY =
     const title = String(flags.title || '').trim();
     if (!title) throw new Error('Missing required --title flag for "create".');
     const body = String(flags.body || '').trim();
+    assertNoLocalPathLeaks(title, '--title', leakOpts);
+    assertNoLocalPathLeaks(body, '--body', leakOpts);
     const out = ['issue', 'create', ...repoArgs, '--title', title, '--body', body];
     for (const label of splitLabels(flags.labels || flags.label)) {
       out.push('--label', label);
@@ -92,6 +214,7 @@ export function buildGhArgs({ command, positionals = [], flags = {} }, { isTTY =
     const body = String(flags.body || '').trim();
     if (!num) throw new Error('Missing issue number for "comment".');
     if (!body) throw new Error('Missing required --body flag for "comment".');
+    assertNoLocalPathLeaks(body, '--body', leakOpts);
     return ['issue', 'comment', String(num), ...repoArgs, '--body', body];
   }
 
@@ -100,7 +223,10 @@ export function buildGhArgs({ command, positionals = [], flags = {} }, { isTTY =
     if (!num) throw new Error('Missing issue number for "close".');
     const parts = [];
     if (flags.commit) parts.push(`Fixed in commit \`${String(flags.commit).trim()}\`.`);
-    if (flags.note) parts.push(String(flags.note).trim());
+    if (flags.note) {
+      assertNoLocalPathLeaks(String(flags.note), '--note', leakOpts);
+      parts.push(String(flags.note).trim());
+    }
     const out = ['issue', 'close', String(num), ...repoArgs];
     if (parts.length > 0) {
       out.push('--comment', parts.join('\n\n'));

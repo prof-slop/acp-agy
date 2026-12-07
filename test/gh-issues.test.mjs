@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildGhArgs, formatIssueView, parseCliArgs } from '../scripts/gh-issues.mjs';
+import { buildGhArgs, findLocalPathLeaks, formatIssueView, parseCliArgs } from '../scripts/gh-issues.mjs';
 
 test('parseCliArgs extracts command, positional args, and flags cleanly', () => {
   const parsed = parseCliArgs([
@@ -91,4 +91,69 @@ test('formatIssueView renders title, state, labels, body, and comments as plain 
     assert.ok(out.includes(s), `missing ${s}`);
   }
   assert.ok(formatIssueView({ number: 1, title: 'a', state: 'OPEN', labels: [], body: '', comments: [] }).includes('#1'));
+});
+
+test('findLocalPathLeaks catches macOS, Linux, Windows, truncated, and current OS user leaks', () => {
+  const opts = { username: 'jdoe', homedir: '/Users/jdoe' };
+
+  assert.ok(findLocalPathLeaks('Found in /Users/jdoe/Projects/acp-agy', opts).length > 0);
+  assert.ok(findLocalPathLeaks('Truncated read /Users/jdo…/TopBar.tsx', opts).length > 0);
+  assert.ok(findLocalPathLeaks('Linux path /home/jdoe/.config/app', opts).length > 0);
+  assert.ok(findLocalPathLeaks('Windows path C:\\Users\\jdoe\\repo', opts).length > 0);
+  assert.ok(findLocalPathLeaks('Windows slash C:/Users/jdoe/repo', opts).length > 0);
+  assert.ok(findLocalPathLeaks('Ran git grep -i jdoe: 0 matches', opts).length > 0);
+});
+
+test('findLocalPathLeaks allows generic placeholders and non-path words like Home/End', () => {
+  const opts = { username: 'jdoe', homedir: '/Users/jdoe' };
+
+  const safeInputs = [
+    'Use /Users/<user>/... or /home/<user>/... or C:\\Users\\<user>\\...',
+    'Generic placeholder /Users/.../acp-agy and /Users/…/file.ts',
+    'Test fixture paths /Users/me/repo, /home/u/.gemini/worktrees/x, /Users/user/app',
+    'Workspace path /workspace/acp-agy and ~/.gemini/antigravity/plugin_data',
+    'Keyboard nav Up/Down/Home/End and arrow/Home/End',
+  ];
+  for (const input of safeInputs) {
+    assert.deepEqual(findLocalPathLeaks(input, opts), [], `unexpected leak in: ${input}`);
+  }
+});
+
+test('findLocalPathLeaks skips bare username matching for generic OS usernames', () => {
+  assert.deepEqual(findLocalPathLeaks('Fixed user menu and runner script', { username: 'runner', homedir: '/home/runner' }), []);
+  assert.deepEqual(findLocalPathLeaks('Updated root handler', { username: 'root', homedir: '/root' }), []);
+});
+
+test('buildGhArgs blocks local user paths in create, comment, and close', () => {
+  const opts = { username: 'jdoe', homedir: '/Users/jdoe' };
+
+  assert.throws(
+    () => buildGhArgs({ command: 'create', positionals: [], flags: { title: 'Fix /Users/jdoe/app', body: 'ok' } }, opts),
+    /local path|username/i,
+  );
+  assert.throws(
+    () => buildGhArgs({ command: 'create', positionals: [], flags: { title: 'Clean title', body: 'See /home/jdoe/log' } }, opts),
+    /local path|username/i,
+  );
+  assert.throws(
+    () => buildGhArgs({ command: 'comment', positionals: ['12'], flags: { body: 'git grep -i jdoe' } }, opts),
+    /local path|username/i,
+  );
+  assert.throws(
+    () => buildGhArgs({ command: 'close', positionals: ['12'], flags: { commit: 'abc1234', note: 'Scrubbed /Users/jdoe' } }, opts),
+    /local path|username/i,
+  );
+
+  // Safe generic placeholders still succeed
+  assert.deepEqual(
+    buildGhArgs(
+      {
+        command: 'close',
+        positionals: ['12'],
+        flags: { commit: 'abc1234', note: 'Scrubbed /Users/<user>/... and verified Up/Down/Home/End' },
+      },
+      opts,
+    ),
+    ['issue', 'close', '12', '--comment', 'Fixed in commit `abc1234`.\n\nScrubbed /Users/<user>/... and verified Up/Down/Home/End'],
+  );
 });
