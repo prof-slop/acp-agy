@@ -7,7 +7,7 @@ Run your local OAuth/subscription-backed coding agents — **Claude Code**, **Co
 ## Features
 
 - **Antigravity-native UI:** Minimal single-line top bar, collapsible `Thought for Xs` rows, grouped tool/step cards with expandable output and colorized unified diffs, clickable file chips that open in Antigravity's file viewer, floating bottom composer with inline **Agent / Model / Mode** pills, `@file` mentions, `/` slash commands, and full light/dark theme inheritance via Antigravity host CSS tokens.
-- **Automatic workspace sync:** Ships a lightweight `hooks.json` (`SessionStart` + `PreInvocation`) that tracks the active Antigravity conversation's working directory in `${PLUGIN_DATA}/active-workspace.json`. Subagent invocations and ephemeral agent worktrees are ignored. Switching conversations auto-switches the pane when idle (and surfaces a non-intrusive switch banner if streaming). You can also pin any folder manually from the workspace pill.
+- **Automatic workspace sync:** Ships a lightweight `hooks.json` (`SessionStart` + `PreInvocation`) that tracks the active Antigravity conversation's working directory in `${PLUGIN_DATA}/active-workspace.json`. Subagent invocations and ephemeral agent worktrees are ignored. Each conversation's pane follows its own project: Antigravity tags pane calls with `_meta["antigravity.google/conversation_id"]`, and the hook keeps a per-conversation map (last 200 conversations), so a turn in one conversation never moves another conversation's pane. The global sidebar view follows the most recent conversation, auto-switching when idle (and showing a non-intrusive switch banner if streaming). You can also pin any folder from the workspace pill; in a conversation pane the pin applies to that conversation only.
 - **Unified multi-agent ACP hub:** Built on `@agentclientprotocol/sdk`, supporting:
   - **Claude Code** via `@agentclientprotocol/claude-agent-acp` (reuses local `claude login`)
   - **Codex** via `@agentclientprotocol/codex-acp` (reuses local `codex login`)
@@ -79,6 +79,6 @@ The mock agent used by dogfood mode reacts to prompt triggers: `[tools:N]` (N to
 ## Architecture
 
 - `plugin.json`, `mcp_config.json`, `hooks.json`, `rules/AGENTS.md` — Antigravity plugin bundle metadata, stdio MCP server config, workspace sync hooks, and Gemini delegation rules.
-- `scripts/sync-workspace-hook.mjs` — Fast atomic hook writing active workspace context to `${PLUGIN_DATA}/active-workspace.json`.
+- `scripts/sync-workspace-hook.mjs` — Fast atomic hook writing active workspace context (plus a bounded per-conversation map) to `${PLUGIN_DATA}/active-workspace.json`.
 - `src/server/` — Shared stdio MCP server (`mcp-server.mjs`, `index.mjs`), multi-agent hub (`acp-hub.mjs`), ACP stdio connection wrapper (`acp-connection.mjs`), symlink-safe FS/terminal handlers (`fs-terminal.mjs`), agent registry (`agent-registry.mjs`), event bus (`event-bus.mjs`), and persistent JSON stores (`stores.mjs`).
 - `src/ui/` — React + `@modelcontextprotocol/ext-apps/react` single-file MCP App compiled via `esbuild` (`build.mjs`).
