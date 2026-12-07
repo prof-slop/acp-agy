@@ -378,6 +378,18 @@ test('reducer ignores workspace events addressed to another pane scope (#126)', 
   assert.equal(reduceEventBatch(global, { events: [evt('workspace/changed', null, wsA)] }).resyncs, 1);
   assert.equal(reduceEventBatch(global, { events: [{ type: 'workspace/changed', payload: { workspace: wsA } }] }).resyncs, 1);
   assert.equal(reduceEventBatch(global, { events: [evt('workspace/changed', 'conv-a', wsA)] }).resyncs, 0);
+  // Cross-project and cross-conversation session/created must not hijack a blank pane (#126).
+  const sOtherProj = { sessionId: 's-proj-a', agentId: 'mock', cwd: '/workspace/proj-a', conversationId: 'conv-a', title: 'Other proj', createdAt: 1, updatedAt: 1 };
+  const sOtherConvo = { sessionId: 's-convo-a', agentId: 'mock', cwd: '/workspace/proj-b', conversationId: 'conv-a', title: 'Other convo', createdAt: 2, updatedAt: 2 };
+  const sMine = { sessionId: 's-mine', agentId: 'mock', cwd: '/workspace/proj-b', conversationId: 'conv-b', title: 'Mine', createdAt: 3, updatedAt: 3 };
+  const afterOtherProj = reduceEventBatch(state, { events: [{ type: 'session/created', payload: { session: sOtherProj } }] }).state;
+  assert.equal(afterOtherProj.sessions.length, 0, 'other project session must not leak into this pane');
+  assert.equal(afterOtherProj.activeSession, null);
+  const afterOtherConvo = reduceEventBatch(state, { events: [{ type: 'session/created', payload: { session: sOtherConvo } }] }).state;
+  assert.equal(afterOtherConvo.sessions.length, 1, 'same-project session may appear in History');
+  assert.equal(afterOtherConvo.activeSession, null, 'other conversation session must not hijack blank pane');
+  const afterMine = reduceEventBatch(state, { events: [{ type: 'session/created', payload: { session: sMine } }] }).state;
+  assert.equal(afterMine.activeSession?.sessionId, 's-mine', 'own conversation session auto-focuses blank pane');
 });
 
 test('App binds SSE to the pane conversation from acp_bootstrap (#126)', () => {

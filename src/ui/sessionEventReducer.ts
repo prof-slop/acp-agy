@@ -108,9 +108,13 @@ export function reduceEventBatch(state: EventBatchState, batch: EventBatch): Eve
       }
     } else if (evt.type === 'session/created' && evt.payload?.session) {
       const created = evt.payload.session as SessionRecord;
-      st.sessions = [created, ...st.sessions.filter((s) => s.sessionId !== created.sessionId)];
-      if (!st.activeSession) {
-        st.activeSession = created;
+      // #126: ignore sessions created in another project, and never auto-focus
+      // a blank pane onto a session created for a different conversation.
+      if (!st.workspace.cwd || !created.cwd || created.cwd === st.workspace.cwd) {
+        st.sessions = [created, ...st.sessions.filter((s) => s.sessionId !== created.sessionId)];
+        if (!st.activeSession && (!st.workspace.conversationId || created.conversationId === st.workspace.conversationId)) {
+          st.activeSession = created;
+        }
       }
     } else if (evt.type === 'session/updated' && evt.payload?.session) {
       const updated = evt.payload.session as SessionRecord;
