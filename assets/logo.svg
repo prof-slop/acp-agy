@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="hat" x1="20" y1="16" x2="108" y2="66" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#27324a"/>
+      <stop offset="55%" stop-color="#141a29"/>
+      <stop offset="100%" stop-color="#0b0f1a"/>
+    </linearGradient>
+    <linearGradient id="band" x1="34" y1="42" x2="94" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="55%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#c084fc"/>
+    </linearGradient>
+    <linearGradient id="lens" x1="26" y1="60" x2="102" y2="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+    <linearGradient id="coat" x1="24" y1="84" x2="104" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#0d1321"/>
+    </linearGradient>
+  </defs>
+  <!-- Fedora crown -->
+  <path d="M35 48 L43 22 C45 16 53 15 64 19 C75 15 83 16 85 22 L93 48 Z" fill="url(#hat)" stroke="#475569" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Glowing hatband -->
+  <path d="M37 41 Q64 47 91 41 L93 48 Q64 54 35 48 Z" fill="url(#band)"/>
+  <!-- Sweeping brim -->
+  <path d="M15 51 Q64 38 113 51 Q115 55 109 56 Q64 46 19 56 Q13 55 15 51 Z" fill="#0f172a" stroke="#64748b" stroke-width="1.8"/>
+  <!-- Tactical HUD shades -->
+  <path d="M26 59 L60 61 L56 76 C54 80 48 82 41 82 C32 82 27 77 26 68 Z" fill="#090d16" stroke="url(#lens)" stroke-width="2.6" stroke-linejoin="round"/>
+  <path d="M102 59 L68 61 L72 76 C74 80 80 82 87 82 C96 82 101 77 102 68 Z" fill="#090d16" stroke="url(#lens)" stroke-width="2.6" stroke-linejoin="round"/>
+  <path d="M59 63 Q64 60 69 63" stroke="#38bdf8" stroke-width="3" stroke-linecap="round"/>
+  <!-- Lens HUD glint (> and _) -->
+  <path d="M36 66 L43 70.5 L36 75" stroke="#67e8f9" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="78" y1="73" x2="91" y2="73" stroke="#a5b4fc" stroke-width="2.8" stroke-linecap="round"/>
+  <!-- Upturned spy collar -->
+  <path d="M26 88 L46 82 L64 112 L82 82 L102 88 L108 111 C108 114 105 115 101 115 L27 115 C23 115 20 114 20 111 Z" fill="url(#coat)" stroke="#475569" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Inner lapels -->
+  <path d="M46 82 L57 103 L64 95 L71 103 L82 82" fill="none" stroke="#94a3b8" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Glowing tie knot & blade -->
+  <polygon points="60,89 68,89 66,95 62,95" fill="#38bdf8"/>
+  <polygon points="62,96 66,96 68,113 64,116 60,113" fill="url(#band)"/>
+</svg>
