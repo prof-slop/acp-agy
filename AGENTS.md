@@ -6,6 +6,16 @@
 - **Keep commits atomic:** Stage and commit one logical change at a time. Review `git status` and `git diff` before committing.
 - **Protect sensitive files:** Never commit secrets, API keys, credentials, `.env` files, or OS/editor clutter (e.g., `.DS_Store`).
 
+## Public Repository Cleanliness & Hygiene
+
+This is a public repository. Keep every commit, test fixture, doc, and script free of personal or machine-specific data:
+
+- **No personal identifiers or hardcoded local paths:** Never hardcode local usernames, absolute home-directory paths (e.g., `/Users/<user>/...`, `/home/<user>/...`, `C:\Users\<user>\...`), personal email addresses, machine hostnames, or references to unrelated private/local projects in code, tests, scripts, docs, specs, or plans. Use generic placeholder paths (e.g., `/workspace/acp-agy`), `${PLUGIN_ROOT}` / `${PLUGIN_DATA}`, or runtime resolution (`os.homedir()`, `os.tmpdir()`).
+- **No secrets, build outputs, or scratch clutter:** Never commit credentials, OAuth tokens, logs (`*.log`), coverage outputs, screenshots, `dist/`, temporary worktrees, or local tool directories (`.claude/`, `.playwright-mcp/`, `.DS_Store`). Update `.gitignore` whenever new local/generated artifacts are introduced.
+- **Portable scripts & paths:** Avoid hardcoding OS-specific paths (such as macOS-only caches) without cross-platform fallbacks or environment-variable overrides.
+- **Keep public docs & manifests in sync:** Whenever built-in providers, MCP tools, configuration paths, or user-visible behavior change, update `README.md`, `plugin.json`, `package.json`, and `CHANGELOG.md`.
+- **Pre-commit hygiene check:** Review `git status` and `git diff --cached` before committing to ensure no personal identifiers, absolute local paths, secrets, or stray untracked files slip in.
+
 ## Commit Message Convention
 
 Use [Conventional Commits](https://www.conventionalcommits.org/):
