@@ -63,6 +63,9 @@ export function createRunSets(ctx) {
       turnId: t.turnId,
       agent: t.agent,
       model: t.model,
+      effort: t.effort ?? null,
+      ...(t.modelWarning ? { modelWarning: t.modelWarning } : {}),
+      ...(t.effortWarning ? { effortWarning: t.effortWarning } : {}),
       mode: t.mode,
       branch: t.branch,
       worktreePath: t.worktreePath,
@@ -175,6 +178,9 @@ export function createRunSets(ctx) {
     task.status = result?.status || 'error';
     task.terminal = true;
     task.model = result?.model ?? task.model;
+    task.effort = result?.effort ?? task.effort;
+    if (result?.modelWarning) task.modelWarning = result.modelWarning;
+    if (result?.effortWarning) task.effortWarning = result.effortWarning;
     task.summary = result?.summary || null;
     task.error = result?.error || null;
     task.pendingPermission =
@@ -191,6 +197,7 @@ export function createRunSets(ctx) {
         prompt: task.prompt,
         agent: task.agent,
         model: task.model,
+        effort: task.effort || undefined,
         mode: task.mode,
         cwd: batch.repoRoot,
         isolate: 'worktree',
@@ -208,6 +215,7 @@ export function createRunSets(ctx) {
       task.branch = res.branch || null;
       task.worktreePath = res.worktreePath || null;
       task.model = res.model ?? task.model;
+      task.effort = res.effort ?? task.effort;
 
       const liveTurn = task.sessionId ? activeTurns.get(task.sessionId) : null;
       if (liveTurn && liveTurn.turnId === task.turnId) {
@@ -280,6 +288,8 @@ export function createRunSets(ctx) {
       const agent = (typeof raw.agent === 'string' && raw.agent.trim()) || prefs.agent;
       const explicitModel = typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim() : null;
       const model = explicitModel || prefs.modelsByAgent[agent] || null;
+      // #128: per-task reasoning effort, scoped to the task session (never prefs, #28).
+      const effort = typeof raw.effort === 'string' && raw.effort.trim() ? raw.effort.trim() : null;
       const mode = (typeof raw.mode === 'string' && raw.mode.trim()) || prefs.mode;
       const explicitTitle = typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : null;
       const rawLabel = (typeof raw.label === 'string' && raw.label.trim()) || explicitTitle || prompt;
@@ -294,6 +304,7 @@ export function createRunSets(ctx) {
         prompt,
         agent,
         model,
+        effort,
         mode,
         sessionId: null,
         turnId: null,

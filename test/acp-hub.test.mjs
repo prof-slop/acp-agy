@@ -456,11 +456,16 @@ test('hub finalizes streaming on crash, updates focusedSessionId on workspace ch
     const evts = (await ctx.hub.poll({ afterSeq: seqBefore, timeoutMs: 60, viewId: 'v1' })).events;
     assert.ok(evts.some((e) => e.type === 'session/updated' && e.payload.session?.title === 'Title should sync'));
 
-    // 3. Delegated model override on reused session must not leak onto subsequent user turn
+    // 3. #128: a delegated model override on an explicitly targeted, already-bound session is
+    // recorded on that session (so the side-pane Model pill shows the real provider model) and
+    // the follow-up user turn continues on it — but saved global prefs are never mutated (#28).
+    assert.ok(evts.some((e) => e.type === 'session/updated' && e.payload.session?.modelId === 'mock-opus'));
+    assert.ok(evts.some((e) => e.type === 'session/meta' && e.payload.sessionId === sA.sessionId && e.payload.currentModelId === 'mock-opus'));
     const { sessionId: userSid } = await ctx.hub.sendUserPrompt({ sessionId: sA.sessionId, text: 'follow up' });
     await ctx.hub.waitForTurn({ sessionId: userSid, waitSec: 5 });
-    assert.equal(ctx.sessionStore.get(sA.sessionId).modelId, 'mock-sonnet');
-    assert.equal(ctx.hub.getRuntimeModelForTest(sA.sessionId), 'mock-sonnet');
+    assert.equal(ctx.sessionStore.get(sA.sessionId).modelId, 'mock-opus');
+    assert.equal(ctx.hub.getRuntimeModelForTest(sA.sessionId), 'mock-opus');
+    assert.equal(ctx.prefsStore.load().modelsByAgent['mock-a'], undefined, 'prefs.json must not be mutated (#28)');
 
     // 4. Overridden cwd delegation must NOT allow writing into active Antigravity workspace repoA
     const leakPath = path.join(ctx.repoA, 'leaked.txt');

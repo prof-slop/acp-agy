@@ -12,6 +12,7 @@ import { reduceEventBatch } from './sessionEventReducer';
 import { forgetKeptTab, keptTabScope, sessionInScope, trackKeptTabs } from './keptTabs';
 import type { KeptTabs } from './keptTabs';
 import type { EventBatchState } from './sessionEventReducer';
+import { normalizeModelId } from './modelSpec';
 export { formatAgentErrorBanner } from './agentErrors';
 import type {
   AgentCapabilities,
@@ -1140,10 +1141,12 @@ export function App() {
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .filter((s) => s.sessionId !== activeSession?.sessionId)
     .slice(0, 3);
-  const selectedModelId =
+  const selectedModelId = normalizeModelId(
     switchingAgentId && switchingAgentId !== activeSession?.agentId
       ? prefs.modelsByAgent[switchingAgentId] || null
-      : activeSession?.modelId || (showingDraft ? draftTab!.modelId : null) || prefs.modelsByAgent[selectedAgentId] || null;
+      : activeSession?.modelId || (showingDraft ? draftTab!.modelId : null) || prefs.modelsByAgent[selectedAgentId] || null,
+    composerModels,
+  );
   // #73: Retry is only offered when there is a prior user prompt to re-send and no turn is running.
   const canRetryLastPrompt = Boolean(activeSession && lastUserPrompt?.text && !isStreaming);
   // #92: the status strip only reports Gemini delegations running in another

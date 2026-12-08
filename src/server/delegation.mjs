@@ -41,7 +41,7 @@ export function createDelegation(ctx) {
     finalizeBackgroundStream,
   } = ctx;
 
-  function startTurn({ session, text, files = [], source = 'user', mode, modelId, preserveTitle = false }) {
+  function startTurn({ session, text, files = [], source = 'user', mode, modelId, effort = null, preserveTitle = false }) {
     if (activeTurns.has(session.sessionId)) {
       throw new Error(`Session "${session.sessionId}" is currently busy`);
     }
@@ -78,6 +78,9 @@ export function createDelegation(ctx) {
 
     const effectiveMode = mode || session.modeId || prefsStore.load().mode;
     const effectiveModel = modelId || session.modelId || prefsStore.load().modelsByAgent[session.agentId] || null;
+    // #128: only an explicit (delegated/queued) effort is an override; otherwise the bound
+    // session keeps its own/saved effort selection.
+    const effortOverride = typeof effort === 'string' && effort.trim() ? effort.trim() : null;
 
     const turn = {
       idPrefix: turnId,
@@ -88,6 +91,8 @@ export function createDelegation(ctx) {
       mode: effectiveMode,
       modelId: effectiveModel,
       modelWarning: null,
+      effort: effortOverride,
+      effortWarning: null,
       startedAt: Date.now(),
       thoughtStartedAt: null,
       thoughtText: '',
@@ -154,10 +159,15 @@ export function createDelegation(ctx) {
         const bound = await ensureAcpSessionBound(session, {
           modeOverride: effectiveMode,
           modelOverride: effectiveModel,
+          ...(effortOverride ? { effortOverride } : {}),
         });
         turn.modelId = bound.modelId ?? null;
         if (bound.modelWarning) {
           turn.modelWarning = bound.modelWarning;
+        }
+        turn.effort = bound.effortValue ?? turn.effort ?? null;
+        if (bound.effortWarning) {
+          turn.effortWarning = bound.effortWarning;
         }
         turn.acceptingUpdates = true;
         const promptRes = await bound.conn.sendPrompt({ acpSessionId: bound.acpSessionId, promptBlocks });
@@ -258,6 +268,7 @@ export function createDelegation(ctx) {
                   source: next.source,
                   mode: next.mode,
                   modelId: next.modelId,
+                  effort: next.effort ?? null,
                 });
               }
             });
@@ -279,6 +290,7 @@ export function createDelegation(ctx) {
       turnId: turn.turnId,
       agent: turn.agentId,
       model: turn.modelId,
+      effort: turn.effort ?? null,
       mode: turn.mode,
       responseText: turn.responseText,
       ...(turn.status === 'running' ? { partialOutput: turn.responseText } : {}),
@@ -291,6 +303,7 @@ export function createDelegation(ctx) {
       })),
       summary: buildTurnSummary(turn, { gitChangeset }),
       ...(turn.modelWarning ? { modelWarning: turn.modelWarning } : {}),
+      ...(turn.effortWarning ? { effortWarning: turn.effortWarning } : {}),
       ...(turn.error ? { error: turn.error } : {}),
     };
   }
@@ -366,7 +379,7 @@ export function createDelegation(ctx) {
     }
   }
 
-  function queuePromptForSession(session, { text, source = 'gemini', mode, modelId }) {
+  function queuePromptForSession(session, { text, source = 'gemini', mode, modelId, effort = null }) {
     const length = promptQueue.length(session.sessionId);
     if (length >= MAX_QUEUED_PROMPTS) {
       return {
@@ -378,7 +391,15 @@ export function createDelegation(ctx) {
       };
     }
     const queueId = `queue_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
-    const position = promptQueue.push(session.sessionId, { queueId, text, source, mode, modelId, queuedAt: Date.now() });
+    const position = promptQueue.push(session.sessionId, {
+      queueId,
+      text,
+      source,
+      mode,
+      modelId,
+      ...(effort ? { effort } : {}),
+      queuedAt: Date.now(),
+    });
     return {
       status: 'queued',
       sessionId: session.sessionId,
@@ -386,6 +407,7 @@ export function createDelegation(ctx) {
       queuePosition: position,
       agent: session.agentId,
       model: modelId ?? null,
+      effort: effort ?? null,
       mode: mode ?? null,
       responseText: '',
       touchedFiles: [],
@@ -396,6 +418,7 @@ export function createDelegation(ctx) {
     prompt,
     agent,
     model,
+    effort,
     mode,
     cwd,
     sessionId,
@@ -435,6 +458,8 @@ export function createDelegation(ctx) {
     const targetMode = mode || prefs.mode;
     const explicitModel = typeof model === 'string' && model.trim() ? model.trim() : null;
     const targetModel = explicitModel || prefs.modelsByAgent[targetAgent] || null;
+    // #128: delegated effort is scoped to the target session and never written to prefs (#28).
+    const targetEffort = typeof effort === 'string' && effort.trim() ? effort.trim() : null;
     const explicitTitle = typeof title === 'string' && title.trim() ? title.trim() : null;
 
     let session = null;
@@ -491,6 +516,7 @@ export function createDelegation(ctx) {
             text: cleaned,
             mode: targetMode,
             modelId: targetModel,
+            effort: targetEffort,
           });
         }
         return {
@@ -505,6 +531,8 @@ export function createDelegation(ctx) {
       const focused = sessionStore.get(focusedSessionId);
       const focusedModel = focused ? focused.modelId || prefs.modelsByAgent[targetAgent] || null : null;
       const modelMatches = !explicitModel || explicitModel === focusedModel;
+      // #128: like a differing model, a differing delegated effort forks instead of retuning the user's tab.
+      const effortMatches = !targetEffort || targetEffort === (focused?.effortValue ?? null);
       const convoMatches = !ws.conversationId || focused?.conversationId === ws.conversationId;
       const focusedBusy = focused ? activeTurns.has(focused.sessionId) : false;
       // #66: stageOnly/queueIfBusy may target the busy focused tab instead of forking.
@@ -516,6 +544,7 @@ export function createDelegation(ctx) {
         focused.agentId === targetAgent &&
         path.resolve(focused.cwd) === targetCwd &&
         modelMatches &&
+        effortMatches &&
         convoMatches &&
         isolationMatches
       ) {
@@ -525,6 +554,7 @@ export function createDelegation(ctx) {
             text: cleaned,
             mode: targetMode,
             modelId: targetModel,
+            effort: targetEffort,
           });
         }
       }
@@ -557,6 +587,7 @@ export function createDelegation(ctx) {
         sessionId: session.sessionId,
         agent: session.agentId,
         model: session.modelId || targetModel,
+        effort: targetEffort,
         ...(session.worktreePath ? { worktreePath: session.worktreePath } : {}),
         ...(session.worktreeBranch ? { branch: session.worktreeBranch } : {}),
         stagedText: cleaned,
@@ -571,6 +602,7 @@ export function createDelegation(ctx) {
       source: 'gemini',
       mode: targetMode,
       modelId: targetModel,
+      effort: targetEffort,
       preserveTitle: Boolean(explicitTitle),
     });
 
@@ -597,7 +629,14 @@ export function createDelegation(ctx) {
     if (!activeTurns.has(sessionId) && !shared.closed) {
       const next = promptQueue.shift(sessionId);
       if (next) {
-        startTurn({ session: sessionStore.get(sessionId), text: next.text, source: next.source, mode: next.mode, modelId: next.modelId });
+        startTurn({
+          session: sessionStore.get(sessionId),
+          text: next.text,
+          source: next.source,
+          mode: next.mode,
+          modelId: next.modelId,
+          effort: next.effort ?? null,
+        });
       }
     }
     return { ok: true, queue: promptQueue.state(sessionId) };

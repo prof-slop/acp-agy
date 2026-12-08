@@ -3,7 +3,7 @@
 // application #68), agent capability resolution, session CRUD, and
 // acp_session_configure-style preference/model/effort/mode updates.
 import path from 'node:path';
-import { extractEffortOption } from './acp-connection.mjs';
+import { applyEffortToSession, extractEffortOption, normalizeModelSelection } from './acp-connection.mjs';
 
 export function createSessionConfig(ctx) {
   const {
@@ -56,35 +56,59 @@ export function createSessionConfig(ctx) {
     };
   }
 
-  async function applyModelToBoundSession(conn, acpSessionId, agentId, desiredModel, currentModelId, knownModels) {
-    if (!desiredModel || desiredModel === currentModelId) {
-      return { modelId: currentModelId || null, modelWarning: null };
+  async function applyModelToBoundSession(
+    conn,
+    acpSessionId,
+    agentId,
+    desiredModel,
+    currentModelId,
+    knownModels,
+    { effort = null } = {},
+  ) {
+    // #128: a legacy `<model>[<effort>]` spec becomes { model, effort } when the bare model
+    // is advertised; an explicit effort always wins over the bracketed suffix.
+    const selection = normalizeModelSelection(desiredModel, effort, knownModels);
+    const target = selection.model;
+    const base = { requestedEffort: selection.effort, normalized: selection.normalized };
+    if (!target || target === currentModelId) {
+      return { ...base, modelId: currentModelId || null, modelWarning: null, changed: false };
     }
-    if (knownModels.length > 0 && !knownModels.some((m) => m.id === desiredModel)) {
+    if (knownModels.length > 0 && !knownModels.some((m) => m.id === target)) {
       return {
+        ...base,
         modelId: currentModelId || null,
-        modelWarning: `Requested model "${desiredModel}" is not supported by agent "${agentId}"${currentModelId ? `; keeping "${currentModelId}"` : ''}.`,
+        changed: false,
+        modelWarning: `Requested model "${target}" is not supported by agent "${agentId}"${currentModelId ? `; keeping "${currentModelId}"` : ''}.`,
       };
     }
     try {
-      await conn.setModel(acpSessionId, desiredModel);
-      const appliedModel = conn.sessionMeta?.get(acpSessionId)?.currentModelId || desiredModel;
-      if (appliedModel !== desiredModel) {
+      await conn.setModel(acpSessionId, target);
+      const appliedModel = conn.sessionMeta?.get(acpSessionId)?.currentModelId || target;
+      const changed = appliedModel !== currentModelId;
+      if (appliedModel !== target) {
         return {
+          ...base,
           modelId: appliedModel,
-          modelWarning: `Agent "${agentId}" did not switch to requested model "${desiredModel}"; using "${appliedModel}".`,
+          changed,
+          modelWarning: `Agent "${agentId}" did not switch to requested model "${target}"; using "${appliedModel}".`,
         };
       }
-      return { modelId: appliedModel, modelWarning: null };
+      return { ...base, modelId: appliedModel, modelWarning: null, changed };
     } catch (err) {
       const fallbackModel = conn.sessionMeta?.get(acpSessionId)?.currentModelId ?? currentModelId ?? null;
       return {
+        ...base,
         modelId: fallbackModel,
-        modelWarning: `Failed to apply model "${desiredModel}" on agent "${agentId}": ${err?.message || String(err)}${fallbackModel ? `; keeping "${fallbackModel}"` : ''}.`,
+        changed: fallbackModel !== currentModelId,
+        modelWarning: `Failed to apply model "${target}" on agent "${agentId}": ${err?.message || String(err)}${fallbackModel ? `; keeping "${fallbackModel}"` : ''}.`,
       };
     }
   }
 
+  // Returns { effort, effortWarning }. Must be called AFTER any model switch (#128: OpenCode
+  // resets effort and swaps the advertised options per model). An explicit `effortOverride`
+  // (delegation) wins over the session/prefs selection and reports a warning when the agent
+  // does not support or rejects it. Never mutates prefs (#28).
   async function applyDesiredEffortToBoundSession(
     conn,
     acpSessionId,
@@ -92,10 +116,14 @@ export function createSessionConfig(ctx) {
     agentId,
     modelId,
     currentEffort,
-    { preferSavedForModel = false } = {},
+    { preferSavedForModel = false, effortOverride = null } = {},
   ) {
+    const override = typeof effortOverride === 'string' && effortOverride.trim() ? effortOverride.trim() : null;
+    if (override) {
+      return applyEffortToSession(conn, acpSessionId, override, { agentId, fallbackEffort: currentEffort });
+    }
     if (!currentEffort || !currentEffort.configId || !Array.isArray(currentEffort.options) || currentEffort.options.length === 0) {
-      return null;
+      return { effort: null, effortWarning: null };
     }
     const prefs = prefsStore.load();
     const effortByKey = prefs.effortByKey || {};
@@ -112,20 +140,57 @@ export function createSessionConfig(ctx) {
         await conn.setConfigOption(acpSessionId, currentEffort.configId, desired);
         const latestMeta = conn.sessionMeta?.get(acpSessionId);
         const latestEffort = resolveEffort(latestMeta);
-        if (latestEffort) return latestEffort;
-        return { ...currentEffort, currentValue: desired };
+        if (latestEffort) return { effort: latestEffort, effortWarning: null };
+        return { effort: { ...currentEffort, currentValue: desired }, effortWarning: null };
       } catch {
         // Non-fatal: keep agent's current effort if rejected
       }
     }
-    return currentEffort;
+    return { effort: currentEffort, effortWarning: null };
+  }
+
+  function pushSessionMeta(session) {
+    const caps = buildSessionCapabilities(session.sessionId, session.agentId);
+    eventBus.push('session/meta', {
+      sessionId: session.sessionId,
+      agentId: session.agentId,
+      configOptions: caps.configOptions,
+      modes: caps.modes,
+      models: caps.models,
+      effort: caps.effort,
+      currentModeId: caps.currentModeId,
+      currentModelId: caps.currentModelId,
+    });
+  }
+
+  // #128: persist the resolved model/effort selection for a session (never prefs, #28).
+  // Returns the updated record when something changed, otherwise null.
+  function persistSessionSelection(sessionId, { modelId, effort, persistModel = false, persistEffort = false }) {
+    const stored = sessionStore.get(sessionId);
+    if (!stored) return null;
+    const patch = {};
+    if (persistModel && modelId && modelId !== (stored.modelId ?? null)) patch.modelId = modelId;
+    if (persistEffort) {
+      const nextConfigId = effort?.configId || null;
+      const nextValue = effort?.currentValue || null;
+      if (nextConfigId !== (stored.effortConfigId ?? null)) patch.effortConfigId = nextConfigId;
+      if (nextValue !== (stored.effortValue ?? null)) patch.effortValue = nextValue;
+    }
+    if (Object.keys(patch).length === 0) return null;
+    return sessionStore.update(sessionId, patch);
+  }
+
+  function pushSessionUpdated(updated) {
+    if (!updated) return;
+    const hydrated = ctx.hydrateSessionUsage ? ctx.hydrateSessionUsage(updated) : updated;
+    eventBus.push('session/updated', { session: hydrated });
   }
 
   // #82: single-flight per-session bind deduplication so concurrent tab clicks
   // never spawn duplicate session/load or session/new RPCs.
   const bindingPromises = new Map();
 
-  async function ensureAcpSessionBound(session, { modeOverride, modelOverride } = {}) {
+  async function ensureAcpSessionBound(session, { modeOverride, modelOverride, effortOverride } = {}) {
     const isolateProcess = Boolean(session.isolateProcess);
     const connectionKey = getConnectionKey(session.agentId, session.sessionId, isolateProcess);
     const conn = getOrCreateConnection(session.agentId, {
@@ -149,7 +214,10 @@ export function createSessionConfig(ctx) {
         rt.mode = targetMode;
       }
       const desiredModel = modelOverride || session.modelId || prefsStore.load().modelsByAgent[session.agentId] || null;
-      const knownModels = meta?.models || conn.sessionMeta?.get(rt.acpSessionId)?.models || [];
+      const liveModels = conn.sessionMeta?.get(rt.acpSessionId)?.models;
+      const knownModels = liveModels?.length ? liveModels : meta?.models || [];
+      const prevEffortValue = rt.effort?.currentValue ?? null;
+      // #128: model first, then effort against the post-switch options.
       const modelRes = await applyModelToBoundSession(
         conn,
         rt.acpSessionId,
@@ -157,18 +225,60 @@ export function createSessionConfig(ctx) {
         desiredModel,
         rt.modelId,
         knownModels,
+        { effort: effortOverride },
       );
       rt.modelId = modelRes.modelId;
+      const desiredEffort = modelRes.requestedEffort;
+      let effortWarning = null;
+      const touchedEffort = Boolean(desiredEffort) || modelRes.changed;
+      if (touchedEffort) {
+        const liveMeta = conn.sessionMeta?.get(rt.acpSessionId);
+        const currentEffort = liveMeta ? resolveEffort(liveMeta) : (rt.effort ?? null);
+        const applied = await applyDesiredEffortToBoundSession(
+          conn,
+          rt.acpSessionId,
+          session,
+          session.agentId,
+          rt.modelId,
+          currentEffort,
+          { effortOverride: desiredEffort },
+        );
+        effortWarning = applied.effortWarning;
+        const finalMeta = conn.sessionMeta?.get(rt.acpSessionId);
+        if (finalMeta?.configOptions?.length) rt.configOptions = finalMeta.configOptions;
+        rt.effort = applied.effort ?? null;
+        const prevCache = agentMetaCache.get(session.agentId) || {};
+        agentMetaCache.set(session.agentId, {
+          ...prevCache,
+          ...(finalMeta?.models?.length ? { models: finalMeta.models } : {}),
+          ...(finalMeta?.configOptions?.length ? { configOptions: finalMeta.configOptions } : {}),
+          effort: rt.effort,
+          ...(rt.modelId ? { currentModelId: rt.modelId } : {}),
+        });
+      }
+      const updated = persistSessionSelection(session.sessionId, {
+        modelId: rt.modelId,
+        effort: rt.effort,
+        persistModel: modelRes.changed || modelRes.normalized || Boolean(modelOverride),
+        persistEffort: touchedEffort,
+      });
+      if (updated || modelRes.changed || (rt.effort?.currentValue ?? null) !== prevEffortValue) {
+        // #128: delegated model/effort changes on an already-bound tab must reach the side pane.
+        pushSessionUpdated(updated || sessionStore.get(session.sessionId));
+        pushSessionMeta(session);
+      }
       return {
         conn,
         acpSessionId: rt.acpSessionId,
         contextReset: false,
         modelId: rt.modelId,
+        effortValue: rt.effort?.currentValue ?? null,
         ...(modelRes.modelWarning ? { modelWarning: modelRes.modelWarning } : {}),
+        ...(effortWarning ? { effortWarning } : {}),
       };
     }
 
-    if (!modeOverride && !modelOverride && bindingPromises.has(session.sessionId)) {
+    if (!modeOverride && !modelOverride && !effortOverride && bindingPromises.has(session.sessionId)) {
       return bindingPromises.get(session.sessionId);
     }
 
@@ -200,15 +310,21 @@ export function createSessionConfig(ctx) {
       const effectiveMode = modeOverride || session.modeId || prefsStore.load().mode;
       const effectiveModel = modelOverride || session.modelId || prefsStore.load().modelsByAgent[session.agentId] || null;
 
+      let desiredEffort = typeof effortOverride === 'string' && effortOverride.trim() ? effortOverride.trim() : null;
+      let modelNormalized = false;
       if (!bound) {
         contextReset = Boolean(session.acpSessionId);
+        // #128: createSession splits legacy `<model>[<effort>]` specs and applies effort after the model.
         bound = await conn.createSession({
           cwd: session.cwd,
           localSessionId: session.sessionId,
           mode: effectiveMode,
           modelId: effectiveModel,
+          ...(desiredEffort ? { effort: desiredEffort } : {}),
         });
         sessionStore.update(session.sessionId, { acpSessionId: bound.acpSessionId });
+        if (bound.requestedEffort) desiredEffort = bound.requestedEffort;
+        modelNormalized = Boolean(effectiveModel && bound.currentModelId && effectiveModel !== bound.currentModelId);
       }
 
       let modelWarning = bound?.modelWarning || null;
@@ -221,21 +337,25 @@ export function createSessionConfig(ctx) {
           effectiveModel,
           bound.currentModelId || null,
           knownModels,
+          { effort: desiredEffort },
         );
         bound.currentModelId = modelRes.modelId;
         modelWarning = modelRes.modelWarning;
+        desiredEffort = modelRes.requestedEffort;
+        modelNormalized = modelRes.normalized || modelRes.changed;
       }
 
       const latestBoundMeta = conn.sessionMeta?.get(bound.acpSessionId) || bound;
       const actualModelId = latestBoundMeta.currentModelId || bound.currentModelId || null;
       const initialEffort = resolveEffort(latestBoundMeta);
-      const appliedEffort = await applyDesiredEffortToBoundSession(
+      const { effort: appliedEffort, effortWarning } = await applyDesiredEffortToBoundSession(
         conn,
         bound.acpSessionId,
         session,
         session.agentId,
         actualModelId,
         initialEffort,
+        { effortOverride: desiredEffort },
       );
       const finalBoundMeta = conn.sessionMeta?.get(bound.acpSessionId) || latestBoundMeta;
       const finalConfigOptions = finalBoundMeta.configOptions?.length
@@ -248,11 +368,12 @@ export function createSessionConfig(ctx) {
       const configOptionsReported = finalConfigOptions.length > 0;
       const prevCache = agentMetaCache.get(session.agentId) || {};
       const resolvedEffort = configOptionsReported ? appliedEffort : (prevCache.effort ?? null);
+      const finalModels = finalBoundMeta.models?.length ? finalBoundMeta.models : bound.models || [];
 
       agentMetaCache.set(session.agentId, {
         ...prevCache,
         probed: true,
-        models: bound.models?.length ? bound.models : prevCache.models || [],
+        models: finalModels.length ? finalModels : prevCache.models || [],
         modes: bound.modes?.length ? bound.modes : prevCache.modes || [],
         configOptions: configOptionsReported ? finalConfigOptions : prevCache.configOptions || [],
         effort: resolvedEffort,
@@ -271,43 +392,31 @@ export function createSessionConfig(ctx) {
         ...(configOptionsReported ? { effort: appliedEffort } : {}),
       });
 
-      if (configOptionsReported) {
-        const nextEffortConfigId = appliedEffort?.configId || null;
-        const nextEffortValue = appliedEffort?.currentValue || null;
-        if (
-          nextEffortConfigId !== (session.effortConfigId ?? null) ||
-          nextEffortValue !== (session.effortValue ?? null)
-        ) {
-          sessionStore.update(session.sessionId, {
-            effortConfigId: nextEffortConfigId,
-            effortValue: nextEffortValue,
-          });
-        }
-      }
+      // #128: persist the resolved selection (normalized/overridden model, applied effort)
+      // so the side pane pills reflect the actual provider state.
+      const updated = persistSessionSelection(session.sessionId, {
+        modelId: actualModelId,
+        effort: appliedEffort,
+        persistModel: Boolean(modelOverride) || modelNormalized,
+        persistEffort: configOptionsReported,
+      });
+      pushSessionUpdated(updated);
 
       // #68: binding or respawning after a crash must refresh already-open tabs without a reload.
-      const boundCapabilities = buildSessionCapabilities(session.sessionId, session.agentId);
-      eventBus.push('session/meta', {
-        sessionId: session.sessionId,
-        agentId: session.agentId,
-        configOptions: boundCapabilities.configOptions,
-        modes: boundCapabilities.modes,
-        models: boundCapabilities.models,
-        effort: boundCapabilities.effort,
-        currentModeId: boundCapabilities.currentModeId,
-        currentModelId: boundCapabilities.currentModelId,
-      });
+      pushSessionMeta(session);
 
       return {
         conn,
         acpSessionId: bound.acpSessionId,
         contextReset,
         modelId: actualModelId,
+        effortValue: configOptionsReported ? (appliedEffort?.currentValue ?? null) : (resolvedEffort?.currentValue ?? null),
         ...(modelWarning ? { modelWarning } : {}),
+        ...(effortWarning ? { effortWarning } : {}),
       };
     })();
 
-    if (!modeOverride && !modelOverride) {
+    if (!modeOverride && !modelOverride && !effortOverride) {
       bindingPromises.set(session.sessionId, bindPromise);
       const clearBind = () => {
         if (bindingPromises.get(session.sessionId) === bindPromise) {
@@ -565,10 +674,25 @@ export function createSessionConfig(ctx) {
     };
   }
 
-  async function configureSession({ sessionId, agentId, modelId, mode, configId, value, callerConversationId = null } = {}) {
+  async function configureSession({ sessionId, agentId, modelId: requestedModelId, mode, configId, value, callerConversationId = null } = {}) {
+    let modelId = requestedModelId;
     const focusedId = ctx.getFocusedSessionId(callerConversationId);
     const targetSession = sessionId ? sessionStore.get(sessionId) : focusedId ? sessionStore.get(focusedId) : null;
     const targetAgent = agentId || targetSession?.agentId || prefsStore.load().agent;
+
+    // #128: a legacy Codex `<model>[<effort>]` pick becomes the bare model plus an effort value.
+    let legacyEffort = null;
+    if (typeof modelId === 'string' && modelId) {
+      const liveRt = targetSession ? sessionRuntime.get(targetSession.sessionId) : null;
+      const liveConn = liveRt ? connections.get(liveRt.connectionKey || resolveConnectionKey(targetSession.agentId, targetSession)) : null;
+      const liveModels = liveRt ? liveConn?.sessionMeta?.get(liveRt.acpSessionId)?.models : null;
+      const known = liveModels?.length ? liveModels : agentMetaCache.get(targetAgent)?.models || [];
+      const selection = normalizeModelSelection(modelId, null, known);
+      if (selection.normalized) {
+        modelId = selection.model;
+        legacyEffort = selection.effort;
+      }
+    }
 
     const patch = {};
     if (agentId) patch.agent = agentId;
@@ -607,15 +731,17 @@ export function createSessionConfig(ctx) {
             await conn.setModel(rt.acpSessionId, modelId);
             const connMeta = conn.sessionMeta?.get(rt.acpSessionId);
             rt.modelId = connMeta?.currentModelId || modelId;
+            // #128: effort is re-applied after the switch against the new model's options
+            // (OpenCode resets effort to its default on every model change).
             const refreshedEffort = resolveEffort(connMeta);
-            const syncedEffort = await applyDesiredEffortToBoundSession(
+            const { effort: syncedEffort } = await applyDesiredEffortToBoundSession(
               conn,
               rt.acpSessionId,
               updatedSession,
               targetSession.agentId,
               rt.modelId,
               refreshedEffort,
-              { preferSavedForModel: true },
+              legacyEffort ? { effortOverride: legacyEffort } : { preferSavedForModel: true },
             );
             const finalMeta = conn.sessionMeta?.get(rt.acpSessionId) || connMeta;
             rt.configOptions = finalMeta?.configOptions || [];
@@ -623,6 +749,7 @@ export function createSessionConfig(ctx) {
             const prevCache = agentMetaCache.get(targetSession.agentId) || {};
             agentMetaCache.set(targetSession.agentId, {
               ...prevCache,
+              ...(finalMeta?.models?.length ? { models: finalMeta.models } : {}),
               configOptions: rt.configOptions,
               effort: syncedEffort,
               currentModelId: rt.modelId,

@@ -66,6 +66,11 @@ export function createTurnJournal(dataDir, { pid = process.pid, gcGraceMs = 10 *
       status, sessionId: turn.sessionId, turnId: turn.turnId, touchedFiles,
       responseText: String(turn.responseText || '').slice(0, MAX_RESPONSE),
       summary: buildTurnSummary({ ...turn, status }),
+      // #128: keep the resolved model/effort selection (and any warnings) in journaled results.
+      ...(turn.modelId ? { model: String(turn.modelId).slice(0, 200) } : {}),
+      ...(turn.effort ? { effort: String(turn.effort).slice(0, 80) } : {}),
+      ...(turn.modelWarning ? { modelWarning: String(turn.modelWarning).slice(0, 500) } : {}),
+      ...(turn.effortWarning ? { effortWarning: String(turn.effortWarning).slice(0, 500) } : {}),
       ...(turn.error ? { error: String(turn.error).slice(0, 2000) } : {}),
     };
   }

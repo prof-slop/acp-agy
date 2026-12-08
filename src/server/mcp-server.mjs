@@ -78,7 +78,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         name: 'acp_list_agents',
         title: 'List ACP Agents',
         description:
-          'List installed ACP agents (Claude Code, Codex, OpenCode, Antigravity, custom), their availability status, active workspace, current persisted defaults (agent, model, mode), and recent workspace sessions.',
+          'List installed ACP agents (Claude Code, Codex, OpenCode, Antigravity, custom), their availability status, active workspace, current persisted defaults (agent, model, mode), advertised models and reasoning effort levels, and recent workspace sessions.',
         inputSchema: { type: 'object', properties: {} },
       },
       {
@@ -92,6 +92,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             prompt: { type: 'string', description: 'Prompt or task for the ACP agent.' },
             agent: { type: 'string', description: 'Optional agent ID override (claude, codex, opencode, agy, or custom).' },
             model: { type: 'string', description: 'Optional model ID override.' },
+            effort: { type: 'string', description: 'Optional reasoning effort / thought level override (e.g. low, medium, high), applied after the model. Must be one of the agent\'s advertised effort options (see acp_list_agents); unsupported values are reported via effortWarning.' },
             mode: { type: 'string', description: 'Optional mode override (ask, auto, plan, or raw agent mode ID).' },
             cwd: { type: 'string', description: 'Optional working directory override (scoped to this call).' },
             sessionId: { type: 'string', description: 'Optional existing session ID to continue.' },
@@ -150,6 +151,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
                   prompt: { type: 'string', description: 'Prompt or task for this isolated worker.' },
                   agent: { type: 'string', description: 'Optional agent ID override.' },
                   model: { type: 'string', description: 'Optional model ID override.' },
+                  effort: { type: 'string', description: 'Optional reasoning effort / thought level override for this task, applied after the model.' },
                   mode: { type: 'string', description: 'Optional mode override (ask, auto, plan, or raw agent mode ID).' },
                   title: { type: 'string', description: 'Optional explicit tab title.' },
                   label: { type: 'string', description: 'Optional short label for the tab title (swarm:<n> — <label>).' },
@@ -464,6 +466,11 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             const parts = [a.status];
             if (defaultModel) parts.push(`defaultModel=${defaultModel}`);
             if (modelIds.length > 0) parts.push(`models=[${modelIds.join(', ')}]`);
+            // #128: advertised reasoning effort levels (may depend on the current model).
+            const effortIds = Array.isArray(a.capabilities?.effort?.options)
+              ? a.capabilities.effort.options.map((o) => o.id).filter(Boolean)
+              : [];
+            if (effortIds.length > 0) parts.push(`effort=[${effortIds.join(', ')}]`);
             return `${a.id} (${parts.join('; ')})`;
           })
           .join(', ');

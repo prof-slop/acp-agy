@@ -4,7 +4,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { AcpConnection } from '../src/server/acp-connection.mjs';
+import { AcpConnection, applyEffortToSession, normalizeModelSelection } from '../src/server/acp-connection.mjs';
 import { createAgentRegistry } from '../src/server/agent-registry.mjs';
 import { createEventBus } from '../src/server/event-bus.mjs';
 import {
@@ -34,6 +34,7 @@ export function parseRunArgs(argv = []) {
     agent: process.env.ACP_AGENT || 'claude',
     agentExplicit: false,
     model: null,
+    effort: null,
     mode: 'auto',
     cwd: process.cwd(),
     cwdExplicit: false,
@@ -84,6 +85,10 @@ export function parseRunArgs(argv = []) {
     } else if (token === '--model' || token.startsWith('--model=')) {
       const { value, nextIndex } = takeValue(token, i);
       if (value) out.model = String(value).trim();
+      i = nextIndex;
+    } else if (token === '--effort' || token.startsWith('--effort=')) {
+      const { value, nextIndex } = takeValue(token, i);
+      if (value) out.effort = String(value).trim();
       i = nextIndex;
     } else if (token === '--mode' || token.startsWith('--mode=')) {
       const { value, nextIndex } = takeValue(token, i);
@@ -171,6 +176,7 @@ export async function listOrProbeAgents({ dataDir = defaultDataDir(), probeAgent
           currentModeId: sess.currentModeId || null,
           models: sess.models || [],
           modes: sess.modes || [],
+          effort: sess.effort || null,
         },
       };
     } finally {
@@ -190,6 +196,7 @@ export async function runHeadlessTurn(opts = {}) {
     cwd: rawCwd = process.cwd(),
     mode = 'auto',
     modelId = null,
+    effort = null,
     sessionId: rawSessionId = null,
     files = [],
     timeoutSec = null,
@@ -319,6 +326,8 @@ export async function runHeadlessTurn(opts = {}) {
   });
 
   let activeAcpSessionId = null;
+  // #128: explicit --effort wins over a legacy `<model>[<effort>]` suffix in --model.
+  let requestedEffort = typeof effort === 'string' && effort.trim() ? effort.trim() : null;
   let timedOut = false;
   let timeoutTimer = null;
 
@@ -335,6 +344,7 @@ export async function runHeadlessTurn(opts = {}) {
   try {
     let bound;
     let modelWarning = null;
+    let effortWarning = null;
 
     if (sessionId) {
       await conn.ensureStarted();
@@ -346,17 +356,25 @@ export async function runHeadlessTurn(opts = {}) {
             await conn.setMode(bound.acpSessionId, resolvedMode.nativeModeId).catch(() => {});
           }
         }
-        if (modelId && modelId !== bound.currentModelId) {
-          if (bound.models?.length > 0 && !bound.models.some((m) => m.id === modelId)) {
-            modelWarning = `Requested model "${modelId}" is not supported by agent "${agent.id}"${bound.currentModelId ? `; using "${bound.currentModelId}"` : ''}.`;
+        const selection = normalizeModelSelection(modelId, requestedEffort, bound.models || []);
+        const targetModel = selection.model;
+        requestedEffort = selection.effort;
+        if (targetModel && targetModel !== bound.currentModelId) {
+          if (bound.models?.length > 0 && !bound.models.some((m) => m.id === targetModel)) {
+            modelWarning = `Requested model "${targetModel}" is not supported by agent "${agent.id}"${bound.currentModelId ? `; using "${bound.currentModelId}"` : ''}.`;
           } else {
             try {
-              await conn.setModel(bound.acpSessionId, modelId);
-              bound.currentModelId = conn.sessionMeta?.get(bound.acpSessionId)?.currentModelId || modelId;
+              await conn.setModel(bound.acpSessionId, targetModel);
+              bound.currentModelId = conn.sessionMeta?.get(bound.acpSessionId)?.currentModelId || targetModel;
             } catch (err) {
-              modelWarning = `Failed to apply model "${modelId}" on agent "${agent.id}": ${err?.message || String(err)}.`;
+              modelWarning = `Failed to apply model "${targetModel}" on agent "${agent.id}": ${err?.message || String(err)}.`;
             }
           }
+        }
+        // #128: effort after the model, against the post-switch options.
+        if (requestedEffort) {
+          const applied = await applyEffortToSession(conn, bound.acpSessionId, requestedEffort, { agentId: agent.id });
+          effortWarning = applied.effortWarning;
         }
       }
     }
@@ -367,13 +385,18 @@ export async function runHeadlessTurn(opts = {}) {
         localSessionId: 'headless',
         mode,
         modelId,
+        ...(requestedEffort ? { effort: requestedEffort } : {}),
       });
       if (bound.modelWarning) modelWarning = bound.modelWarning;
+      if (bound.effortWarning) effortWarning = bound.effortWarning;
     }
 
     activeAcpSessionId = bound.acpSessionId;
-    const actualModel = bound.currentModelId || null;
-    log(`[acp-run] ${agent.id} (${actualModel || 'default'}, ${mode}) session=${activeAcpSessionId} cwd=${resolvedCwd}`);
+    const finalMeta = conn.sessionMeta?.get(activeAcpSessionId) || bound;
+    const actualModel = finalMeta.currentModelId || bound.currentModelId || null;
+    const finalEffort = finalMeta.effort ?? null;
+    const actualEffort = finalEffort?.currentValue || null;
+    log(`[acp-run] ${agent.id} (${actualModel || 'default'}${actualEffort ? `, effort=${actualEffort}` : ''}, ${mode}) session=${activeAcpSessionId} cwd=${resolvedCwd}`);
 
     const promptBlocks = [{ type: 'text', text: cleanedPrompt }];
     for (const relOrAbs of files || []) {
@@ -449,6 +472,8 @@ export async function runHeadlessTurn(opts = {}) {
         acpSessionId: activeAcpSessionId,
         agentId: agent.id,
         modelId: actualModel,
+        effortConfigId: finalEffort?.configId || null,
+        effortValue: actualEffort,
         modeId: mode,
         cwd: resolvedCwd,
         title: makeHeadlessTitle(cleanedPrompt),
@@ -464,6 +489,7 @@ export async function runHeadlessTurn(opts = {}) {
       status,
       agent: agent.id,
       model: actualModel,
+      effort: actualEffort,
       mode,
       cwd: resolvedCwd,
       sessionId: activeAcpSessionId,
@@ -473,6 +499,7 @@ export async function runHeadlessTurn(opts = {}) {
       touchedFiles: touchedList,
       durationMs,
       ...(modelWarning ? { modelWarning } : {}),
+      ...(effortWarning ? { effortWarning } : {}),
       ...(headlessBlockedReason ? { error: `Action requires approval (${headlessBlockedReason}). Re-run with --mode auto inside the workspace or resume interactively.` } : {}),
     };
   } catch (err) {
@@ -513,6 +540,8 @@ export async function runHeadlessTurn(opts = {}) {
         acpSessionId: activeAcpSessionId,
         agentId: agent.id,
         modelId: modelId || null,
+        effortConfigId: null,
+        effortValue: null,
         modeId: mode,
         cwd: resolvedCwd,
         title: makeHeadlessTitle(cleanedPrompt),
@@ -527,6 +556,7 @@ export async function runHeadlessTurn(opts = {}) {
       status,
       agent: agent.id,
       model: modelId || null,
+      effort: requestedEffort || null,
       mode,
       cwd: resolvedCwd,
       sessionId: activeAcpSessionId,
@@ -553,6 +583,7 @@ function printHelp() {
 Options:
   --agent <id>       Agent id: claude, codex, opencode, or custom (default: claude)
   --model <id>       Model id override (optional)
+  --effort <level>   Reasoning effort / thought level (e.g. low, medium, high), applied after --model
   --mode <mode>      auto (workspace edits), plan (read-only), or ask (fail-fast) (default: auto)
   --cwd <path>       Working directory & write boundary (default: current directory)
   --session <id>     Resume an existing ACP session id or local sess_* id
@@ -594,6 +625,7 @@ if (isEntrypoint(import.meta.url)) {
           console.log(`\nProbe (${result.probe.agentId}):`);
           console.log(`  models: ${(result.probe.models || []).map((m) => m.id).join(', ') || '(none)'}`);
           console.log(`  modes: ${(result.probe.modes || []).map((m) => m.id).join(', ') || '(none)'}`);
+          console.log(`  effort: ${(result.probe.effort?.options || []).map((o) => o.id).join(', ') || '(none)'}`);
         }
       }
       process.exit(0);
@@ -616,6 +648,7 @@ if (isEntrypoint(import.meta.url)) {
       cwdExplicit: parsed.cwdExplicit,
       mode: parsed.mode,
       modelId: parsed.model,
+      effort: parsed.effort,
       sessionId: parsed.sessionId,
       files: parsed.files,
       timeoutSec: parsed.timeoutSec,
@@ -627,6 +660,7 @@ if (isEntrypoint(import.meta.url)) {
     } else {
       if (result.responseText) process.stdout.write(`${result.responseText}\n`);
       if (result.modelWarning) process.stderr.write(`[warn] ${result.modelWarning}\n`);
+      if (result.effortWarning) process.stderr.write(`[warn] ${result.effortWarning}\n`);
       if (result.error) process.stderr.write(`[error] ${result.error}\n`);
     }
 

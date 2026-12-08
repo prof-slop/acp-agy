@@ -58,19 +58,112 @@ export function extractSessionMeta(res = {}) {
       ? rawModes.map((m) => ({ id: m.id, name: m.name || m.id, description: m.description || '' }))
       : flattenConfigSelectOptions(modeConfig?.options);
 
-  const models =
-    rawModels.length > 0
-      ? rawModels.map((m) => ({ id: m.modelId || m.id, name: m.name || m.modelId || m.id, description: m.description || '' }))
-      : flattenConfigSelectOptions(modelConfig?.options);
+  // #128: prefer the `model` config option when it advertises choices. Codex reports bare
+  // model IDs there (with effort as a separate `reasoning_effort` option) while its legacy
+  // `models.availableModels` lists compound `<model>[<effort>]` IDs that `setModel()`
+  // (which goes through `session/set_config_option`) rejects.
+  const configModels = flattenConfigSelectOptions(modelConfig?.options);
+  const useConfigModels = configModels.length > 0;
+  const models = useConfigModels
+    ? configModels
+    : rawModels.map((m) => ({ id: m.modelId || m.id, name: m.name || m.modelId || m.id, description: m.description || '' }));
+  const configModelId = modelConfig?.currentValue != null && modelConfig.currentValue !== '' ? String(modelConfig.currentValue) : null;
+  const currentModelId = useConfigModels
+    ? configModelId || res?.models?.currentModelId || null
+    : res?.models?.currentModelId || configModelId;
 
   return {
     currentModeId: res?.modes?.currentModeId || (modeConfig?.currentValue ? String(modeConfig.currentValue) : null),
-    currentModelId: res?.models?.currentModelId || (modelConfig?.currentValue ? String(modelConfig.currentValue) : null),
+    currentModelId: currentModelId || null,
     modes,
     models,
     effort: extractEffortOption(configOptions),
     configOptions,
   };
+}
+
+const MODEL_EFFORT_SPEC = /^(.+)\[([^\[\]]+)\]$/;
+
+/**
+ * #128: split a legacy Codex `<model>[<effort>]` spec into its parts.
+ * Returns `{ model, effort }`; `effort` is null when there is no bracketed suffix.
+ */
+export function splitModelEffortSpec(spec) {
+  const raw = typeof spec === 'string' ? spec.trim() : '';
+  if (!raw) return { model: null, effort: null };
+  const m = MODEL_EFFORT_SPEC.exec(raw);
+  if (!m) return { model: raw, effort: null };
+  return { model: m[1].trim(), effort: m[2].trim() || null };
+}
+
+/**
+ * #128: normalize a requested model (and optional explicit effort) against the agent's
+ * advertised models. A legacy `<model>[<effort>]` spec is split only when the full string
+ * is not advertised but its bare `<model>` is; an explicit `effort` always wins over the
+ * bracketed suffix. Returns `{ model, effort, normalized }`.
+ */
+export function normalizeModelSelection(modelId, effort = null, models = []) {
+  const explicitEffort = typeof effort === 'string' && effort.trim() ? effort.trim() : null;
+  const raw = typeof modelId === 'string' && modelId.trim() ? modelId.trim() : null;
+  if (!raw) return { model: null, effort: explicitEffort, normalized: false };
+  const ids = Array.isArray(models) ? models.map((m) => m?.id).filter(Boolean) : [];
+  if (ids.includes(raw)) return { model: raw, effort: explicitEffort, normalized: false };
+  const split = splitModelEffortSpec(raw);
+  if (split.effort && split.model && ids.includes(split.model)) {
+    return { model: split.model, effort: explicitEffort || split.effort, normalized: true };
+  }
+  return { model: raw, effort: explicitEffort, normalized: false };
+}
+
+/**
+ * #128: apply a reasoning-effort value to a bound session. Must run AFTER any model switch:
+ * some agents (OpenCode) reset effort and change the advertised effort options per model.
+ * Never throws; returns `{ effort, effortWarning }` where `effort` is the latest effort option.
+ */
+export async function applyEffortToSession(conn, acpSessionId, desired, { agentId = 'unknown', fallbackEffort = null } = {}) {
+  const readEffort = () => {
+    const meta = conn?.sessionMeta?.get?.(acpSessionId);
+    if (meta && meta.effort !== undefined) return meta.effort;
+    if (meta?.configOptions) return extractEffortOption(meta.configOptions);
+    return fallbackEffort;
+  };
+  const current = readEffort();
+  const value = typeof desired === 'string' && desired.trim() ? desired.trim() : null;
+  if (!value) return { effort: current, effortWarning: null };
+  if (!current || !current.configId || !Array.isArray(current.options) || current.options.length === 0) {
+    return {
+      effort: current || null,
+      effortWarning: `Agent "${agentId}" does not advertise a reasoning effort option; ignoring effort "${value}".`,
+    };
+  }
+  const keeping = current.currentValue ? `; keeping "${current.currentValue}"` : '';
+  if (!current.options.some((o) => o.id === value)) {
+    return {
+      effort: current,
+      effortWarning: `Requested effort "${value}" is not supported by agent "${agentId}" for the current model (options: ${current.options.map((o) => o.id).join(', ')})${keeping}.`,
+    };
+  }
+  if (value === current.currentValue) return { effort: current, effortWarning: null };
+  if (typeof conn?.setConfigOption !== 'function') {
+    return { effort: current, effortWarning: `Agent "${agentId}" cannot change reasoning effort${keeping}.` };
+  }
+  try {
+    const res = await conn.setConfigOption(acpSessionId, current.configId, value);
+    const latest = readEffort() || (Array.isArray(res?.configOptions) ? extractEffortOption(res.configOptions) : null);
+    if (!latest) return { effort: { ...current, currentValue: value }, effortWarning: null };
+    if (latest.currentValue && latest.currentValue !== value) {
+      return {
+        effort: latest,
+        effortWarning: `Agent "${agentId}" did not switch to requested effort "${value}"; using "${latest.currentValue}".`,
+      };
+    }
+    return { effort: latest.currentValue ? latest : { ...latest, currentValue: value }, effortWarning: null };
+  } catch (err) {
+    return {
+      effort: readEffort() || current,
+      effortWarning: `Failed to apply effort "${value}" on agent "${agentId}": ${err?.message || String(err)}${keeping}.`,
+    };
+  }
 }
 
 function pickAutoApproveOption(options = []) {
@@ -465,7 +558,7 @@ export class AcpConnection {
     });
   }
 
-  async createSession({ cwd, localSessionId, mode, modelId } = {}) {
+  async createSession({ cwd, localSessionId, mode, modelId, effort } = {}) {
     await this.ensureStarted();
     const res = await this.withTimeout(
       this.conn.agent.request(AGENT_METHODS.session_new, {
@@ -495,26 +588,42 @@ export class AcpConnection {
     }
 
     let modelWarning = null;
-    if (modelId) {
+    // #128: split legacy `<model>[<effort>]` specs when the agent advertises the bare model.
+    const selection = normalizeModelSelection(modelId, effort, meta.models);
+    const requestedModel = selection.model;
+    if (requestedModel) {
       const currentMeta = this.sessionMeta.get(acpSessionId) || meta;
-      if (currentMeta.models.length > 0 && !currentMeta.models.some((m) => m.id === modelId)) {
-        modelWarning = `Requested model "${modelId}" is not supported by agent "${this.agent?.id || 'unknown'}"${currentMeta.currentModelId ? `; using "${currentMeta.currentModelId}"` : ''}.`;
-      } else if (modelId !== currentMeta.currentModelId) {
+      if (currentMeta.models.length > 0 && !currentMeta.models.some((m) => m.id === requestedModel)) {
+        modelWarning = `Requested model "${requestedModel}" is not supported by agent "${this.agent?.id || 'unknown'}"${currentMeta.currentModelId ? `; using "${currentMeta.currentModelId}"` : ''}.`;
+      } else if (requestedModel !== currentMeta.currentModelId) {
         try {
-          await this.setModel(acpSessionId, modelId);
+          await this.setModel(acpSessionId, requestedModel);
           const updatedMeta = this.sessionMeta.get(acpSessionId) || currentMeta;
-          if (updatedMeta.currentModelId && updatedMeta.currentModelId !== modelId) {
-            modelWarning = `Agent "${this.agent?.id || 'unknown'}" did not switch to requested model "${modelId}"; using "${updatedMeta.currentModelId}".`;
+          if (updatedMeta.currentModelId && updatedMeta.currentModelId !== requestedModel) {
+            modelWarning = `Agent "${this.agent?.id || 'unknown'}" did not switch to requested model "${requestedModel}"; using "${updatedMeta.currentModelId}".`;
           }
         } catch (err) {
           const latestMeta = this.sessionMeta.get(acpSessionId) || currentMeta;
-          modelWarning = `Failed to apply model "${modelId}" on agent "${this.agent?.id || 'unknown'}": ${err?.message || String(err)}${latestMeta.currentModelId ? `; using "${latestMeta.currentModelId}"` : ''}.`;
+          modelWarning = `Failed to apply model "${requestedModel}" on agent "${this.agent?.id || 'unknown'}": ${err?.message || String(err)}${latestMeta.currentModelId ? `; using "${latestMeta.currentModelId}"` : ''}.`;
         }
       }
     }
 
+    // #128: effort is applied only after the model switch, against the post-switch options.
+    let effortWarning = null;
+    if (selection.effort) {
+      const applied = await applyEffortToSession(this, acpSessionId, selection.effort, { agentId: this.agent?.id || 'unknown' });
+      effortWarning = applied.effortWarning;
+    }
+
     const finalMeta = this.sessionMeta.get(acpSessionId) || meta;
-    return { acpSessionId, ...finalMeta, ...(modelWarning ? { modelWarning } : {}) };
+    return {
+      acpSessionId,
+      ...finalMeta,
+      ...(selection.effort ? { requestedEffort: selection.effort } : {}),
+      ...(modelWarning ? { modelWarning } : {}),
+      ...(effortWarning ? { effortWarning } : {}),
+    };
   }
 
   async loadSession({ acpSessionId, cwd, localSessionId } = {}) {
@@ -618,12 +727,24 @@ export class AcpConnection {
       if (latestMeta && (!Array.isArray(res?.configOptions) || !latestMeta.currentModelId)) {
         latestMeta.currentModelId = modelId;
       }
-      return { ok: true };
+      return this.sessionSnapshot(acpSessionId);
     }
     await this.conn.agent.request('session/set_model', { sessionId: acpSessionId, modelId });
     const latestMeta = this.sessionMeta.get(acpSessionId);
     if (latestMeta) latestMeta.currentModelId = modelId;
-    return { ok: true };
+    return this.sessionSnapshot(acpSessionId);
+  }
+
+  /** #128: post-change view of a session so callers can refresh their runtime caches. */
+  sessionSnapshot(acpSessionId) {
+    const meta = this.sessionMeta.get(acpSessionId) || null;
+    return {
+      ok: true,
+      currentModelId: meta?.currentModelId ?? null,
+      models: meta?.models || [],
+      configOptions: meta?.configOptions || [],
+      effort: meta ? (meta.effort !== undefined ? meta.effort : extractEffortOption(meta.configOptions || [])) : null,
+    };
   }
 
   mergeConfigOptions(acpSessionId, configOptions) {

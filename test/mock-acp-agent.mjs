@@ -41,7 +41,87 @@ const EFFORT_LEVELS = [
   { value: 'high', name: 'High' },
 ];
 
+// #128: provider config shapes. `claude` (default) keeps effort across model switches;
+// `codex` advertises bare models in configOptions plus `reasoning_effort`, while its legacy
+// `models.availableModels` lists compound `<model>[<effort>]` IDs that set_config_option rejects;
+// `opencode` advertises `provider/model` IDs with model-dependent effort options and resets
+// effort to "default" on every model switch.
+const providerShape =
+  process.argv.find((a) => a.startsWith('--shape='))?.slice('--shape='.length) ||
+  process.env.MOCK_PROVIDER_SHAPE ||
+  'claude';
+
+const CODEX_MODELS = ['model-a', 'model-b'];
+const CODEX_EFFORTS = ['low', 'medium', 'high'];
+const OPENCODE_EFFORTS = {
+  'provider/model-a': ['default', 'low', 'high'],
+  'provider/model-b': ['default', 'minimal', 'max'],
+};
+
+function initialState(sessionId, cwd) {
+  if (providerShape === 'codex') {
+    return { sessionId, cwd, currentModeId: 'default', currentModelId: 'model-a', currentEffort: 'medium' };
+  }
+  if (providerShape === 'opencode') {
+    return { sessionId, cwd, currentModeId: 'default', currentModelId: 'provider/model-a', currentEffort: 'default' };
+  }
+  return { sessionId, cwd, currentModeId: 'default', currentModelId: 'mock-sonnet' };
+}
+
+function legacyModels(state) {
+  if (providerShape === 'codex') {
+    return {
+      currentModelId: `${state.currentModelId}[${state.currentEffort}]`,
+      availableModels: CODEX_MODELS.flatMap((m) => CODEX_EFFORTS.map((e) => ({ modelId: `${m}[${e}]`, name: `${m} (${e})` }))),
+    };
+  }
+  if (providerShape === 'opencode') return undefined;
+  return { currentModelId: state.currentModelId, availableModels: DEFAULT_MODELS };
+}
+
+function buildShapedConfigOptions(state) {
+  const modeOpt = {
+    id: 'mode',
+    name: 'Mode',
+    category: 'mode',
+    type: 'select',
+    currentValue: state?.currentModeId || 'default',
+    options: DEFAULT_MODES.map((m) => ({ value: m.id, name: m.name })),
+  };
+  if (providerShape === 'codex') {
+    return [
+      modeOpt,
+      { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: state.currentModelId, options: CODEX_MODELS.map((m) => ({ value: m, name: m })) },
+      { id: 'reasoning_effort', name: 'Reasoning Effort', category: 'thought_level', type: 'select', currentValue: state.currentEffort, options: CODEX_EFFORTS.map((e) => ({ value: e, name: e })) },
+    ];
+  }
+  return [
+    { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: state.currentModelId, options: Object.keys(OPENCODE_EFFORTS).map((m) => ({ value: m, name: m })) },
+    modeOpt,
+    { id: 'effort', name: 'Variant', category: 'thought_level', type: 'select', currentValue: state.currentEffort, options: OPENCODE_EFFORTS[state.currentModelId].map((e) => ({ value: e, name: e })) },
+  ];
+}
+
+function applyShapedConfigOption(state, configId, value) {
+  const v = String(value);
+  if (configId === 'mode') {
+    state.currentModeId = v;
+  } else if (configId === 'model') {
+    const valid = providerShape === 'codex' ? CODEX_MODELS : Object.keys(OPENCODE_EFFORTS);
+    if (!valid.includes(v)) throw Object.assign(new Error('Invalid params'), { code: -32602 });
+    state.currentModelId = v;
+    if (providerShape === 'opencode') state.currentEffort = 'default';
+  } else if (configId === (providerShape === 'codex' ? 'reasoning_effort' : 'effort')) {
+    const valid = providerShape === 'codex' ? CODEX_EFFORTS : OPENCODE_EFFORTS[state.currentModelId];
+    if (!valid.includes(v)) throw Object.assign(new Error('Invalid params'), { code: -32602 });
+    state.currentEffort = v;
+  } else {
+    throw Object.assign(new Error('Invalid params'), { code: -32602 });
+  }
+}
+
 function buildConfigOptions(state) {
+  if (providerShape !== 'claude') return buildShapedConfigOptions(state);
   return [
     {
       id: 'model',
@@ -111,34 +191,22 @@ const app = agent({ name: 'mock-acp-agent' })
   }))
   .onRequest(AGENT_METHODS.session_new, async ({ params }) => {
     const sessionId = `acp_sess_${sessionCounter++}`;
-    const state = {
-      sessionId,
-      cwd: params.cwd,
-      currentModeId: 'default',
-      currentModelId: 'mock-sonnet',
-    };
+    const state = initialState(sessionId, params.cwd);
     sessions.set(sessionId, state);
     activeSessions.set(sessionId, state);
+    const models = legacyModels(state);
     return {
       sessionId,
       modes: {
         currentModeId: state.currentModeId,
         availableModes: DEFAULT_MODES,
       },
-      models: {
-        currentModelId: state.currentModelId,
-        availableModels: DEFAULT_MODELS,
-      },
+      ...(models ? { models } : {}),
       configOptions: buildConfigOptions(state),
     };
   })
   .onRequest(AGENT_METHODS.session_load, async ({ params, client: clientCtx }) => {
-    const state = sessions.get(params.sessionId) || {
-      sessionId: params.sessionId,
-      cwd: params.cwd,
-      currentModeId: 'default',
-      currentModelId: 'mock-sonnet',
-    };
+    const state = sessions.get(params.sessionId) || initialState(params.sessionId, params.cwd);
     sessions.set(params.sessionId, state);
     // Simulate real ACP agents replaying historical tool_call updates during session/load
     await clientCtx.notify(CLIENT_METHODS.session_update, {
@@ -156,10 +224,7 @@ const app = agent({ name: 'mock-acp-agent' })
         currentModeId: state.currentModeId,
         availableModes: DEFAULT_MODES,
       },
-      models: {
-        currentModelId: state.currentModelId,
-        availableModels: DEFAULT_MODELS,
-      },
+      ...(legacyModels(state) ? { models: legacyModels(state) } : {}),
       configOptions: buildConfigOptions(state),
     };
   })
@@ -185,6 +250,10 @@ const app = agent({ name: 'mock-acp-agent' })
   })
   .onRequest(AGENT_METHODS.session_set_config_option, async ({ params }) => {
     const state = sessions.get(params.sessionId);
+    if (state && providerShape !== 'claude') {
+      applyShapedConfigOption(state, params.configId, params.value);
+      return { configOptions: buildConfigOptions(state) };
+    }
     if (state) {
       if (params.configId === 'model') state.currentModelId = String(params.value);
       if (params.configId === 'mode') state.currentModeId = String(params.value);
