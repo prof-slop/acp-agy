@@ -900,3 +900,50 @@ test('#76/#87 composer renders a compact circular usage ring (Claude/Codex usage
   assert.match(css, /\.usage-meter\.usage-meter--warn[^{]*\{[^}]*var\(--warning/);
   assert.match(css, /\.usage-meter\.usage-meter--danger[^{]*\{[^}]*var\(--danger/);
 });
+
+test('composer leaves input method confirmation and modified editing keys to the browser (#130)', async () => {
+  const sent = [];
+  const h = await mountComposerHarness({ ...baseProps46, commands: [{ name: 'help' }], onSend: (text) => sent.push(text) });
+  const textarea = () => h.findOne((n) => n.type === 'textarea');
+  try {
+    for (const [draft, key, modifiers] of [
+      ['draft', 'Enter', { nativeEvent: { isComposing: true } }],
+      ['/he', 'Enter', { nativeEvent: { keyCode: 229 } }],
+      ['/he', 'Enter', { shiftKey: true }],
+      ['/he', 'Tab', { shiftKey: true }],
+    ]) {
+      textarea().props.onChange({ target: { value: draft } });
+      h.render();
+      textarea().props.onKeyDown({ key, ...modifiers, preventDefault: () => assert.fail('intercepted editing key') });
+      h.render();
+      assert.equal(textarea().props.value, draft);
+      assert.deepEqual(sent, []);
+    }
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('Escape dismisses an in-flight file lookup and preserves the draft (#130)', async () => {
+  const started = Promise.withResolvers();
+  const results = Promise.withResolvers();
+  const h = await mountComposerHarness({ ...baseProps46, onSearchFiles: () => {
+    started.resolve();
+    return results.promise;
+  } });
+  const textarea = () => h.findOne((n) => n.type === 'textarea');
+  try {
+    textarea().props.onChange({ target: { value: '@src' } });
+    h.render();
+    await started.promise;
+    textarea().props.onKeyDown({ key: 'Escape', preventDefault() {} });
+    h.render();
+    results.resolve(['src/app.ts']);
+    await results.promise;
+    h.render();
+    assert.equal(h.findOne((n) => n.props?.role === 'listbox'), null);
+    assert.equal(textarea().props.value, '@src');
+  } finally {
+    h.cleanup();
+  }
+});

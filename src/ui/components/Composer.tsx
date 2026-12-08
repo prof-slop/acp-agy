@@ -469,6 +469,13 @@ export function Composer({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // Some input methods report keyCode 229 on the final confirmation key.
+    if (e.nativeEvent?.isComposing || e.nativeEvent?.keyCode === 229) return;
+    if (acKind && e.key === 'Escape') {
+      e.preventDefault();
+      closeAutocomplete();
+      return;
+    }
     if (acKind && acItems.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -480,15 +487,10 @@ export function Composer({
         setAcIndex((i) => (i - 1 + acItems.length) % acItems.length);
         return;
       }
-      if (e.key === 'Enter' || e.key === 'Tab') {
+      if (!e.shiftKey && (e.key === 'Enter' || e.key === 'Tab')) {
         e.preventDefault();
         const item = acItems[acIndex];
         if (item) applyAutocomplete(item);
-        return;
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        closeAutocomplete();
         return;
       }
     }
