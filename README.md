@@ -32,6 +32,8 @@ Hover over any assistant reply in the pane to send it to Gemini ("Send to Gemini
 
 Going the other way, the server exposes `open_acp`, `acp_list_agents`, `acp_delegate`, `acp_wait`, and `acp_read_session` so Gemini can consult or delegate edits to an ACP agent while output streams live in the side pane (`✦ Delegated by Gemini`).
 
+`acp_delegate` (and each `acp_run_set` task) accepts optional `model` and `effort` (reasoning effort / thought level) overrides. The model is switched first, then the effort is applied against that model's options, since some agents (OpenCode) offer different levels per model and reset effort when the model changes. `acp_list_agents` lists each agent's models and `effort=[...]` levels. Results report the resolved `model` / `effort`, plus `modelWarning` / `effortWarning` when a value is unsupported or rejected. The chosen model and effort are saved on that tab, and its Model and Effort pills update live. Your saved pane defaults are never changed. Older Codex `<model>[<effort>]` values (for example `model-a[low]`) still work and are split into model `model-a` with effort `low`.
+
 For long turns, pass `waitSec: 0` to `acp_delegate` and run the returned `waitCmd` in the background with Antigravity `run_command`. This keeps the side pane visible while Antigravity idles at 0 tokens. The `scripts/acp-wait.mjs` waiter reads the exact server-resolved state file and exits with:
 
 - `0` when the turn completes
@@ -47,7 +49,7 @@ The pane starts in `Ask` mode. Whichever mode you pick (`Ask`, `Auto`, `Plan`, o
 
 ### Headless CLI (`acp-run`)
 
-You can run any configured ACP agent from the shell or via Antigravity `run_command` (`node scripts/acp-run.mjs --agent claude --model sonnet --mode auto --json "<prompt>"`). It prints live progress to `stderr` and structured JSON to `stdout`, enforces workspace write boundaries, and supports native background wakeup without blocking MCP stdio. The output includes a `resumeCommand` (`claude --resume <id>`, `codex resume <id>`, `opencode -s <id>`, `agy --conversation <id>`) to continue in the vendor's native TUI. The plugin also includes the `acp-headless` skill (`skills/acp-headless/SKILL.md`).
+You can run any configured ACP agent from the shell or via Antigravity `run_command` (`node scripts/acp-run.mjs --agent claude --model sonnet --effort high --mode auto --json "<prompt>"`). `--effort <level>` is applied after `--model`; the JSON output reports the resolved `effort` and an optional `effortWarning`. It prints live progress to `stderr` and structured JSON to `stdout`, enforces workspace write boundaries, and supports native background wakeup without blocking MCP stdio. The output includes a `resumeCommand` (`claude --resume <id>`, `codex resume <id>`, `opencode -s <id>`, `agy --conversation <id>`) to continue in the vendor's native TUI. The plugin also includes the `acp-headless` skill (`skills/acp-headless/SKILL.md`).
 
 ### Session lifecycle
 
