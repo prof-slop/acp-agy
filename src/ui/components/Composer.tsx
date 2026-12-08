@@ -26,6 +26,7 @@ interface ComposerProps {
   selectedMode: string;
   commands: SlashCommand[];
   isStreaming: boolean;
+  isStopping?: boolean;
   onSend: (text: string, files: string[]) => void;
   onStop: () => void;
   onSelectAgent: (agentId: string) => void;
@@ -66,6 +67,7 @@ interface ComposerProps {
 }
 
 const DRAFT_SAVE_DELAY_MS = 400;
+const AUTOCOMPLETE_ID = 'composer-autocomplete';
 const sameFiles = (a: string[], b: string[]) => a.length === b.length && a.every((f, i) => f === b[i]);
 
 const CANONICAL_MODES: AgentMode[] = [
@@ -209,6 +211,7 @@ export function Composer({
   selectedMode,
   commands,
   isStreaming,
+  isStopping,
   onSend,
   onStop,
   onSelectAgent,
@@ -313,7 +316,15 @@ export function Composer({
   const [acQuery, setAcQuery] = useState('');
   const [acItems, setAcItems] = useState<Array<{ value: string; label: string; sub?: string; dir?: boolean }>>([]);
   const [acIndex, setAcIndex] = useState(0);
+  const autocompleteOpen = Boolean(acKind && acItems.length);
+  const activeOptionId = autocompleteOpen ? `${AUTOCOMPLETE_ID}-${acIndex}` : undefined;
   const [modelQuery, setModelQuery] = useState('');
+
+  useEffect(() => {
+    if (activeOptionId) {
+      document.getElementById?.(activeOptionId)?.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [activeOptionId]);
 
   const closeMenu = () => setOpenMenu(null);
   const closeAutocomplete = () => {
@@ -550,23 +561,23 @@ export function Composer({
           </div>
         </div>
       )}
-      {acKind && acItems.length > 0 && (
+      {autocompleteOpen && (
         <div
+          id={AUTOCOMPLETE_ID}
           className="ac-popover"
           role="listbox"
           aria-label={acKind === 'file' ? 'Workspace files' : 'Slash commands'}
         >
           {acItems.map((item, idx) => (
-            <button
+            <div
               key={item.value}
-              type="button"
+              id={`${AUTOCOMPLETE_ID}-${idx}`}
               role="option"
+              aria-label={item.dir ? `${item.label}, directory` : item.sub ? `${item.label}, ${item.sub}` : item.label}
               aria-selected={idx === acIndex}
               className={`popover-item ${idx === acIndex ? 'active' : ''}`}
-              onMouseDown={(e) => {
-                e.preventDefault();
-                applyAutocomplete(item);
-              }}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => applyAutocomplete(item)}
             >
               {acKind === 'file' && (
                 <span className="ac-file-icon" aria-hidden="true">{item.dir ? '▸' : '▤'}</span>
@@ -574,7 +585,7 @@ export function Composer({
               <span className="popover-item-title">{item.label}</span>
               {acKind === 'file' && item.dir && <span className="ac-file-badge">dir</span>}
               {item.sub && <span className="popover-item-sub">{item.sub}</span>}
-            </button>
+            </div>
           ))}
         </div>
       )}
@@ -601,6 +612,9 @@ export function Composer({
           ref={textareaRef}
           className="composer-input"
           aria-label={`Message ${activeAgent?.name || 'ACP'}`}
+          aria-autocomplete="list"
+          aria-controls={autocompleteOpen ? AUTOCOMPLETE_ID : undefined}
+          aria-activedescendant={activeOptionId}
           rows={1}
           value={text}
           placeholder={
@@ -867,42 +881,44 @@ export function Composer({
 
         <div className="composer-bar">
           <div className="composer-pills">
-            {/* Agent Picker */}
-            <button
-              type="button"
-              className="ctrl-pill ctrl-pill--shrink"
-              title={activeAgent?.name || 'Agent'}
-              aria-label={`Agent: ${activeAgent?.name || 'Agent'}`}
-              {...agentMenu.triggerProps}
-              onClick={() => setOpenMenu(openMenu === 'agent' ? null : 'agent')}
-            >
-              {activeAgent && hasAgentIcon(activeAgent.id) ? (
-                <AgentIcon agentId={activeAgent.id} label={activeAgent.name} />
-              ) : (
-                <span className={`dot ${activeAgent?.id || ''}`} />
-              )}
-              <span className="ctrl-pill-label">{activeAgent?.name || 'Agent'}</span>
-              <span className="chevron">▾</span>
-            </button>
-
-            {/* Model Picker */}
-            {models.length > 0 && (
+            <div className="composer-agent-model">
+              {/* Agent Picker */}
               <button
                 type="button"
-                className="ctrl-pill ctrl-pill--quiet ctrl-pill--shrink-first"
-                title={activeModel?.name || 'Default model'}
-                aria-label={`Model: ${activeModel?.name || 'Default model'}`}
-                {...modelMenu.triggerProps}
-                onClick={() => setOpenMenu(openMenu === 'model' ? null : 'model')}
+                className="ctrl-pill ctrl-pill--shrink"
+                title={activeAgent?.name || 'Agent'}
+                aria-label={`Agent: ${activeAgent?.name || 'Agent'}`}
+                {...agentMenu.triggerProps}
+                onClick={() => setOpenMenu(openMenu === 'agent' ? null : 'agent')}
               >
-                <span className="ctrl-pill-label">{activeModel ? <ModelLabel name={activeModel.name} /> : 'Default model'}</span>
+                {activeAgent && hasAgentIcon(activeAgent.id) ? (
+                  <AgentIcon agentId={activeAgent.id} label={activeAgent.name} />
+                ) : (
+                  <span className={`dot ${activeAgent?.id || ''}`} />
+                )}
+                <span className="ctrl-pill-label">{activeAgent?.name || 'Agent'}</span>
                 <span className="chevron">▾</span>
               </button>
-            )}
 
-            {models.length === 0 && modelsLoading && (
-              <span className="ctrl-pill ctrl-pill--quiet ctrl-pill--skeleton" aria-hidden={true} />
-            )}
+              {/* Model Picker */}
+              {models.length > 0 && (
+                <button
+                  type="button"
+                  className="ctrl-pill ctrl-pill--quiet ctrl-pill--shrink-first"
+                  title={activeModel?.name || 'Default model'}
+                  aria-label={`Model: ${activeModel?.name || 'Default model'}`}
+                  {...modelMenu.triggerProps}
+                  onClick={() => setOpenMenu(openMenu === 'model' ? null : 'model')}
+                >
+                  <span className="ctrl-pill-label">{activeModel ? <ModelLabel name={activeModel.name} /> : 'Default model'}</span>
+                  <span className="chevron">▾</span>
+                </button>
+              )}
+
+              {models.length === 0 && modelsLoading && (
+                <span className="ctrl-pill ctrl-pill--quiet ctrl-pill--skeleton" aria-hidden={true} />
+              )}
+            </div>
 
             {/* #76/#87: compact circular usage ring (Claude/Codex quota; OpenCode context). */}
             {usageMeter && (
@@ -978,8 +994,9 @@ export function Composer({
             <button
               type="button"
               className="send-btn stop"
-              title="Stop generation"
-              aria-label="Stop"
+              title={isStopping ? 'Stopping…' : 'Stop generation'}
+              aria-label={isStopping ? 'Stopping…' : 'Stop'}
+              disabled={isStopping}
               onClick={onStop}
             >
               ■

@@ -249,6 +249,7 @@ button:disabled {
 }
 .history-glyph { font-size: 12px; color: var(--fg-3); }
 .history-label { color: var(--fg-2); }
+.history-tooltip { display: none; }
 
 .session-trigger {
   display: inline-flex;
@@ -299,6 +300,20 @@ button:disabled {
    the workspace chip (declared after .ws-chip so source order does not override it). */
 @media (max-width: 390px) {
   .history-label { display: none; }
+  .history-trigger[aria-expanded='false']:is(:hover, :focus-visible) + .history-tooltip {
+    display: block;
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 40;
+    padding: 3px 7px;
+    border: 1px solid var(--border-card);
+    border-radius: 5px;
+    background: var(--bg-2);
+    color: var(--fg);
+    font-size: 11px;
+    pointer-events: none;
+  }
   .ws-chip { max-width: 112px; }
   .tab-pill { max-width: 108px; }
 }
@@ -1353,6 +1368,7 @@ button:disabled {
 .error-recovery { display: flex; flex-wrap: wrap; gap: 6px; }
 .error-recovery-btn { padding: 2px 8px; border-radius: 5px; font-size: 11px; line-height: 1.4; color: var(--danger); background: var(--bg); border: 1px solid var(--danger-border); cursor: pointer; }
 .error-recovery-btn:hover { background: var(--danger-bg); }
+.turn-stopped { color: var(--fg-2); font-size: 12px; }
 /* Permission Banner */
 /* #107: the banner is the only shrinkable row in .acp-shell. In a short pane the
    transcript gives up space first, then the banner scrolls internally — so the
@@ -2111,8 +2127,9 @@ button:disabled {
   min-width: 0;
 }
 .composer-pills > .ctrl-pill { flex: 0 0 auto; gap: 3px; }
-.composer-pills > .ctrl-pill--shrink { flex: 0 0 auto; max-width: 42%; min-width: 0; }
-.composer-pills > .ctrl-pill--shrink-first { flex: 0 3 auto; min-width: 0; }
+.composer-agent-model { display: contents; }
+.composer-agent-model > .ctrl-pill--shrink { flex: 0 0 auto; max-width: 42%; min-width: 0; }
+.composer-agent-model > .ctrl-pill--shrink-first { min-width: 0; }
 .ctrl-pill--shrink-first { flex: 0 3 auto; }
 .ctrl-pill--shrink .ctrl-pill-label { min-width: 2.5em; }
 .ctrl-pill--shrink-first .ctrl-pill-label { min-width: 1.5em; }
@@ -2403,12 +2420,12 @@ button:disabled {
   color: var(--fg-3);
 }
 
-/* #96 narrow panes: tighter pills, and the agent chip yields first so the model name stays readable. */
 @media (max-width: 400px) {
-  .composer-pills { gap: 1px; }
+  .composer-bar { align-items: flex-end; }
+  .composer-pills { flex-wrap: wrap; }
+  .composer-agent-model { display: flex; flex: 1 0 100%; gap: 4px; min-width: 0; }
+  .composer-agent-model > .ctrl-pill--shrink { flex-shrink: 1; max-width: 50%; }
   .composer-pills > .ctrl-pill.ctrl-pill--quiet { padding-inline: 3px; }
-  .composer-pills > .ctrl-pill--shrink { max-width: 34%; }
-  .composer-pills > .ctrl-pill--shrink-first { flex-shrink: 1; }
 }
 
 /* #99: compact queued-prompts chip; monochrome tokens only, no motion, wraps at 360px. */

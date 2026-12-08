@@ -161,6 +161,10 @@ export function createDelegation(ctx) {
           modelOverride: effectiveModel,
           ...(effortOverride ? { effortOverride } : {}),
         });
+        if (turn.cancelBeforePrompt) {
+          turn.status = 'cancelled';
+          return;
+        }
         turn.modelId = bound.modelId ?? null;
         if (bound.modelWarning) {
           turn.modelWarning = bound.modelWarning;
@@ -234,6 +238,15 @@ export function createDelegation(ctx) {
         } else {
           sessionStore.flushTranscript?.(session.sessionId);
           sessionStore.update(session.sessionId, {});
+        }
+        if (turn.status === 'cancelled') {
+          updateTranscriptItem(session.sessionId, {
+            id: `stopped_${turnId}`,
+            turnId,
+            kind: 'stopped',
+            text: 'Stopped',
+            ts: Date.now(),
+          });
         }
         // The turn has ended either way: a headless-blocked needs_permission turn is
         // terminal (not paused waiting for approval), so it must leave the journal's
@@ -340,7 +353,15 @@ export function createDelegation(ctx) {
     return { sessionId: session.sessionId, turnId: turn.turnId };
   }
 
-  async function cancelTurn(sessionId) {
+  async function cancelTurn(sessionId, turnId) {
+    if (turnId) {
+      const turn = activeTurns.get(sessionId);
+      if (turn?.turnId !== turnId) return { ok: false };
+      if (!turn.acceptingUpdates) {
+        turn.cancelBeforePrompt = true;
+        return { ok: true };
+      }
+    }
     const rt = sessionRuntime.get(sessionId);
     if (!rt) return { ok: false };
     const connKey = rt.connectionKey || resolveConnectionKey(rt.agentId, sessionId);

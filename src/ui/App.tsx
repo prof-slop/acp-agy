@@ -125,6 +125,8 @@ export function App() {
   const [errorBanner, setErrorBannerState] = useState<string | null>(null);
   // #73: agent id when the current banner came from an `agent/status` crash.
   const [crashBannerAgentId, setCrashBannerAgentId] = useState<string | null>(null);
+  const [restartPending, setRestartPending] = useState(false);
+  const [stoppingTurns, setStoppingTurns] = useState<string[]>([]);
   const [toast, setToast] = useState<string | null>(null);
   // Bumped only by user-initiated session switches so the composer takes focus then,
   // and never on bootstrap or poll-driven session changes (#23).
@@ -189,9 +191,16 @@ export function App() {
   const canAttachToHost = Boolean(hostCaps?.updateModelContext);
   const canOpenFiles = canSendToHost || canAttachToHost;
 
-  const isStreaming = Boolean(
-    activeSession && backgroundRuns.some((r) => r.sessionId === activeSession.sessionId),
-  );
+  const activeRun = backgroundRuns.find((r) => r.sessionId === activeSession?.sessionId);
+  const isStreaming = Boolean(activeRun);
+  const isStopping = Boolean(activeRun && stoppingTurns.includes(activeRun.turnId));
+
+  useEffect(() => {
+    setStoppingTurns((prev) => {
+      const running = prev.filter((id) => backgroundRuns.some((run) => run.turnId === id));
+      return running.length === prev.length ? prev : running;
+    });
+  }, [backgroundRuns]);
 
   let lastUserPrompt: TranscriptItem | null = null;
   for (let i = transcript.length - 1; i >= 0; i -= 1) {
@@ -250,10 +259,13 @@ export function App() {
     // from the crash-recovery UI.
     async (agentId: string, cwd?: string, force?: boolean) => {
       try {
-        const res = await callTool<AgentCapabilities & { agentId: string; status: string }>(
+        const res = await callTool<AgentCapabilities & { status: string; hint?: string }>(
           'acp_agent_probe',
           force ? { agentId, cwd, force: true } : { agentId, cwd },
         );
+        if (res.status !== 'available') {
+          throw new Error(res.hint || `Agent "${agentId}" is unavailable.`);
+        }
         setCapsProbeFailed((prev) => (prev[agentId] ? { ...prev, [agentId]: false } : prev));
         setAgentCaps((prev) => ({
           ...prev,
@@ -265,12 +277,14 @@ export function App() {
             effort: res.effort ?? null,
           },
         }));
+        return true;
       } catch (err: any) {
         setCapsProbeFailed((prev) => ({ ...prev, [agentId]: true }));
         if (force) {
           setErrorBanner(err?.message || `Failed to restart agent "${agentId}".`, agentId);
         }
         // Non-fatal on passive probe: agent may require login or not be ready yet
+        return false;
       }
     },
     [callTool, setErrorBanner],
@@ -918,10 +932,14 @@ export function App() {
   }, [callTool, setErrorBanner]);
 
   const handleStop = async () => {
-    if (!activeSession) return;
+    if (!activeRun || isStopping) return;
+    const { sessionId, turnId } = activeRun;
+    setStoppingTurns((prev) => [...prev, turnId]);
     try {
-      await callTool('acp_prompt_cancel', { sessionId: activeSession.sessionId });
+      const res = await callTool<{ ok: boolean }>('acp_prompt_cancel', { sessionId, turnId });
+      if (!res.ok) setStoppingTurns((prev) => prev.filter((id) => id !== turnId));
     } catch (err: any) {
+      setStoppingTurns((prev) => prev.filter((id) => id !== turnId));
       setErrorBanner(err?.message || 'Failed to stop turn');
     }
   };
@@ -929,16 +947,22 @@ export function App() {
   // #73: retry the last user prompt in the active session. Re-sending via handleSend
   // clears the error banner and respawns the crashed agent through acp-hub.
   const handleRetryLastPrompt = async () => {
-    if (isStreaming || !activeSession || !lastUserPrompt?.text) return;
+    if (isStreaming || restartPending || !activeSession || !lastUserPrompt?.text) return;
     await handleSend(lastUserPrompt.text, lastUserPrompt.files || []);
   };
 
   // #73: reconnect the active agent (fresh probe) so the user can verify it is
   // healthy again without re-sending a prompt.
-  const handleRestartAgent = async () => {
+  const handleRestartAgent = async (bannerAgentId?: string) => {
+    if (restartPending || isStreaming) return;
+    const agentId = bannerAgentId || activeSession?.agentId || selectedAgentId || prefs.agent;
+    setRestartPending(true);
     setErrorBanner(null);
-    const agentId = activeSession?.agentId || selectedAgentId || prefs.agent;
-    await probeAgentCaps(agentId, workspace.cwd, true);
+    try {
+      if (await probeAgentCaps(agentId, workspace.cwd, true)) showToast('Agent ready');
+    } finally {
+      setRestartPending(false);
+    }
   };
 
   const handleRespondPermission = async (
@@ -1133,8 +1157,7 @@ export function App() {
       : resolvedFallbackEffort;
   const starterChips = buildStarterChips(composerCommands);
   // #79: server-side turn start keeps the live elapsed timer accurate across polls/reloads.
-  const activeTurnStartedAt =
-    backgroundRuns.find((r) => r.sessionId === activeSession?.sessionId)?.startedAt ?? null;
+  const activeTurnStartedAt = activeRun?.startedAt ?? null;
   // #79: three most recently updated sessions for the empty tab (sessions are already sorted by updatedAt).
   const recentSessions = sessions
     .slice()
@@ -1149,6 +1172,7 @@ export function App() {
   );
   // #73: Retry is only offered when there is a prior user prompt to re-send and no turn is running.
   const canRetryLastPrompt = Boolean(activeSession && lastUserPrompt?.text && !isStreaming);
+  const statusToast = restartPending ? 'Restarting agent…' : isStopping ? 'Stopping…' : toast;
   // #92: the status strip only reports Gemini delegations running in another
   // session of this workspace. The session we are currently opening (empty-pane
   // send handoff) is excluded so the banner never flashes for the user's own turn.
@@ -1215,11 +1239,11 @@ export function App() {
             {crashBannerAgentId && (
               <>
                 {canRetryLastPrompt && (
-                  <button type="button" className="error-banner-action" onClick={handleRetryLastPrompt}>
+                  <button type="button" className="error-banner-action" title="Resend last prompt" onClick={handleRetryLastPrompt}>
                     Retry
                   </button>
                 )}
-                <button type="button" className="error-banner-action" onClick={handleRestartAgent}>
+                <button type="button" className="error-banner-action" disabled={isStreaming || restartPending} onClick={() => handleRestartAgent(crashBannerAgentId)}>
                   Restart agent
                 </button>
               </>
@@ -1250,7 +1274,8 @@ export function App() {
         starterChips={starterChips}
         onPickStarter={(text) => setComposerInsert((prev) => ({ seq: prev.seq + 1, text }))}
         onRetry={canRetryLastPrompt ? handleRetryLastPrompt : undefined}
-        onRestart={handleRestartAgent}
+        onRestart={isStreaming ? undefined : handleRestartAgent}
+        restartPending={restartPending}
         activeTurnStartedAt={activeTurnStartedAt}
         isStreaming={isStreaming}
         recentSessions={recentSessions}
@@ -1279,6 +1304,7 @@ export function App() {
         isStreaming={isStreaming}
         onSend={handleSend}
         onStop={handleStop}
+        isStopping={isStopping}
         onSelectAgent={handleSelectAgent}
         onSelectModel={handleSelectModel}
         onSelectEffort={handleSelectEffort}
@@ -1305,9 +1331,9 @@ export function App() {
         onOpenFile={handleOpenFile}
       />
 
-      {toast && <div className="toast">{toast}</div>}
+      {statusToast && <div className="toast" aria-hidden="true">{statusToast}</div>}
       <div className="sr-only" role="status" aria-live="polite">
-        {toast || (isStreaming ? 'Generating response…' : '')}
+        {statusToast || (isStreaming ? 'Generating response…' : '')}
       </div>
     </div>
   );

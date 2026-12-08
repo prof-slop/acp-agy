@@ -27,6 +27,7 @@ interface TranscriptProps {
   /** #73: crash-recovery controls rendered on the latest inline error row. */
   onRetry?: () => void;
   onRestart?: () => void;
+  restartPending?: boolean;
   /** #79: start time of the active turn, used for the live elapsed timer. */
   activeTurnStartedAt?: number | null;
   /** #108: a turn is running; drives the working indicator before the first output arrives. */
@@ -607,10 +608,12 @@ export const ErrorRow = memo(function ErrorRow({
   item,
   onRetry,
   onRestart,
+  restartPending,
 }: {
   item: TranscriptItem;
   onRetry?: () => void;
   onRestart?: () => void;
+  restartPending?: boolean;
 }) {
   return (
     <div className="error-inline">
@@ -618,13 +621,13 @@ export const ErrorRow = memo(function ErrorRow({
       {(onRetry || onRestart) && (
         <div className="error-recovery">
           {onRetry && (
-            <button type="button" className="error-recovery-btn" onClick={onRetry}>
+            <button type="button" className="error-recovery-btn" title="Resend last prompt" onClick={onRetry} disabled={restartPending}>
               Retry
             </button>
           )}
           {onRestart && (
-            <button type="button" className="error-recovery-btn" onClick={onRestart}>
-              Restart agent
+            <button type="button" className="error-recovery-btn" onClick={() => onRestart()} disabled={restartPending}>
+              {restartPending ? 'Restarting…' : 'Restart agent'}
             </button>
           )}
         </div>
@@ -785,6 +788,7 @@ export function Transcript({
   onPickStarter,
   onRetry,
   onRestart,
+  restartPending,
   activeTurnStartedAt,
   isStreaming,
   recentSessions,
@@ -1037,9 +1041,10 @@ export function Transcript({
   }
 
   const blocks = groupItems(items);
-  // #73: recovery controls attach to the transcript's latest error row only.
+  // Recovery actions belong to the latest turn so Retry cannot resend a later prompt.
   let lastErrorId: string | null = null;
   for (const it of items) {
+    if (it.kind === 'user') lastErrorId = null;
     if (it.kind === 'error') lastErrorId = it.id;
   }
   // Attribution sits above the first reply of each turn; duration comes from the turn's last reply.
@@ -1090,6 +1095,7 @@ export function Transcript({
           if (item.kind === 'thought') return <ThoughtRow key={item.id} item={item} />;
           if (item.kind === 'plan') return <PlanRow key={item.id} item={item} />;
           if (item.kind === 'permission') return <PermissionRecordRow key={item.id} item={item} />;
+          if (item.kind === 'stopped') return <div key={item.id} className="turn-stopped">{item.text}</div>;
           if (item.kind === 'error') {
             const latest = item.id === lastErrorId;
             return (
@@ -1098,6 +1104,7 @@ export function Transcript({
                 item={item}
                 onRetry={latest ? onRetry : undefined}
                 onRestart={latest ? onRestart : undefined}
+                restartPending={latest && restartPending}
               />
             );
           }

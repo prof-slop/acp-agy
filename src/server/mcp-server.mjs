@@ -322,7 +322,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         description: 'App-only: cancel an actively streaming turn on a session.',
         inputSchema: {
           type: 'object',
-          properties: { sessionId: { type: 'string' } },
+          properties: { sessionId: { type: 'string' }, turnId: { type: 'string' } },
           required: ['sessionId'],
         },
         _meta: APP_ONLY,
@@ -727,9 +727,9 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       }
 
       if (name === 'acp_prompt_cancel') {
-        const data = await hub.cancelTurn(args.sessionId);
+        const data = await hub.cancelTurn(args.sessionId, args.turnId);
         return {
-          content: [{ type: 'text', text: data.ok ? 'Cancelled turn.' : 'No running turn to cancel.' }],
+          content: [{ type: 'text', text: data.ok ? 'Requested turn cancellation.' : 'No running turn to cancel.' }],
           structuredContent: data,
         };
       }

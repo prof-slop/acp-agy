@@ -76,6 +76,15 @@ test('autocomplete clears stale items immediately when switching modes or closin
     assert.equal(options.length, 2);
     assert.equal(options[0].props['aria-selected'], true);
     assert.equal(options[1].props['aria-selected'], false);
+    textarea = h.findOne((n) => n.type === 'textarea');
+    assert.equal(textarea.props['aria-controls'], listbox.props.id);
+    assert.deepEqual(options.map((option) => option.props['aria-label']), ['src/app.ts', 'src/util.ts']);
+    assert.equal(textarea.props['aria-activedescendant'], options[0].props.id);
+    textarea.props.onKeyDown({ key: 'ArrowDown', preventDefault() {} });
+    h.renderWithoutEffects();
+    textarea = h.findOne((n) => n.type === 'textarea');
+    assert.equal(textarea.props['aria-activedescendant'], options[1].props.id);
+    assert.equal(h.findAll((n) => n.props?.role === 'option')[1].props['aria-selected'], true);
 
     // 4. Switch directly from "@src" to "/co" -> stale file items are cleared before command items populate.
     textarea = h.findOne((n) => n.type === 'textarea');

@@ -1044,13 +1044,14 @@ export function TopBar({
             className="icon-btn history-trigger"
             {...sessionsMenu.triggerProps}
             onClick={() => setOpenMenu(openMenu === 'sessions' ? null : 'sessions')}
-            title="All workspace sessions"
+            title="History"
             aria-label="All workspace sessions"
           >
             <span className="history-glyph" aria-hidden="true">◷</span>
             <span className="history-label">History</span>
             <span className="chevron" aria-hidden="true">▾</span>
           </button>
+          <span className="history-tooltip" aria-hidden="true">History</span>
 
           {openMenu === 'sessions' && (
             <div className="popover right" {...sessionsMenu.menuProps} aria-label="Sessions">

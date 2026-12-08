@@ -129,7 +129,7 @@ export interface PlanEntry {
 export interface TranscriptItem {
   id: string;
   turnId?: string | null;
-  kind: 'user' | 'thought' | 'tool' | 'assistant' | 'error' | 'plan' | 'permission';
+  kind: 'user' | 'thought' | 'tool' | 'assistant' | 'error' | 'plan' | 'permission' | 'stopped';
   source?: 'user' | 'gemini' | string;
   agentId?: string;
   text?: string;

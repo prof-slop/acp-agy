@@ -247,6 +247,7 @@ async function mountAppHarness(callServerToolImpl) {
     getErrorBannerText,
     getComponentProps,
     getButtonsByClass,
+    getToastText: () => findAllNodes(lastTree, (n) => n.props?.className === 'toast')[0]?.props.children,
     unmount,
   };
 }
@@ -350,13 +351,18 @@ test('#73 mid-turn crash: inline error row and agent/status banner are deduplica
     assert.equal(typeof tProps.onRestart, 'function');
 
     // Restart agent triggers a forced reconnect probe and stays banner-free.
-    await tProps.onRestart();
+    const restarting = tProps.onRestart();
+    app.render();
+    assert.equal(app.getComponentProps('Transcript').restartPending, true);
+    await restarting;
     await flushMicrotasks(12);
     app.render();
     const probeCall = toolCalls.find((c) => c.name === 'acp_agent_probe' && c.args.force === true);
     assert.ok(probeCall, 'Restart agent must force a fresh agent probe');
     assert.equal(probeCall.args.agentId, 'mock');
     assert.equal(app.getErrorBannerText(), null);
+    assert.equal(app.getComponentProps('Transcript').restartPending, false);
+    assert.equal(app.getToastText(), 'Agent ready');
 
     // Retry re-sends the last user prompt (text + attached files) via handleSend.
     await app.getComponentProps('Transcript').onRetry();
@@ -524,7 +530,7 @@ test('#73 switching sessions clears a stale crash banner', async () => {
   }
 });
 
-test('#73 Retry is not offered while a turn is still streaming', async () => {
+test('crash recovery actions stay unavailable while a turn is streaming (#129)', async () => {
   const { impl, toolCalls } = pollServer();
   const bootstrapped = baseBootstrap({
     transcript: [
@@ -549,7 +555,7 @@ test('#73 Retry is not offered while a turn is still streaming', async () => {
 
     const tProps = app.getComponentProps('Transcript');
     assert.equal(tProps.onRetry, undefined, 'streaming turns must not allow Retry');
-    assert.equal(typeof tProps.onRestart, 'function', 'Restart agent remains wired');
+    assert.equal(tProps.onRestart, undefined, 'streaming turns must not allow Restart agent');
   } finally {
     app.unmount();
     void toolCalls;
@@ -628,7 +634,10 @@ test('#73 Transcript renders Retry / Restart agent on the latest ErrorRow only a
     onOpenFile: () => {},
     onOpenLink: () => {},
     onRetry: () => { retried += 1; },
-    onRestart: () => { restarted += 1; },
+    onRestart: (...args) => {
+      assert.deepEqual(args, [], 'the browser click event must not reach the MCP probe');
+      restarted += 1;
+    },
   });
 
   function walk(node, pred, acc = []) {
@@ -653,7 +662,7 @@ test('#73 Transcript renders Retry / Restart agent on the latest ErrorRow only a
   const buttons = walk(renderedLatest, (n) => n.type === 'button' && n.props?.className === 'error-recovery-btn');
   assert.deepEqual(buttons.map((b) => b.props.children), ['Retry', 'Restart agent']);
   buttons[0].props.onClick();
-  buttons[1].props.onClick();
+  buttons[1].props.onClick({ type: 'click' });
   assert.equal(retried, 1);
   assert.equal(restarted, 1);
 

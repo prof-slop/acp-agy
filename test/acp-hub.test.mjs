@@ -2348,7 +2348,7 @@ test('cancelling the active turn clears queued prompts without running them (#66
   const ctx = makeTestEnv();
   try {
     const { session } = await ctx.hub.createSession({ agentId: 'mock-a', cwd: ctx.repoA, focus: true });
-    await ctx.hub.sendUserPrompt({ sessionId: session.sessionId, text: '[slow:3000]' });
+    const { turnId } = await ctx.hub.sendUserPrompt({ sessionId: session.sessionId, text: '[slow:3000]' });
 
     const queued = await ctx.hub.delegatePrompt({
       prompt: 'must not run',
@@ -2363,7 +2363,8 @@ test('cancelling the active turn clears queued prompts without running them (#66
       if (ctx.sessionStore.readTranscript(session.sessionId).some((i) => i.kind === 'assistant')) break;
       await new Promise((r) => setTimeout(r, 50));
     }
-    await ctx.hub.cancelTurn(session.sessionId);
+    assert.deepEqual(await ctx.hub.cancelTurn(session.sessionId, 'earlier-turn'), { ok: false });
+    assert.deepEqual(await ctx.hub.cancelTurn(session.sessionId, turnId), { ok: true });
 
     const deadline = Date.now() + 10_000;
     let cancelled = false;
@@ -2378,6 +2379,9 @@ test('cancelling the active turn clears queued prompts without running them (#66
     // Give the drain a chance to (not) fire.
     await new Promise((r) => setTimeout(r, 400));
     const items = ctx.sessionStore.readTranscript(session.sessionId);
+    const stopped = items.at(-1);
+    assert.equal(stopped.kind, 'stopped', 'the terminal marker must persist after the partial reply');
+    assert.ok(items.some((item) => item.kind === 'assistant' && item.turnId === stopped.turnId && item.text));
     assert.equal(
       items.filter((i) => i.kind === 'user' && i.text === 'must not run').length,
       0,
