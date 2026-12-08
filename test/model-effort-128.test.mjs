@@ -601,3 +601,39 @@ test('reducer applies delegated session/updated + session/meta to the active tab
   assert.equal(normalizeModelId('provider/model-b', [{ id: 'provider/model-b' }]), 'provider/model-b');
   assert.equal(normalizeModelId(null, []), null);
 });
+
+test('delegatePrompt targeting an existing cross-agent sessionId with effort only preserves that session model (#128)', async () => {
+  const ctx = makeEnv();
+  try {
+    ctx.prefsStore.save({ agent: 'mock-claude', mode: 'auto', modelsByAgent: { 'mock-claude': 'mock-opus' } });
+    const first = await ctx.hub.delegatePrompt({
+      agent: 'mock-codex',
+      model: 'model-b',
+      effort: 'high',
+      prompt: 'initial codex turn',
+      waitSec: 5,
+    });
+    assert.equal(first.status, 'completed');
+    assert.equal(first.model, 'model-b');
+    assert.equal(first.effort, 'high');
+
+    // Follow-up targets the Codex tab by sessionId with only `effort` (no `agent`, no `model`).
+    // It must NOT clobber the Codex session with prefs.modelsByAgent['mock-claude'] ('mock-opus').
+    const second = await ctx.hub.delegatePrompt({
+      sessionId: first.sessionId,
+      effort: 'low',
+      prompt: 'follow-up with lower effort',
+      waitSec: 5,
+    });
+    assert.equal(second.status, 'completed');
+    assert.equal(second.model, 'model-b');
+    assert.equal(second.modelWarning, undefined);
+    assert.equal(second.effort, 'low');
+    assert.equal(second.effortWarning, undefined);
+    assert.equal(ctx.sessionStore.get(first.sessionId).modelId, 'model-b');
+    assert.equal(ctx.sessionStore.get(first.sessionId).effortValue, 'low');
+    assert.equal(ctx.prefsStore.load().modelsByAgent['mock-claude'], 'mock-opus');
+  } finally {
+    ctx.cleanup();
+  }
+});

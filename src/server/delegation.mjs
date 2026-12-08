@@ -515,7 +515,7 @@ export function createDelegation(ctx) {
           return queuePromptForSession(session, {
             text: cleaned,
             mode: targetMode,
-            modelId: targetModel,
+            modelId: explicitModel || session.modelId || prefs.modelsByAgent[session.agentId] || null,
             effort: targetEffort,
           });
         }
@@ -596,12 +596,18 @@ export function createDelegation(ctx) {
       };
     }
 
+    // #128: continuing an explicitly targeted sessionId without an explicit model keeps that
+    // session's model instead of clobbering it with prefs.modelsByAgent[prefs.agent].
+    const turnModelId = sessionId
+      ? explicitModel || session.modelId || prefs.modelsByAgent[session.agentId] || null
+      : targetModel;
+
     const turn = startTurn({
       session,
       text: cleaned,
       source: 'gemini',
       mode: targetMode,
-      modelId: targetModel,
+      modelId: turnModelId,
       effort: targetEffort,
       preserveTitle: Boolean(explicitTitle),
     });

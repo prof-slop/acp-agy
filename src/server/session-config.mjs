@@ -312,6 +312,7 @@ export function createSessionConfig(ctx) {
 
       let desiredEffort = typeof effortOverride === 'string' && effortOverride.trim() ? effortOverride.trim() : null;
       let modelNormalized = false;
+      let effortAppliedInCreate = false;
       if (!bound) {
         contextReset = Boolean(session.acpSessionId);
         // #128: createSession splits legacy `<model>[<effort>]` specs and applies effort after the model.
@@ -324,6 +325,7 @@ export function createSessionConfig(ctx) {
         });
         sessionStore.update(session.sessionId, { acpSessionId: bound.acpSessionId });
         if (bound.requestedEffort) desiredEffort = bound.requestedEffort;
+        effortAppliedInCreate = Boolean(desiredEffort);
         modelNormalized = Boolean(effectiveModel && bound.currentModelId && effectiveModel !== bound.currentModelId);
       }
 
@@ -348,15 +350,17 @@ export function createSessionConfig(ctx) {
       const latestBoundMeta = conn.sessionMeta?.get(bound.acpSessionId) || bound;
       const actualModelId = latestBoundMeta.currentModelId || bound.currentModelId || null;
       const initialEffort = resolveEffort(latestBoundMeta);
-      const { effort: appliedEffort, effortWarning } = await applyDesiredEffortToBoundSession(
-        conn,
-        bound.acpSessionId,
-        session,
-        session.agentId,
-        actualModelId,
-        initialEffort,
-        { effortOverride: desiredEffort },
-      );
+      const { effort: appliedEffort, effortWarning } = effortAppliedInCreate
+        ? { effort: initialEffort, effortWarning: bound?.effortWarning || null }
+        : await applyDesiredEffortToBoundSession(
+            conn,
+            bound.acpSessionId,
+            session,
+            session.agentId,
+            actualModelId,
+            initialEffort,
+            { effortOverride: desiredEffort },
+          );
       const finalBoundMeta = conn.sessionMeta?.get(bound.acpSessionId) || latestBoundMeta;
       const finalConfigOptions = finalBoundMeta.configOptions?.length
         ? finalBoundMeta.configOptions
