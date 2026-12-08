@@ -10,6 +10,10 @@ It runs local OAuth and subscription-backed coding agents alongside Antigravity'
 
 The pane uses a single-line top bar and a floating bottom composer with inline Agent, Model, and Mode pills, `@file` mentions, and `/` slash commands. Assistant turns show collapsible `Thought for Xs` rows, grouped tool and step cards with expandable output and colorized unified diffs, and clickable file chips that open in Antigravity's file viewer. Light and dark themes come from Antigravity's host CSS tokens.
 
+In panes 400 px wide or narrower, Agent and Model share a dedicated composer row. Hover over or focus the clock icon to reveal **History** in the narrowest panes. In the `@` file picker, use the arrow keys to browse named file and directory options and press Enter to attach the active file.
+
+**Stop** shows **Stopping…** while cancellation settles. The transcript keeps any partial reply and marks the turn **Stopped**. If the connection drops, **Restart agent** checks that the agent is ready and keeps the failed turn in history. **Retry** resends the last prompt with its attachments.
+
 ### Workspace sync
 
 A `hooks.json` configuration (`SessionStart` and `PreInvocation`) tracks the active Antigravity conversation's working directory in `${PLUGIN_DATA}/active-workspace.json` and ignores subagent invocations and ephemeral agent worktrees. Antigravity tags pane calls with `_meta["antigravity.google/conversation_id"]`, and the hook keeps a per-conversation map for the last 200 conversations so each conversation's pane follows its own project and a turn in one conversation never moves another.
