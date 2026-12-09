@@ -72,6 +72,10 @@ test('dogfood UI host serves host shell, app HTML with CSP, and proxies MCP tool
     const appHtml = await appRes.text();
     assert.match(appHtml, /<div id="root">hello<\/div>/);
 
+    // #144: browsers request /favicon.ico; answer quietly instead of logging a 404.
+    const faviconRes = await fetch(`${host.url}/favicon.ico`);
+    assert.equal(faviconRes.status, 204);
+
     const healthRes = await fetch(`${host.url}/api/health`);
     assert.equal(healthRes.status, 200);
     const health = await healthRes.json();

@@ -720,6 +720,13 @@ export async function startDogfoodHost({
     try {
       const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
 
+      // #144: no icon to serve; a 204 keeps the console free of a noise 404.
+      if (req.method === 'GET' && reqUrl.pathname === '/favicon.ico') {
+        res.writeHead(204, { 'Cache-Control': 'max-age=86400' });
+        res.end();
+        return;
+      }
+
       if (req.method === 'GET' && reqUrl.pathname === '/') {
         const html = renderHostHtml({
           initialTheme,
