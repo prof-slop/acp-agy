@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { StarterChip } from '../starterChips';
+import { friendlyTurnError } from '../agentErrors';
 import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
 import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS, moreLines } from '../truncate';
 import { clampToolTitle, toolDisplayTitle, formatToolDuration, isToolRunning, liveTurnAttribution, normalizeToolKind, sessionMetaLabel, splitToolTitle, toolGroupSummary, thoughtPreview, toolKindGlyph, turnAttribution } from '../toolFormat';
@@ -579,15 +580,18 @@ export const ErrorRow = memo(function ErrorRow({
   onRetry,
   onRestart,
   restartPending,
+  agentName = '',
 }: {
   item: TranscriptItem;
   onRetry?: () => void;
   onRestart?: () => void;
   restartPending?: boolean;
+  agentName?: string;
 }) {
+  const friendly = friendlyTurnError(item.text || '', agentName);
   return (
     <div className="error-inline">
-      <div>{item.text}</div>
+      <div title={friendly.detail || undefined}>{friendly.text}</div>
       {(onRetry || onRestart) && (
         <div className="error-recovery">
           {onRetry && (
@@ -1095,6 +1099,7 @@ export function Transcript({
                 onRetry={latest ? onRetry : undefined}
                 onRestart={latest ? onRestart : undefined}
                 restartPending={latest && restartPending}
+                agentName={activeAgentName}
               />
             );
           }

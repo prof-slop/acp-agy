@@ -34,3 +34,14 @@ export function formatAgentErrorBanner(
 
   return baseRaw || 'ACP agent exited unexpectedly.';
 }
+
+// #137: transport-level failures that mean the agent process went away.
+const AGENT_GONE = /\bACP connection closed\b|\bEPIPE\b|\bprocess exited\b|\bexited unexpectedly\b/i;
+
+/** Plain-language turn error; `detail` keeps the raw text when it was rewritten. */
+export function friendlyTurnError(raw: string, agentName: string): { text: string; detail: string | null } {
+  const text = String(raw || '').trim();
+  if (!AGENT_GONE.test(text)) return { text, detail: null };
+  const who = agentName.trim() || 'The agent';
+  return { text: `${who} stopped unexpectedly. Retry, or restart the agent if it keeps happening.`, detail: text };
+}
