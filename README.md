@@ -18,6 +18,10 @@ In panes 400 px wide or narrower, Agent and Model share a dedicated composer row
 
 The selected tab and its close button fit in the tab strip down to 360 px. Similar titles show distinct short labels, with the full titles available to screen readers and in **History**. Open **History** and search under **Open tabs** to switch to a tab outside the visible strip. **Open tabs** includes local drafts, and saved sessions appear below it.
 
+**History** also lists **Runs** for the current workspace, grouped under **Needs approval**, **Running**, and **Finished**, with each item linking to its session. Expand a Run-Set to see its dashboard: per-task state, branch, changed files, and the verification command actually reported in that task's transcript (shown as not reported rather than assumed passing).
+
+From **Changes**, stage the captured diff as a linked second opinion: pick an agent, and the review opens in a new tab with a link strip back to the source session and the reviewed snapshot (branch, files, +/− counts, capture time). Nothing sends until you press Send in the new tab. Named **workspace presets** capture an agent, model, effort, and mode for the current workspace (saved via the app-only `acp_workspace_presets` tool) and apply only to a fresh draft tab, leaving your saved pane defaults untouched.
+
 Press Tab to enter the strip, then use Left or Right to switch tabs or Home and End to jump to either end. Press Delete on a focused tab to close it and move selection and focus to the next tab in the displayed order, or to the previous tab if you close the last one.
 
 **Stop** shows **Stopping…** while cancellation settles. The transcript keeps any partial reply and marks the turn **Stopped**. If the connection drops, **Restart agent** checks that the agent is ready and keeps the failed turn in history. **Retry** resends the last prompt with its attachments.
@@ -53,7 +57,7 @@ For long turns, pass `waitSec: 0` to `acp_delegate` and run the returned `waitCm
 - `1` on error, cancellation, server exit, or an already-terminated headless-blocked `needs_permission` turn (`terminal: true`; re-run `acp_delegate` after opening the ACP pane or switching mode to Auto)
 - `64` on CLI usage errors
 
-`acp_wait` is also available as a synchronous fallback for up to 300 seconds. The plugin saves composer drafts per tab and writes queued prompts to disk. Prompts queue when an agent delegates with `queueIfBusy`, or when you press Enter in the pane while a turn is still running. Queued prompts keep their attached files and run in order after the current turn. **Stop** clears the queue. After a restart, queued prompts come back paused (shown as an `N queued · Resume · Clear` chip) and do not run on their own.
+`acp_wait` is also available as a synchronous fallback for up to 300 seconds. The plugin saves composer drafts per tab and writes queued prompts to disk. Prompts queue when an agent delegates with `queueIfBusy`, or when you press Enter in the pane while a turn is still running. Queued prompts keep their attached files and run in order after the current turn. **Stop** clears the queue. After a restart, queued prompts come back paused (shown as an `N queued · Resume · Clear` chip) and do not run on their own. Queued prompts can also be edited, reordered, or removed one by one from the composer (by stable queue id, so a prompt that starts while you are editing is never mutated by mistake); attachments are preserved, and paused queues still stay paused after a restart.
 
 ### Modes and workspace safety
 
