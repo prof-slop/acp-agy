@@ -12,9 +12,11 @@ function block(selector) {
   return m ? m[1] : '';
 }
 
-test('reply actions sit below the last line instead of on top of it (#146)', () => {
-  const mt = block('.hover-actions').match(/margin-top:\s*(-?\d+)px/);
-  assert.ok(mt && Number(mt[1]) >= 2, `chips need a clear gap under the reply, got ${mt?.[1]}`);
+test('prompt and reply actions include the gap below the message in their hover area (#148)', () => {
+  const actions = block('.hover-actions');
+  assert.match(actions, /top:\s*100%;/);
+  assert.match(actions, /padding-top:\s*4px;/, 'the visual gap must receive pointer events while the row is hovered');
+  assert.doesNotMatch(actions, /margin-top:/, 'an external margin breaks the hover path to Copy');
 });
 
 test('reply actions never cover a following user message (#146)', () => {

@@ -1357,12 +1357,13 @@ button:disabled {
 
 /* #96: overlay the inter-turn gap instead of reserving a blank row under every reply.
    #146: sits a clear 4px below the reply's last line, never on top of it. right: -8px
-   cancels the last chip's padding so the "Copy" text lines up with the reply's right edge. */
+   cancels the last chip's padding so the "Copy" text lines up with the reply's right edge.
+   Keep the 4px gap inside the action bar so it stays hovered on the way to a chip. */
 .hover-actions {
   position: absolute;
   top: 100%;
   right: -8px;
-  margin-top: 4px;
+  padding-top: 4px;
   z-index: 1;
   display: flex;
   align-items: center;
