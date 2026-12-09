@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { buildStarterChips } from './starterChips';
 import { useApp, useHostStyles } from '@modelcontextprotocol/ext-apps/react';
 import { ResultSchema } from '@modelcontextprotocol/sdk/types.js';
-import { TopBar, selectVisibleTabs } from './components/TopBar';
+import { TopBar, selectVisibleTabs, type TabCloseOptions } from './components/TopBar';
 import { StatusStrip } from './components/StatusStrip';
 import { Transcript } from './components/Transcript';
 import { PermissionBanner } from './components/PermissionBanner';
@@ -657,30 +657,30 @@ export function App() {
     if (!agentCaps[agentId]) void probeAgentCaps(agentId, workspace.cwd);
   };
 
-  // #136: × hides the tab only. If it was active, move to its neighbour (else the first tab).
-  const handleCloseTab = async (sessionId: string) => {
-    const closed = addClosedTab(closedTabIds, sessionId);
-    setClosedTabIds(closed);
+  // #136/#150: × hides the tab. TopBar supplies the neighbor in the displayed order.
+  const handleCloseTab = async (sessionId: string, options: TabCloseOptions) => {
+    setClosedTabIds((prev) => addClosedTab(prev, sessionId));
     keptTabsRef.current = forgetKeptTab(keptTabsRef.current, sessionId);
-    if (activeSessionRef.current?.sessionId !== sessionId) return;
-    const before = selectVisibleTabs(sessions, null, workspace.conversationId, undefined, keptTabsRef.current.ids, closedTabIds);
-    const idx = before.findIndex((s) => s.sessionId === sessionId);
-    const after = before.filter((s) => !closed.includes(s.sessionId));
-    const next = after[Math.min(Math.max(idx, 0), after.length - 1)] || null;
-    if (next) {
-      await handleSelectSession(next.sessionId);
+    if (activeSessionRef.current?.sessionId !== sessionId && options.focusComposer) return;
+    if (options.nextId) {
+      await handleSelectSession(options.nextId, options);
     } else {
+      selectSeqRef.current += 1;
       activeSessionRef.current = null;
       setActiveSession(null);
       setTranscript([]);
     }
   };
 
-  const handleDeleteSession = async (sessionId: string) => {
+  const handleDeleteSession = async (sessionId: string, options?: TabCloseOptions) => {
     if (isDraftSessionId(sessionId)) {
       // #115: discarding an unprompted draft is purely local — no confirmation, no server call.
       setDraftTab(null);
       setDraftActive(false);
+      if (options) {
+        if (options.nextId) await handleSelectSession(options.nextId, options);
+        return;
+      }
       if (!activeSessionRef.current) {
         // #125: go back to the tab the draft was opened from (the most recently
         // active kept tab), else the first visible tab.

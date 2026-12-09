@@ -262,7 +262,7 @@ test('draftTab helpers (#115)', async () => {
 
 test('TopBar closes a draft tab without the Delete? confirmation (#115)', () => {
   const src = readFileSync(path.resolve('src/ui/components/TopBar.tsx'), 'utf8');
-  assert.match(src, /isDraftSessionId\(s\.sessionId\)\) \{\s*onDeleteSession\(s\.sessionId\);\s*return;/);
+  assert.match(src, /if \(isDraft\) onDeleteSession\(tab\.sessionId, keyboard \? options : undefined\)/);
   assert.match(src, /draftSession \? \[\.\.\.sessions, draftSession\] : sessions/);
   assert.match(src, /isDraftSessionId\(s\.sessionId\) \? 'Close draft' : 'Close tab'/);
 });

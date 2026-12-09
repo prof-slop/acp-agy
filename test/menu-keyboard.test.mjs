@@ -42,7 +42,8 @@ test('popovers expose menu ARIA roles and keyboard handling; session rows ignore
   const comp = readFileSync(path.resolve('src/ui/components/Composer.tsx'), 'utf8');
   assert.match(top, /useMenuKeyboard/);
   assert.match(comp, /useMenuKeyboard/);
-  assert.match(top, /role="menuitem"/);
+  const historyCall = top.match(/const sessionsMenu = useMenuKeyboard\(\{[\s\S]*?\}\);/);
+  assert.match(historyCall?.[0] || '', /kind: 'dialog'/, 'History includes a search field');
   assert.match(comp, /role="menuitemradio"/);
   assert.match(comp, /aria-checked/);
   assert.doesNotMatch(top, /role="button"/, 'session rows must not be div role=button with nested buttons');

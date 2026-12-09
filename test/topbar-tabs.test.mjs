@@ -365,8 +365,8 @@ test('history popover uses a dedicated delete action slot and full-row confirmat
     assert.ok(confirm && cancel, 'full-row bar has Delete? and Cancel controls');
     assert.equal(h.textOf(confirm), 'Delete?');
     assert.equal(h.textOf(cancel), 'Cancel');
-    assert.equal(confirm.props.role, 'menuitem', 'keeps menu semantics');
-    assert.equal(cancel.props.role, 'menuitem');
+    assert.equal(confirm.props['data-nav-item'], true, 'keeps dialog arrow navigation');
+    assert.equal(cancel.props['data-nav-item'], true);
 
     cancel.props.onClick();
     tree = h.render();

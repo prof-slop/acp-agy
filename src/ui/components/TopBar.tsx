@@ -12,10 +12,15 @@ const ATTENTION_MARKERS: Record<TabAttention, { glyph: string; label: string }> 
   permission: { glyph: '!', label: 'Needs permission' },
 };
 
+export interface TabCloseOptions {
+  nextId: string | null;
+  focusComposer: boolean;
+}
+
 interface TopBarProps {
   sessions: SessionRecord[];
   activeSession: SessionRecord | null;
-  /** #115: unprompted local draft tab; shown in the strip, never in History. */
+  /** #115: unprompted local draft tab, excluded from saved History. */
   draftSession?: SessionRecord | null;
   /** #124/#125: out-of-conversation sessions to keep as tabs (tracked by App per scope). */
   keepIds?: string[];
@@ -24,14 +29,14 @@ interface TopBarProps {
   /** #136: sessions whose tab was closed with ×; still listed in History. */
   closedIds?: string[];
   /** #136: hide a tab without deleting its session. */
-  onCloseTab?: (sessionId: string) => void;
+  onCloseTab?: (sessionId: string, options: TabCloseOptions) => void;
   workspace: WorkspaceState;
   backgroundRuns: BackgroundRun[];
   /** #100: unseen outcomes keyed by sessionId; only inactive, idle tabs render a marker. */
   attention?: Record<string, TabAttention>;
   onSelectSession: (sessionId: string, options?: { focusComposer?: boolean }) => void;
   onNewSession: () => void;
-  onDeleteSession: (sessionId: string) => void;
+  onDeleteSession: (sessionId: string, options?: TabCloseOptions) => void;
   onPinWorkspace: (cwd: string) => void;
   /** #123: temporary switch from recent workspaces (unpins on next conversation/project change). */
   onSwitchWorkspace?: (cwd: string) => void;
@@ -83,6 +88,8 @@ function baseTabLabel(session: Pick<SessionRecord, 'agentId' | 'modelId'>): stri
 const DEFAULT_SESSION_TITLES = new Set(['new session', 'new chat']);
 /** Tabs stay compact at 360px, so a session title is clipped to this many characters (#71). */
 const MAX_TAB_TITLE_LENGTH = 18;
+/** Group titles whose distinguishing text could land behind the narrow-strip ellipsis. */
+const TAB_TITLE_PREFIX_LENGTH = 12;
 
 /** Matches `.tab-delete-popover` max-width; used to keep the dropdown inside the top bar. */
 /** #81: pointer travel before a tab-strip click turns into a drag-slide. */
@@ -402,7 +409,27 @@ export function formatTabLabel(
 ): string {
   // A titled session shows its own title so tabs on the same model stay distinguishable (#71).
   const title = meaningfulTabTitle(session);
-  if (title) return truncateTabTitle(title);
+  if (title) {
+    const short = truncateTabTitle(title);
+    const prefix = title.slice(0, TAB_TITLE_PREFIX_LENGTH).toLowerCase();
+    const matches = visibleTabs.filter((tab) =>
+      meaningfulTabTitle(tab).slice(0, TAB_TITLE_PREFIX_LENGTH).toLowerCase() === prefix,
+    );
+    if (matches.length < 2) return short;
+    // Start at the word where the titles diverge so narrow pills keep the distinguishing part.
+    const titles = matches.map(meaningfulTabTitle);
+    let common = 0;
+    while (common < title.length && titles.every((other) => other[common]?.toLowerCase() === title[common].toLowerCase())) common += 1;
+    const word = (value: string) => {
+      const start = Math.max(value.lastIndexOf(' ', common - 1) + 1, common - 2);
+      return value.slice(start).split(' ')[0].slice(0, TAB_TITLE_PREFIX_LENGTH);
+    };
+    const token = word(title);
+    if (token && titles.filter((other) => word(other) === token).length === 1) return `…${token}`;
+    // Identical titles (or still-identical snippets) get creation-order numbers that survive drag.
+    const ordered = matches.slice().sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || a.sessionId.localeCompare(b.sessionId));
+    return `${ordered.findIndex((tab) => tab.sessionId === session.sessionId) + 1} · ${short}`;
+  }
   const base = baseTabLabel(session);
   // #84: number duplicate same-model tabs by stable creation order rather than visual slot
   // order, so dragging [DeepSeek, DeepSeek · 2] visibly reorders to [DeepSeek · 2, DeepSeek].
@@ -442,12 +469,14 @@ export function TopBar({
   onFollowActiveWorkspace,
 }: TopBarProps) {
   const [openMenu, setOpenMenu] = useState<'sessions' | 'workspace' | null>(null);
+  const [historyQuery, setHistoryQuery] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [copiedResumeId, setCopiedResumeId] = useState<string | null>(null);
   const [manualPath, setManualPath] = useState(workspace.cwd);
   const barRef = useRef<HTMLElement | null>(null);
   const activeTabRef = useRef<HTMLDivElement | null>(null);
   const activeTabButtonRef = useRef<HTMLButtonElement | null>(null);
+  const addTabRef = useRef<HTMLButtonElement | null>(null);
   const stripRef = useRef<HTMLDivElement | null>(null);
   const [overflow, setOverflow] = useState({ canScrollLeft: false, canScrollRight: false });
   const [tabOrder, setTabOrder] = useState<string[]>(loadTabOrder);
@@ -465,7 +494,12 @@ export function TopBar({
     switchTab: () => {},
   });
 
-  const sessionsMenu = useMenuKeyboard({ open: openMenu === 'sessions', onClose: () => setOpenMenu(null) });
+  const sessionsMenu = useMenuKeyboard({
+    open: openMenu === 'sessions',
+    onClose: () => setOpenMenu(null),
+    closeOnTab: false,
+    kind: 'dialog',
+  });
   const workspaceMenu = useMenuKeyboard({
     open: openMenu === 'workspace',
     onClose: () => setOpenMenu(null),
@@ -482,6 +516,7 @@ export function TopBar({
 
   useEffect(() => {
     if (openMenu !== 'sessions') {
+      setHistoryQuery('');
       setConfirmDeleteId(null);
       setCopiedResumeId(null);
     }
@@ -533,6 +568,19 @@ export function TopBar({
     closedIds,
   );
   visibleIdsRef.current = visibleTabs.map((s) => s.sessionId);
+  const openTabTitle = (session: SessionRecord) => {
+    const label = meaningfulTabTitle(session) || formatTabLabel(session, visibleTabs);
+    return isDraftSessionId(session.sessionId) ? `Draft · ${label}` : label;
+  };
+  const historyMatches = (session: SessionRecord, label: string) => {
+    return `${label} ${sessionMetaLabel(session, agentNames)}`.toLowerCase().includes(historyQuery.trim().toLowerCase());
+  };
+  const openHistoryTabs = openMenu === 'sessions'
+    ? visibleTabs.filter((s) => historyMatches(s, openTabTitle(s)))
+    : [];
+  const savedHistorySessions = openMenu === 'sessions'
+    ? sessions.filter((s) => historyMatches(s, meaningfulTabTitle(s) || formatTabLabel(s, sessions)))
+    : [];
   const wsState = workspace.pinned ? 'pinned' : workspace.autoSynced ? 'synced' : 'manual';
   const wsStateLabel =
     wsState === 'pinned' ? 'Pinned manually' : wsState === 'synced' ? 'Following Antigravity workspace' : 'Manual workspace';
@@ -644,7 +692,23 @@ export function TopBar({
     // Keyboard moves keep focus on the tab; the composer would otherwise take it after each switch (#81).
     onSelectSession(tab.sessionId, { focusComposer: false });
     // The #71 effect scrolls the newly active tab into view once the session changes.
-    tabEls()[index]?.focus?.();
+    tabEls()[index]?.focus?.({ preventScroll: true });
+  };
+
+  const closeTabAt = (index: number, keyboard = false) => {
+    const tab = visibleTabs[index];
+    if (!tab) return;
+    const isDraft = isDraftSessionId(tab.sessionId);
+    if (!isDraft && !onCloseTab) return;
+    const nextIndex = index < visibleTabs.length - 1 ? index + 1 : index - 1;
+    const nextId = visibleTabs[nextIndex]?.sessionId ?? null;
+    const options = { nextId, focusComposer: !keyboard };
+    if (keyboard) {
+      const focusTarget = nextId === null ? addTabRef.current : tabEls()[nextIndex];
+      focusTarget?.focus({ preventScroll: true });
+    }
+    if (isDraft) onDeleteSession(tab.sessionId, keyboard ? options : undefined);
+    else onCloseTab?.(tab.sessionId, options);
   };
 
   latestRef.current = {
@@ -810,13 +874,18 @@ export function TopBar({
         )}
         <div
           ref={stripRef}
-          className={`tab-strip${overflow.canScrollLeft ? ' has-overflow-left' : ''}${overflow.canScrollRight ? ' has-overflow-right' : ''}${dragView ? ' is-dragging' : ''}${settle ? ' is-settling' : ''}`}
+          className={`tab-strip${dragView ? ' is-dragging' : ''}${settle ? ' is-settling' : ''}`}
           role="tablist"
           aria-label="Conversation tabs"
           onKeyDown={(e) => {
             // Alt+Arrow is the global shortcut; let it bubble to the document listener.
             if (e.altKey || e.ctrlKey || e.metaKey) return;
             const focused = tabEls().indexOf(e.target as HTMLElement);
+            if (e.key === 'Delete' && focused >= 0) {
+              e.preventDefault();
+              if (!e.repeat) closeTabAt(focused, true);
+              return;
+            }
             const next = tabNavIndex(visibleTabs.length, focused >= 0 ? focused : activeIndex, e.key);
             if (next === null) return;
             e.preventDefault();
@@ -936,8 +1005,11 @@ export function TopBar({
                   type="button"
                   role="tab"
                   aria-selected={isActive}
+                  aria-label={meaningfulTabTitle(s) || label}
+                  aria-description={marker?.label}
+                  aria-keyshortcuts={onCloseTab || isDraftSessionId(s.sessionId) ? 'Delete' : undefined}
                   // Roving tabindex: Tab enters the tablist once; arrows move between tabs (#81).
-                  tabIndex={isActive ? 0 : -1}
+                  tabIndex={isActive || (activeIndex < 0 && index === 0) ? 0 : -1}
                   ref={isActive ? activeTabButtonRef : undefined}
                   className={`tab-pill${isActive ? ' active' : ''}`}
                   title={tooltip}
@@ -954,17 +1026,10 @@ export function TopBar({
                 <button
                   type="button"
                   className="tab-close-btn"
+                  tabIndex={-1}
                   title={isDraftSessionId(s.sessionId) ? 'Close draft' : 'Close tab'}
                   aria-label={isDraftSessionId(s.sessionId) ? 'Close draft tab' : `Close tab ${s.title}`}
-                  onClick={() => {
-                    // #115: an unprompted draft has nothing to lose; close it without confirmation.
-                    if (isDraftSessionId(s.sessionId)) {
-                      onDeleteSession(s.sessionId);
-                      return;
-                    }
-                    // #136: × only hides the tab; the session stays in History (delete lives there).
-                    onCloseTab?.(s.sessionId);
-                  }}
+                  onClick={() => closeTabAt(index)}
                 >
                   ×
                 </button>
@@ -986,6 +1051,7 @@ export function TopBar({
         <button
           type="button"
           className="icon-btn tab-add-btn"
+          ref={addTabRef}
           title="New session"
           aria-label="New session"
           onClick={onNewSession}
@@ -1011,16 +1077,55 @@ export function TopBar({
           <span className="history-tooltip" aria-hidden="true">History</span>
 
           {openMenu === 'sessions' && (
-            <div className="popover right" {...sessionsMenu.menuProps} aria-label="Sessions">
+            <div
+              className="popover right history-popover"
+              {...sessionsMenu.menuProps}
+              aria-label="Sessions"
+              onBlur={(e) => {
+                if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget) &&
+                    e.relatedTarget !== sessionsMenu.triggerRef.current) setOpenMenu(null);
+              }}
+            >
+              <input
+                type="search"
+                className="popover-search"
+                aria-label="Search sessions"
+                placeholder="Search sessions"
+                value={historyQuery}
+                onChange={(e) => {
+                  setConfirmDeleteId(null);
+                  setHistoryQuery(e.currentTarget.value);
+                }}
+              />
+              <section aria-label="Open tabs">
+                <div className="popover-heading">Open tabs</div>
+                {openHistoryTabs.length === 0 && (
+                  <div className="popover-heading">{historyQuery.trim() ? 'No matching open tabs' : 'No open tabs'}</div>
+                )}
+                {openHistoryTabs.map((s) => (
+                  <button
+                    key={s.sessionId}
+                    type="button"
+                    className="popover-item history-tab-result"
+                    data-nav-item
+                    aria-current={activeSession?.sessionId === s.sessionId ? 'true' : undefined}
+                    onClick={() => {
+                      onSelectSession(s.sessionId);
+                      setOpenMenu(null);
+                    }}
+                  >
+                    {openTabTitle(s)}
+                  </button>
+                ))}
+              </section>
               <div className="popover-heading">Sessions in {wsName}</div>
-              {sessions.length === 0 ? (
-                <div className="popover-heading">No saved sessions yet</div>
+              {savedHistorySessions.length === 0 ? (
+                <div className="popover-heading">{historyQuery.trim() ? 'No matching saved sessions' : 'No saved sessions yet'}</div>
               ) : (
-                sessions.map((s) => (
+                savedHistorySessions.map((s) => (
                   <div
                     key={s.sessionId}
                     className={`popover-item popover-row ${activeSession?.sessionId === s.sessionId ? 'active' : ''}`}
-                    role="none"
                   >
                     {confirmDeleteId === s.sessionId ? (
                       <div className="popover-confirm-bar">
@@ -1029,8 +1134,7 @@ export function TopBar({
                           <button
                             type="button"
                             className="popover-delete-confirm"
-                            role="menuitem"
-                            tabIndex={-1}
+                            data-nav-item
                             title="Confirm permanent delete"
                             onClick={() => {
                               setConfirmDeleteId(null);
@@ -1043,8 +1147,7 @@ export function TopBar({
                           <button
                             type="button"
                             className="popover-delete-cancel"
-                            role="menuitem"
-                            tabIndex={-1}
+                            data-nav-item
                             autoFocus
                             title="Cancel delete"
                             onClick={() => {
@@ -1063,8 +1166,7 @@ export function TopBar({
                         <button
                           type="button"
                           className="popover-item-hit"
-                          role="menuitem"
-                          tabIndex={-1}
+                          data-nav-item
                           data-active={activeSession?.sessionId === s.sessionId ? 'true' : undefined}
                           onClick={() => {
                             onSelectSession(s.sessionId);
@@ -1091,8 +1193,7 @@ export function TopBar({
                           <button
                             type="button"
                             className={`popover-copy-resume${copiedResumeId === s.sessionId ? ' copied' : ''}`}
-                            role="menuitem"
-                            tabIndex={-1}
+                            data-nav-item
                             title={copiedResumeId === s.sessionId ? 'Copied!' : `Copy resume command: ${s.resumeCommand}`}
                             aria-label={`Copy resume command for ${s.title}`}
                             onClick={() => copyResumeCommand(s.sessionId, s.resumeCommand!)}
@@ -1103,8 +1204,7 @@ export function TopBar({
                         <button
                           type="button"
                           className="popover-delete"
-                          role="menuitem"
-                          tabIndex={-1}
+                          data-nav-item
                           title="Delete session"
                           aria-label={`Delete session ${s.title}`}
                           onClick={() => setConfirmDeleteId(s.sessionId)}

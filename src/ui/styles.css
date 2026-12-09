@@ -113,7 +113,6 @@ button:disabled {
   scrollbar-width: none;
   /* #71: keep the selected tab in view when the strip overflows at narrow widths. */
   scroll-behavior: smooth;
-  scroll-padding-inline: 8px;
 }
 
 .tab-strip::-webkit-scrollbar {
@@ -128,21 +127,6 @@ button:disabled {
   .tab-strip {
     scroll-behavior: auto;
   }
-}
-
-/* #81/#91: edge fades only on the side that still hides tabs, disabled while dragging so the
-   dragged pill's accent border stays crisp at the edges. */
-.tab-strip:not(.is-dragging).has-overflow-left:not(.has-overflow-right) {
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 14px);
-  mask-image: linear-gradient(to right, transparent, #000 14px);
-}
-.tab-strip:not(.is-dragging).has-overflow-right:not(.has-overflow-left) {
-  -webkit-mask-image: linear-gradient(to left, transparent, #000 14px);
-  mask-image: linear-gradient(to left, transparent, #000 14px);
-}
-.tab-strip:not(.is-dragging).has-overflow-left.has-overflow-right {
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 14px, #000 calc(100% - 14px), transparent);
-  mask-image: linear-gradient(to right, transparent, #000 14px, #000 calc(100% - 14px), transparent);
 }
 
 /* #81: compact ‹ / › buttons, rendered only while the strip overflows that side. */
@@ -408,6 +392,8 @@ button:disabled {
 
 .popover.left { left: 0; }
 .popover.right { right: 0; }
+.popover-anchor:has(> .history-popover) { position: static; }
+.popover.right.history-popover { right: 10px; }
 .popover.up {
   top: auto;
   bottom: calc(100% + 6px);
@@ -1918,6 +1904,15 @@ button:disabled {
   border-color: var(--accent);
 }
 
+.history-popover .history-tab-result {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.history-tab-result[aria-current="true"] {
+  background: var(--surface-subtle);
+  color: var(--fg);
+}
+
 .popover-empty {
   padding: 8px;
   font-size: 11.5px;
@@ -2275,6 +2270,7 @@ button:disabled {
   align-items: center;
   flex: 0 0 auto;
   min-width: 0;
+  max-width: 100%;
   gap: 2px;
   padding-right: 3px;
   border-radius: 6px;
@@ -2288,9 +2284,12 @@ button:disabled {
 .tab-pill-wrap.active {
   background: var(--surface-subtle);
   border-color: var(--border-card);
+  border-bottom-color: var(--accent);
 }
 /* The wrapper is the pill; the tab button inside it paints no second surface (#59). */
 .tab-pill-wrap > .tab-pill {
+  flex: 0 1 auto;
+  min-width: 0;
   border: 0;
   background: transparent;
   padding-right: 0;
