@@ -16,6 +16,10 @@ Open tool groups and thought previews keep their height when an answer starts st
 
 In panes 400 px wide or narrower, Agent and Model share a dedicated composer row. Hover over or focus the clock icon to reveal **History** in the narrowest panes. In the `@` file picker, use the arrow keys to browse named file and directory options and press Enter to attach the active file. Escape dismisses the picker even while files are loading. With suggestions open, Shift+Enter inserts a newline and Shift+Tab moves focus backward. When using an input method, Enter confirms the text being composed without sending the draft.
 
+The selected tab and its close button fit in the tab strip down to 360 px. Similar titles show distinct short labels, with the full titles available to screen readers and in **History**. Open **History** and search under **Open tabs** to switch to a tab outside the visible strip. **Open tabs** includes local drafts, and saved sessions appear below it.
+
+Press Tab to enter the strip, then use Left or Right to switch tabs or Home and End to jump to either end. Press Delete on a focused tab to close it and move selection and focus to the next tab in the displayed order, or to the previous tab if you close the last one.
+
 **Stop** shows **Stopping…** while cancellation settles. The transcript keeps any partial reply and marks the turn **Stopped**. If the connection drops, **Restart agent** checks that the agent is ready and keeps the failed turn in history. **Retry** resends the last prompt with its attachments.
 
 ### Workspace sync

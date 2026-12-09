@@ -6,6 +6,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 
 ### Fixed
 
+- Keep the selected tab and its close button visible at 360 px. Distinguish similar titles, expose full titles to screen readers, and find tabs in History's searchable **Open tabs** section. The strip has one Tab stop, and Delete closes the focused tab and moves to its neighbor in the displayed order. [#150](https://github.com/prof-slop/acp-agy/issues/150)
 - Keep transcript actions visible while the pointer crosses the gap below a prompt or reply, so you can reach `Copy`. [#148](https://github.com/prof-slop/acp-agy/issues/148)
 
 ### Changed
