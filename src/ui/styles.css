@@ -1912,6 +1912,12 @@ button:disabled {
   background: var(--surface-subtle);
   color: var(--fg);
 }
+/* #153: open-tab rows sit in a popover-row with a sibling delete button. */
+.popover-row .history-tab-result {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
 
 /* #151 workspace-scoped Runs inbox + Run-Set dashboard inside History */
 .runs-inbox {

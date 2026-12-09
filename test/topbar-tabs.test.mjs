@@ -237,9 +237,14 @@ test('TopBar renders role="tablist" with tabs, busy dots, + button, and preserve
     histTrigger.props.onClick();
     tree = h.render();
 
-    const rows = h.findAll(tree, (n) => n.type === 'button' && n.props?.className === 'popover-item-hit');
-    assert.equal(rows.length, 3, 'history popover must show all 3 workspace sessions');
+    const rows = h.findAll(tree, (n) => n.type === 'button' && String(n.props?.className || '').includes('popover-item-hit'));
+    assert.equal(rows.length, 3, 'each session appears once across Open tabs (open) and Sessions (not open) (#153)');
     assert.ok(rows.some((r) => h.textOf(r).includes('Other convo')));
+    const dialog = h.findAll(tree, (n) => n.props?.role === 'dialog' && n.props?.['aria-label'] === 'Sessions')[0];
+    assert.ok(dialog, 'history popover dialog must exist');
+    for (const title of ['First task', 'Second task', 'Other convo']) {
+      assert.equal(h.textOf(dialog).split(title).length - 1, 1, `${title} appears exactly once in the popover (#153)`);
+    }
 
     // Two-step delete confirmation still works
     const delBtn = h.findAll(tree, (n) => n.type === 'button' && n.props?.className === 'popover-delete')[0];

@@ -211,7 +211,7 @@ test('#79 history trigger has a visible label and rows show agent/model metadata
     assert.ok(h.findAll(trigger, (n) => n.props?.className === 'history-label').length === 1, 'trigger shows a visible History label');
     trigger.props.onClick();
     tree = h.render();
-    const rows = h.findAll(tree, (n) => n.props?.className === 'popover-item-hit');
+    const rows = h.findAll(tree, (n) => String(n.props?.className || '').includes('popover-item-hit'));
     assert.equal(rows.length, 2);
     assert.ok(h.textOf(rows[0]).includes('Claude · Sonnet'), 'history row shows agent and short model name');
     assert.ok(h.textOf(rows[1]).includes('OpenCode · DeepSeek'));

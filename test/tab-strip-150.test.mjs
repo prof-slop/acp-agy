@@ -112,8 +112,9 @@ test('History searches open tabs by full title and keeps closed sessions in save
     input.props.onChange({ currentTarget: { value: 'KEYBOARD' } });
     tree = h.render();
     const openTabs = openTabsOf(tree);
-    const results = h.findAll(openTabs, (n) => n.type === 'button');
-    assert.deepEqual(results.map(h.textOf), [sessions[0].title]);
+    const results = h.findAll(openTabs, (n) => n.type === 'button' && String(n.props?.className || '').includes('history-tab-result'));
+    assert.equal(results.length, 1);
+    assert.ok(h.textOf(results[0]).includes(sessions[0].title), 'the matching open tab row shows its title (#153 rich row)');
     results[0].props.onClick();
     assert.deepEqual(selected, ['0']);
 

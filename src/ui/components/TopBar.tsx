@@ -610,6 +610,17 @@ export function TopBar({
   const savedHistorySessions = openMenu === 'sessions'
     ? sessions.filter((s) => historyMatches(s, meaningfulTabTitle(s) || formatTabLabel(s, sessions)))
     : [];
+  // #153: each session appears once in this popover, in the most specific
+  // section — Runs (needs approval), then Open tabs, then Sessions. Open
+  // tabs rows carry the two-step delete for real sessions (below), so
+  // hiding open sessions from the Sessions list loses no capability; a
+  // background session hidden by its Runs row becomes deletable once opened.
+  const runVisibleIds = new Set(dedupedRuns.map((r) => r.sessionId));
+  const dedupedOpenHistoryTabs = openHistoryTabs.filter((s) => !runVisibleIds.has(s.sessionId));
+  const visibleTabIds = new Set(visibleTabs.map((s) => s.sessionId));
+  const dedupedSavedSessions = savedHistorySessions.filter(
+    (s) => !runVisibleIds.has(s.sessionId) && !visibleTabIds.has(s.sessionId),
+  );
   const wsState = workspace.pinned ? 'pinned' : workspace.autoSynced ? 'synced' : 'manual';
   const wsStateLabel =
     wsState === 'pinned' ? 'Pinned manually' : wsState === 'synced' ? 'Following Antigravity workspace' : 'Manual workspace';
@@ -1144,31 +1155,133 @@ export function TopBar({
                 }}
               />
               <section aria-label="Open tabs">
-                <div className="popover-heading">Open tabs</div>
+                {(openHistoryTabs.length === 0 || dedupedOpenHistoryTabs.length > 0) && (
+                  <div className="popover-heading">Open tabs</div>
+                )}
                 {openHistoryTabs.length === 0 && (
                   <div className="popover-heading">{historyQuery.trim() ? 'No matching open tabs' : 'No open tabs'}</div>
                 )}
-                {openHistoryTabs.map((s) => (
-                  <button
-                    key={s.sessionId}
-                    type="button"
-                    className="popover-item history-tab-result"
-                    data-nav-item
-                    aria-current={activeSession?.sessionId === s.sessionId ? 'true' : undefined}
-                    onClick={() => {
-                      onSelectSession(s.sessionId);
-                      setOpenMenu(null);
-                    }}
-                  >
-                    {openTabTitle(s)}
-                  </button>
-                ))}
+                {dedupedOpenHistoryTabs.map((s) => {
+                  if (isDraftSessionId(s.sessionId)) {
+                    return (
+                      <button
+                        key={s.sessionId}
+                        type="button"
+                        className="popover-item history-tab-result"
+                        data-nav-item
+                        aria-current={activeSession?.sessionId === s.sessionId ? 'true' : undefined}
+                        onClick={() => {
+                          onSelectSession(s.sessionId);
+                          setOpenMenu(null);
+                        }}
+                      >
+                        {openTabTitle(s)}
+                      </button>
+                    );
+                  }
+                  if (confirmDeleteId === s.sessionId) {
+                    return (
+                      <div key={s.sessionId} className="popover-item popover-row">
+                        <div className="popover-confirm-bar">
+                          <span className="popover-confirm-title">{s.title}</span>
+                          <span className="popover-confirm-group">
+                            <button
+                              type="button"
+                              className="popover-delete-confirm"
+                              data-nav-item
+                              title="Confirm permanent delete"
+                              onClick={() => {
+                                setConfirmDeleteId(null);
+                                sessionsMenu.menuRef.current?.focus();
+                                onDeleteSession(s.sessionId);
+                              }}
+                            >
+                              Delete?
+                            </button>
+                            <button
+                              type="button"
+                              className="popover-delete-cancel"
+                              data-nav-item
+                              autoFocus
+                              title="Cancel delete"
+                              onClick={() => {
+                                setConfirmDeleteId(null);
+                                sessionsMenu.menuRef.current?.focus();
+                              }}
+                            >
+                              Cancel
+                            </button>
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  }
+                  // #153: open real sessions use the same rich row as the
+                  // Sessions list (dot, title + bg badge, agent/model meta,
+                  // relative time, resume copy, delete) since they no longer
+                  // also appear under Sessions below.
+                  return (
+                    <div key={s.sessionId} className="popover-item popover-row">
+                      <button
+                        type="button"
+                        className="popover-item-hit history-tab-result"
+                        data-nav-item
+                        data-active={activeSession?.sessionId === s.sessionId ? 'true' : undefined}
+                        aria-current={activeSession?.sessionId === s.sessionId ? 'true' : undefined}
+                        onClick={() => {
+                          onSelectSession(s.sessionId);
+                          setOpenMenu(null);
+                        }}
+                      >
+                        <span className="popover-item-main">
+                          <span className={`dot ${runningIds.has(s.sessionId) ? 'busy' : s.agentId}`} />
+                          <span className="popover-item-text">
+                            <span className="popover-item-title-row">
+                              <span className="popover-item-title">{openTabTitle(s)}</span>
+                              {s.source === 'headless' && (
+                                <span className="popover-badge-bg" title="Background headless run">
+                                  bg
+                                </span>
+                              )}
+                            </span>
+                            <span className="popover-item-detail">{sessionMetaLabel(s, agentNames)}</span>
+                          </span>
+                        </span>
+                        <span className="popover-item-sub">{relativeTime(s.updatedAt)}</span>
+                      </button>
+                      {s.resumeCommand && (
+                        <button
+                          type="button"
+                          className={`popover-copy-resume${copiedResumeId === s.sessionId ? ' copied' : ''}`}
+                          data-nav-item
+                          title={copiedResumeId === s.sessionId ? 'Copied!' : `Copy resume command: ${s.resumeCommand}`}
+                          aria-label={`Copy resume command for ${s.title}`}
+                          onClick={() => copyResumeCommand(s.sessionId, s.resumeCommand!)}
+                        >
+                          {copiedResumeId === s.sessionId ? '✓' : '⎘'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="popover-delete"
+                        data-nav-item
+                        title="Delete session"
+                        aria-label={`Delete session ${s.title}`}
+                        onClick={() => setConfirmDeleteId(s.sessionId)}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  );
+                })}
               </section>
-              <div className="popover-heading">Sessions in {wsName}</div>
+              {(savedHistorySessions.length === 0 || dedupedSavedSessions.length > 0) && (
+                <div className="popover-heading">Sessions in {wsName}</div>
+              )}
               {savedHistorySessions.length === 0 ? (
                 <div className="popover-heading">{historyQuery.trim() ? 'No matching saved sessions' : 'No saved sessions yet'}</div>
               ) : (
-                savedHistorySessions.map((s) => (
+                dedupedSavedSessions.map((s) => (
                   <div
                     key={s.sessionId}
                     className={`popover-item popover-row ${activeSession?.sessionId === s.sessionId ? 'active' : ''}`}
