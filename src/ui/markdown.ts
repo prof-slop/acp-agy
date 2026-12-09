@@ -38,7 +38,7 @@ marked.use({
     // ~1 character and slices words/inline code mid-token in narrow panes.
     table(token) {
       const html = Renderer.prototype.table.call(this, token);
-      return `<div class="table-wrap">${html}</div>`;
+      return `<div class="table-navigation" hidden><span>Scroll columns</span><button type="button" data-columns="-1" aria-label="Scroll columns left">←</button><button type="button" data-columns="1" aria-label="Scroll columns right">→</button></div><div class="table-wrap">${html}</div>`;
     },
   },
 });

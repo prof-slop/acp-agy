@@ -32,8 +32,8 @@ test('toolDisplayTitle appends the touched file when the title has no path (#108
   // The appended path is recognised as a path by the title splitter.
   const parts = splitToolTitle(toolDisplayTitle({ title: 'read', files: ['/repo/package.json'] }), ['/repo/package.json']);
   assert.equal(parts.path?.base, 'package.json');
-  // Commands and searches keep their title: the files are not the point.
-  assert.equal(toolDisplayTitle({ title: 'grep', toolKind: 'search', files: ['/repo/a.ts'] }), 'grep');
+  // A bare search can use its reported location when query arguments are absent.
+  assert.equal(toolDisplayTitle({ title: 'grep', toolKind: 'search', files: ['/repo/a.ts'] }), 'grep in /repo/a.ts');
 });
 
 test('usage ring track is drawn from the foreground so the full circle reads as a gauge, not a spinner (#108)', () => {

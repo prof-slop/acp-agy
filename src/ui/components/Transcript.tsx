@@ -258,53 +258,28 @@ export const ToolGroupBlock = memo(function ToolGroupBlock({
   workspaceCwd,
   canOpenFiles,
   onOpenFile,
-  isStreaming = false,
-  isTrailing = false,
 }: {
   items: TranscriptItem[];
   workspaceCwd?: string | null;
   canOpenFiles: boolean;
   onOpenFile: (filePath: string) => void;
-  /** #116: a turn is running for this transcript. */
-  isStreaming?: boolean;
-  /** #116: no row follows this group yet. */
-  isTrailing?: boolean;
 }) {
-  const [isOpen, setIsOpen] = useState(false);
-  const autoOpenedRef = useRef(false);
-  // #78: a manual click always wins over the auto-expand/auto-collapse cycle.
-  const userToggledRef = useRef(false);
-  // #78: tracks whether the group was running on the previous render.
-  const wasRunningRef = useRef(false);
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const [openedWhileRunning, setOpenedWhileRunning] = useState(false);
   const hasFailed = items.some((t) => t.status === 'failed');
   const hasRunning = items.some((t) => isToolRunning(t.status));
-
+  const pendingReads = new Set(items.filter((tool) =>
+    isToolRunning(tool.status) && /^read$/i.test(toolDisplayTitle(tool, workspaceCwd)) && !tool.output && !tool.diff
+  ));
+  const firstPending = pendingReads.values().next().value;
+  const showActivity = hasRunning && pendingReads.size < items.length;
   useEffect(() => {
-    if (hasFailed && !autoOpenedRef.current) {
-      autoOpenedRef.current = true;
-      setIsOpen(true);
-    }
-  }, [hasFailed]);
-
-  // #78: auto-expand while a tool in the group runs, then collapse back once it
-  // settles. Manual clicks and failures keep the group open.
-  useEffect(() => {
-    if (hasRunning) {
-      wasRunningRef.current = true;
-      if (!userToggledRef.current) setIsOpen(true);
-      return;
-    }
-    if (!wasRunningRef.current) return;
-    // #116: the trailing group stays open for the whole turn. Sequential tools
-    // (and the 1-2s pauses between them) must never collapse and re-expand the
-    // list, which used to bounce the transcript off the bottom on every tool.
-    // It collapses once a later row appears or the turn ends.
-    if (isStreaming && isTrailing) return;
-    wasRunningRef.current = false;
-    if (!userToggledRef.current && !hasFailed) setIsOpen(false);
-  }, [hasRunning, hasFailed, isStreaming, isTrailing]);
-
-  const summary = toolGroupSummary(items);
+    if (showActivity || hasFailed) setOpenedWhileRunning(true);
+  }, [showActivity, hasFailed]);
+  const isOpen = userOpen ?? (openedWhileRunning || showActivity || hasFailed);
+  const summary = pendingReads.size === items.length
+    ? `${pendingReads.size} pending reads`
+    : toolGroupSummary(items);
 
   return (
     <div className={`tool-group${hasFailed ? ' has-failed' : ''}`}>
@@ -312,14 +287,11 @@ export const ToolGroupBlock = memo(function ToolGroupBlock({
         type="button"
         className="tool-group-toggle"
         aria-expanded={isOpen}
-        onClick={() => {
-          userToggledRef.current = true;
-          setIsOpen((open) => !open);
-        }}
+        onClick={() => setUserOpen(!isOpen)}
       >
         <span className="tool-group-toggle-left">
           <span className="tool-group-chev">{isOpen ? '▾' : '▸'}</span>
-          <span className="tool-group-label" title={summary}>
+          <span className="tool-group-label" title={items.map((tool) => toolDisplayTitle(tool, workspaceCwd)).join('\n')}>
             {summary}
           </span>
         </span>
@@ -335,9 +307,14 @@ export const ToolGroupBlock = memo(function ToolGroupBlock({
       </button>
       {isOpen && (
         <div className="tool-group-list">
-          {items.map((tool) => (
-            <ToolRow key={tool.id} tool={tool} workspaceCwd={workspaceCwd} canOpenFiles={canOpenFiles} onOpenFile={onOpenFile} />
-          ))}
+          {items.map((tool) => {
+            if (pendingReads.size > 1 && pendingReads.has(tool)) {
+              return tool === firstPending
+                ? <div className="tool-summary" key={tool.id}>{pendingReads.size} pending reads</div>
+                : null;
+            }
+            return <ToolRow key={tool.id} tool={tool} workspaceCwd={workspaceCwd} canOpenFiles={canOpenFiles} onOpenFile={onOpenFile} />;
+          })}
         </div>
       )}
     </div>
@@ -444,7 +421,6 @@ export const ThoughtRow = memo(function ThoughtRow({ item }: { item: TranscriptI
   const pinnedRef = useRef(true);
   const programmaticRef = useRef(false);
   const rafRef = useRef<number | null>(null);
-  const prevStreamingRef = useRef(Boolean(item.streaming));
 
   useEffect(() => {
     if (!item.streaming) return;
@@ -457,13 +433,7 @@ export const ThoughtRow = memo(function ThoughtRow({ item }: { item: TranscriptI
   }, [item.streaming]);
 
   useEffect(() => {
-    const wasStreaming = prevStreamingRef.current;
-    const nowStreaming = Boolean(item.streaming);
-    prevStreamingRef.current = nowStreaming;
-    if (wasStreaming && !nowStreaming) {
-      setShowFollow(false);
-      setViewMode((cur) => (cur === 'live' ? 'collapsed' : cur));
-    }
+    if (!item.streaming) setShowFollow(false);
   }, [item.streaming]);
 
   useEffect(() => {
@@ -662,8 +632,30 @@ const AssistantRow = memo(function AssistantRow({
     [item.text, item.streaming],
   );
 
+  const proseRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const tables = proseRef.current?.querySelectorAll<HTMLElement>('.table-wrap');
+    if (!tables?.length) return;
+    const measure = () => {
+      for (const table of tables) {
+        const navigation = table.previousElementSibling as HTMLElement;
+        navigation.hidden = table.scrollWidth <= table.clientWidth + 1;
+      }
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    tables.forEach((table) => observer.observe(table));
+    return () => observer.disconnect();
+  }, [html]);
+
   const handleProseClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
+    const columns = target.closest<HTMLButtonElement>('[data-columns]');
+    if (columns) {
+      const table = columns.parentElement?.nextElementSibling;
+      if (table) table.scrollBy({ left: Number(columns.dataset.columns) * table.clientWidth * 0.8 });
+      return;
+    }
     const copyBtn = target.closest<HTMLButtonElement>('[data-copy-code]');
     if (copyBtn) {
       const code = copyBtn.closest('.code-block')?.querySelector('pre code')?.textContent || '';
@@ -681,7 +673,7 @@ const AssistantRow = memo(function AssistantRow({
   return (
     <div className="assistant-block">
       {attribution && <div className="turn-attribution">{attribution}</div>}
-      <div className="assistant-prose" onClick={handleProseClick} dangerouslySetInnerHTML={{ __html: html }} />
+      <div className="assistant-prose" ref={proseRef} onClick={handleProseClick} dangerouslySetInnerHTML={{ __html: html }} />
       {showHoverActions && !item.streaming && item.text && (
         <div className="hover-actions">
           {canSendToHost && (
@@ -1067,7 +1059,7 @@ export function Transcript({
         onScroll={handleScroll}
         onWheel={handleWheel}
       >
-        {blocks.map((block, blockIndex) => {
+        {blocks.map((block) => {
           if (block.type === 'tool-group') {
             if (block.items.length === 1) {
               const only = block.items[0];
@@ -1084,8 +1076,6 @@ export function Transcript({
                 workspaceCwd={workspaceCwd}
                 canOpenFiles={canOpenFiles}
                 onOpenFile={onOpenFile}
-                isStreaming={Boolean(isStreaming)}
-                isTrailing={blockIndex === blocks.length - 1}
               />
             );
           }

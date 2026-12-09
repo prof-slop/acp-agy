@@ -142,6 +142,7 @@ export interface TranscriptItem {
   toolCallId?: string;
   title?: string;
   toolKind?: string;
+  rawInput?: Record<string, unknown>;
   status?: string;
   output?: string;
   diff?: string | null;

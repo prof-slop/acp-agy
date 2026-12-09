@@ -331,6 +331,9 @@ test('renderSafeMarkdown wraps GFM tables in .table-wrap preserving alignment an
     '| Left | Right |\n| --- | ---: |\n| `var(--fg-inv)` | <b>bold</b> |\n| more | cells |',
   );
 
+  assert.match(html, /class="table-navigation" hidden/);
+  assert.match(html, /aria-label="Scroll columns left"/);
+  assert.match(html, /aria-label="Scroll columns right"/);
   const wrap = html.match(/<div class="table-wrap"><table>[\s\S]*?<\/table>\s*<\/div>/)?.[0] || '';
   assert.ok(wrap, 'table must be wrapped in <div class="table-wrap"><table>…</table></div>');
   assert.match(wrap, /<th[^>]* align="right"[^>]*>Right<\/th>/, 'GFM alignment must be preserved');

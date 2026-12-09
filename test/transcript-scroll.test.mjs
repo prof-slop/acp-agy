@@ -202,37 +202,11 @@ test('styles.css prevents flex collapse of .transcript children and .code-block 
   assert.match(codeBlockRule, /flex-shrink:\s*0\s*;/, '.code-block must have flex-shrink: 0');
 });
 
-test('styles.css gives the transcript bottom clearance so the Jump to latest pill never covers the bottom-most tool row (#74)', () => {
+test('Jump to latest occupies its own row below the transcript (#131)', () => {
   const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
-
-  const transcriptRule = extractCssRuleBody(css, '.transcript');
-  assert.ok(transcriptRule, '.transcript rule must exist');
-  const paddingMatch = transcriptRule.match(/padding-bottom:\s*([\d.]+)px\s*;/);
-  assert.ok(paddingMatch, '.transcript must declare an explicit padding-bottom clearance');
-  const clearancePx = Number.parseFloat(paddingMatch[1]);
-
-  const pillRule = extractCssRuleBody(css, '.jump-latest-pill');
-  assert.ok(pillRule, '.jump-latest-pill rule must exist');
-  assert.match(pillRule, /position:\s*absolute\s*;/, 'the pill must float over the transcript viewport');
-  const pillBottomMatch = pillRule.match(/bottom:\s*([\d.]+)px\s*;/);
-  assert.ok(pillBottomMatch, 'the pill must declare its bottom offset');
-  const pillBottomPx = Number.parseFloat(pillBottomMatch[1]);
-
-  // The pill is ~25px tall (4px vertical padding, ~11.5px text, 1px border),
-  // so it reaches ~35px up from its bottom offset. The transcript clearance
-  // must exceed the pill's full vertical footprint plus breathing room, or the
-  // bottom-most tool row stays hidden underneath the pill when pinned or
-  // scrolled only slightly up.
-  assert.ok(
-    clearancePx >= pillBottomPx + 25 + 4,
-    `transcript padding-bottom (${clearancePx}px) must clear the pill footprint (bottom ${pillBottomPx}px + ~25px height + 4px margin)`,
-  );
-
-  // The clearance must hold at the narrowest supported pane widths too: tool
-  // rows span the full transcript width, so no horizontal pill placement can
-  // avoid them — only the vertical clearance guarantees visibility.
-  const pillHorizontal = /left:\s*50%/.test(pillRule) || /right:\s*[\d.]+px/.test(pillRule);
-  assert.ok(pillHorizontal, 'the pill must be horizontally anchored (centered or right) for narrow 360-420px panes');
+  const rule = extractCssRuleBody(css, '.jump-latest-pill');
+  assert.match(rule, /align-self:\s*center/);
+  assert.doesNotMatch(rule, /position:\s*absolute/);
 });
 
 async function mountTranscriptHarness() {
@@ -531,19 +505,19 @@ test('trailing tool group stays open for the whole turn and never bounces betwee
     });
     assert.equal(expanded(tree), true, 'a 1-2s pause between tools must not collapse the group');
 
-    // A later non-tool row appears -> collapse cleanly.
+    // A later non-tool row appears preserves the disclosure.
     tree = h.render({
       ...props,
       items: [tool('t1', 'completed'), tool('t2', 'completed'), tool('t3', 'completed')],
       isStreaming: true,
       isTrailing: false,
     });
-    assert.equal(expanded(tree), false, 'the group collapses once a later row follows it');
+    assert.equal(expanded(tree), true, 'answer fragments preserve tool disclosure');
   } finally {
     h.cleanup();
   }
 
-  // 2. The turn ends while the group is still trailing -> collapse.
+  // 2. The turn ends while the group is still trailing.
   const h2 = await mountTranscriptExportHarness('ToolGroupBlock');
   try {
     const expanded = (tree) =>
@@ -551,7 +525,7 @@ test('trailing tool group stays open for the whole turn and never bounces betwee
     let tree = h2.render({ ...props, items: [tool('t1', 'completed'), tool('t2', 'in_progress')], isStreaming: true, isTrailing: true });
     assert.equal(expanded(tree), true);
     tree = h2.render({ ...props, items: [tool('t1', 'completed'), tool('t2', 'completed')], isStreaming: false, isTrailing: true });
-    assert.equal(expanded(tree), false, 'the group collapses when the turn ends');
+    assert.equal(expanded(tree), true, 'finishing the turn preserves the reading position');
   } finally {
     h2.cleanup();
   }
@@ -772,7 +746,7 @@ test('multi-tool groups start collapsed, single tools stay ungrouped, and failed
   }
 });
 
-test('A1 ThoughtRow auto-scrolls while live, unpins with Follow pill on scroll-up, respects manual expand/collapse, and auto-collapses on finish (#43)', async () => {
+test('A1 ThoughtRow auto-scrolls while live, unpins with Follow pill on scroll-up, respects manual expand/collapse, and preserves its viewport on finish (#43)', async () => {
   let nextRafId = 1;
   const rafQueue = new Map();
   const prevRaf = globalThis.requestAnimationFrame;
@@ -792,7 +766,7 @@ test('A1 ThoughtRow auto-scrolls while live, unpins with Follow pill on scroll-u
   };
 
   try {
-    // 1-3: Live auto-scroll -> scroll-up unpins w/ Follow pill -> Follow re-pins -> streaming false auto-collapses
+    // 1-3: Live auto-scroll -> scroll-up unpins w/ Follow pill -> Follow re-pins -> streaming finishes
     const h1 = await mountTranscriptExportHarness('ThoughtRow');
     try {
       const scrollEl = { scrollTop: 0, scrollHeight: 240, clientHeight: 82 };
@@ -820,12 +794,12 @@ test('A1 ThoughtRow auto-scrolls while live, unpins with Follow pill on scroll-u
       flushRaf();
       assert.equal(scrollEl.scrollTop, 320, 'Follow button must jump to bottom');
 
-      // Finish streaming while in live mode -> auto-collapses to Thought for Ns
+      // Finish streaming while in live mode -> shows settled duration
       tree = h1.render({ item: { id: 'th1', kind: 'thought', text: 'line 1\nline 2\nline 3', streaming: false, durationMs: 5000 } }, scrollEl);
       assert.equal(
         h1.findAll(tree, (n) => String(n.props?.className || '').includes('thought-scroll')).length,
-        0,
-        'live ThoughtRow must auto-collapse when streaming finishes',
+        1,
+        'finishing a thought preserves its live viewport',
       );
       assert.match(h1.textOf(tree), /Thought for 5s/);
     } finally {

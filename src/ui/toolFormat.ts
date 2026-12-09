@@ -310,7 +310,8 @@ export function toolGroupSummary(items: ToolSummaryItem[]): string {
   const base = `${count} ${count === 1 ? 'tool' : 'tools'}`;
   if (count === 0) return base;
 
-  const running = list.find((item) => isToolRunning(item.status));
+  const active = list.filter((item) => isToolRunning(item.status));
+  const running = active.find((item) => toolTarget(item)) || active[0];
   if (running) return `${base} · ${toolCallLabel(running)}`;
 
   // #93: a settled group with failures leads with the failure, not a file preview.
@@ -395,6 +396,7 @@ export function toolDisplayTitle(item: ToolSummaryItem, workspaceCwd?: string | 
   }
 
   const file = (item.files || []).find((f) => typeof f === 'string' && f.trim());
+  if (file && BARE_SEARCH_TITLES.has(title.trim().toLowerCase())) title += ` in ${file}`;
   const fileTool = verb === 'Read' || verb === 'Edit' || (!verb && (kind === 'read' || kind === 'edit'));
   if (file && fileTool && !splitToolTitle(title, item.files || [], workspaceCwd).path) {
     title = `${title || 'Tool call'} ${file.trim()}`;
@@ -408,6 +410,12 @@ export function toolDisplayTitle(item: ToolSummaryItem, workspaceCwd?: string | 
     }
   }
 
+  if (kind === 'search' || BARE_SEARCH_TITLES.has(leadingWord(flat))) {
+    const count = item.output?.match(/^\s*(?:found\s+)?(\d+)\s+match(?:es)?\b/i)?.[1];
+    if (count && !/\b\d+ match(?:es)?\b/i.test(title)) {
+      title += ` · ${count} ${count === '1' ? 'match' : 'matches'}`;
+    }
+  }
   return stripWorkspacePrefix(title, workspaceCwd);
 }
 

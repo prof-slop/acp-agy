@@ -111,3 +111,10 @@ test('toolGroupSummary deduplicates repeated filenames with (×N) (#111)', async
     '4 tools · TopBar.tsx (×3), package.json',
   );
 });
+
+test('collapsed searches show the reported match count with the query (#131)', async () => {
+  const { toolDisplayTitle } = await loadToolFormat();
+  assert.equal(toolDisplayTitle({
+    title: 'grep', rawInput: { pattern: 'emit' }, output: 'Found 9 matches\nsrc/events.ts:12',
+  }), 'grep "emit" · 9 matches');
+});

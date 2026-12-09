@@ -524,6 +524,19 @@ export function createTurnStream({
       if ((existing.status === 'completed' || existing.status === 'failed') && existing.durationMs === undefined && existing.startedAt) {
         existing.durationMs = Math.max(0, Date.now() - existing.startedAt);
       }
+      const input = update.rawInput;
+      if (input && typeof input === 'object') {
+        const file = input.filePath ?? input.file_path ?? (existing.toolKind === 'read' ? input.path : null);
+        if (typeof file === 'string' && file.trim() && !existing.files.includes(file)) existing.files.push(file);
+        // Keep only display arguments. Tool payloads can include entire file contents.
+        const displayInput = { ...existing.rawInput };
+        for (const key of ['pattern', 'query', 'path', 'include', 'offset', 'limit', 'startLine', 'endLine', 'StartLine', 'EndLine']) {
+          if (typeof input[key] === 'string' || Number.isFinite(input[key])) {
+            displayInput[key] = input[key];
+          }
+        }
+        if (Object.keys(displayInput).length) existing.rawInput = displayInput;
+      }
       const textOut = extractToolText(update.content);
       if (textOut) existing.output = textOut;
       const diffInfo = extractToolDiff(update.content);

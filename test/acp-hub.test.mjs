@@ -1640,8 +1640,9 @@ test('background idle timer keeps live tool streams so tool_call_update updates 
     emitRef.current({
       sessionUpdate: 'tool_call',
       toolCallId: 'tc_slow',
-      title: 'Slow background tool',
-      kind: 'execute',
+      title: 'read',
+      kind: 'read',
+      rawInput: { filePath: 'src/main.ts', offset: 2, limit: 7, unrelated: 'omit' },
       status: 'in_progress',
     });
 
@@ -1651,6 +1652,8 @@ test('background idle timer keeps live tool streams so tool_call_update updates 
     let rows = sessionStore.readTranscript(first.sessionId).filter((i) => i.toolCallId === 'tc_slow');
     assert.equal(rows.length, 1, 'an idle timer must not duplicate or drop a live tool row');
     assert.equal(rows[0].status, 'in_progress', 'a live tool must stay in_progress across the idle window');
+    assert.deepEqual(rows[0].files, ['src/main.ts']);
+    assert.deepEqual(rows[0].rawInput, { offset: 2, limit: 7 });
     const originalId = rows[0].id;
 
     emitRef.current({ sessionUpdate: 'tool_call_update', toolCallId: 'tc_slow', status: 'completed' });

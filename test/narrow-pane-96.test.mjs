@@ -62,8 +62,8 @@ test('hidden hover actions no longer reserve a blank row between turns (#96)', (
 });
 
 test('narrow panes give agent and model their own row (#129)', () => {
-  const m = css.match(/@media \(max-width: 400px\)\s*\{([\s\S]*?)\n\}/);
-  assert.ok(m, 'expected a ≤400px media block');
+  const m = css.match(/@media \(max-width: 440px\)\s*\{(\s*\.composer-bar[\s\S]*?)\n\}/);
+  assert.ok(m, 'expected a ≤440px media block');
   assert.match(m[1], /\.composer-pills\s*\{[^}]*flex-wrap:\s*wrap/);
   assert.match(m[1], /\.composer-agent-model\s*\{[^}]*flex:\s*1 0 100%/);
 });

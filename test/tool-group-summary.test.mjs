@@ -94,7 +94,7 @@ test('toolGroupSummary truncates long previews so the group stays on one line (#
   assert.ok(single.includes('…'), 'long single chip must be ellipsized');
 });
 
-test('ToolGroupBlock auto-expands while running and collapses again once the tools settle (#78)', async () => {
+test('ToolGroupBlock auto-expands while running and stays open once the tools settle (#78)', async () => {
   const harness = await mountTranscriptExportHarness('ToolGroupBlock');
   try {
     const running = [
@@ -112,15 +112,15 @@ test('ToolGroupBlock auto-expands while running and collapses again once the too
     assert.ok(label, 'group must render .tool-group-label');
     assert.equal(harness.textOf(label), '2 tools · Edit App.tsx');
 
-    // Once the running tool settles the group collapses back to the summary.
+    // Once the running tool settles the summary previews completed tools.
     const settled = [
       { id: 't1', kind: 'tool', title: 'Edit src/ui/App.tsx', status: 'completed', toolKind: 'edit', files: ['src/ui/App.tsx'] },
       { id: 't2', kind: 'tool', title: 'Read src/ui/main.tsx', status: 'completed', toolKind: 'read', files: ['src/ui/main.tsx'] },
     ];
     tree = harness.render({ items: settled, canOpenFiles: false, onOpenFile: () => {} });
     toggle = harness.findAll(tree, (n) => String(n.props?.className || '').includes('tool-group-toggle'))[0];
-    assert.equal(toggle.props['aria-expanded'], false, 'group auto-collapses once the running tool finishes');
-    assert.equal(harness.findAll(tree, (n) => n.props?.className === 'tool-group-list').length, 0, 'collapsed group must not mount children');
+    assert.equal(toggle.props['aria-expanded'], true, 'completion preserves the open rows');
+    assert.equal(harness.findAll(tree, (n) => n.props?.className === 'tool-group-list').length, 1, 'expanded rows stay visible');
     const collapsedLabel = harness.findAll(tree, (n) => n.props?.className === 'tool-group-label')[0];
     assert.equal(harness.textOf(collapsedLabel), '2 tools · App.tsx, main.tsx', 'collapsed group previews the touched files');
   } finally {
@@ -228,4 +228,24 @@ test('toolGroupSummary reports failures so a failed group is not just a red mark
     { id: 't2', title: 'Read c.ts', status: 'in_progress', toolKind: 'read', files: ['c.ts'] },
   ]);
   assert.equal(running, '2 tools · Read c.ts');
+});
+
+test('pending reads share one row until the provider identifies a file (#131)', async () => {
+  const h = await mountTranscriptExportHarness('ToolGroupBlock');
+  try {
+    const items = ['a', 'b', 'c'].map((id) => ({ id, kind: 'tool', title: 'read', status: 'pending' }));
+    const props = { items, canOpenFiles: false, onOpenFile() {} };
+    let tree = h.render(props);
+    const toggle = h.findAll(tree, (n) => n.props?.className === 'tool-group-toggle')[0];
+    assert.equal(toggle.props['aria-expanded'], false);
+    assert.match(h.textOf(toggle), /3 pending reads/);
+    toggle.props.onClick();
+    tree = h.render({ ...props, items: [items[0], { ...items[1], files: ['src/example.ts'] }, items[2]] });
+    assert.match(h.textOf(tree), /2 pending reads/);
+    const label = h.findAll(tree, (n) => n.props?.className === 'tool-group-label')[0];
+    assert.match(label.props.title, /src\/example.ts/);
+    assert.match(h.textOf(label), /example.ts/);
+  } finally {
+    h.cleanup();
+  }
 });
