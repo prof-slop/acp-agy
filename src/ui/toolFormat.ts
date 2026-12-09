@@ -136,8 +136,12 @@ const SESSION_AGENTS: Record<string, string> = {
 };
 
 /** #79: compact `Agent · Model` label for history and recent-session rows. */
-export function sessionMetaLabel(session: { agentId: string; modelId?: string | null }): string {
-  const agent = SESSION_AGENTS[session.agentId] || session.agentId;
+export function sessionMetaLabel(
+  session: { agentId: string; modelId?: string | null },
+  agentNames?: Record<string, string>,
+): string {
+  // #142: registered display names (e.g. custom agents) beat raw ids.
+  const agent = SESSION_AGENTS[session.agentId] || agentNames?.[session.agentId] || session.agentId;
   const raw = (session.modelId || '').trim().split('/').pop() || '';
   if (!raw) return agent;
   const lower = raw.toLowerCase();

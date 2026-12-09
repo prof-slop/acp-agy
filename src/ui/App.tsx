@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { buildStarterChips } from './starterChips';
 import { useApp, useHostStyles } from '@modelcontextprotocol/ext-apps/react';
 import { ResultSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -89,6 +89,7 @@ export function App() {
     updatedAt: null,
   });
   const [agents, setAgents] = useState<AgentDescriptor[]>([]);
+  const agentNames = useMemo(() => Object.fromEntries(agents.map((a) => [a.id, a.name])), [agents]);
   const [agentCaps, setAgentCaps] = useState<Record<string, AgentCapabilities>>({});
   // #108: agents whose capability probe failed, so the model-slot placeholder stops waiting.
   const [capsProbeFailed, setCapsProbeFailed] = useState<Record<string, boolean>>({});
@@ -1206,6 +1207,7 @@ export function App() {
         sessions={sessions}
         draftSession={draftTab}
         keepIds={keptTabsRef.current.ids}
+        agentNames={agentNames}
         activeSession={activeSession || (showingDraft ? draftTab : null)}
         workspace={workspace}
         backgroundRuns={backgroundRuns}

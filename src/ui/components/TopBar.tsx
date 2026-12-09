@@ -19,6 +19,8 @@ interface TopBarProps {
   draftSession?: SessionRecord | null;
   /** #124/#125: out-of-conversation sessions to keep as tabs (tracked by App per scope). */
   keepIds?: string[];
+  /** #142: agent id -> display name for History rows. */
+  agentNames?: Record<string, string>;
   workspace: WorkspaceState;
   backgroundRuns: BackgroundRun[];
   /** #100: unseen outcomes keyed by sessionId; only inactive, idle tabs render a marker. */
@@ -443,6 +445,7 @@ export function TopBar({
   onDeleteSession,
   draftSession = null,
   keepIds,
+  agentNames,
   onPinWorkspace,
   onSwitchWorkspace,
   onFollowActiveWorkspace,
@@ -1120,14 +1123,14 @@ export function TopBar({
                             <span className={`dot ${runningIds.has(s.sessionId) ? 'busy' : s.agentId}`} />
                             <span className="popover-item-text">
                               <span className="popover-item-title-row">
-                                <span className="popover-item-title">{formatTabLabel(s, sessions)}</span>
+                                <span className="popover-item-title">{meaningfulTabTitle(s) || formatTabLabel(s, sessions)}</span>
                                 {s.source === 'headless' && (
                                   <span className="popover-badge-bg" title="Background headless run">
                                     bg
                                   </span>
                                 )}
                               </span>
-                              <span className="popover-item-detail">{sessionMetaLabel(s)}</span>
+                              <span className="popover-item-detail">{sessionMetaLabel(s, agentNames)}</span>
                             </span>
                           </span>
                           <span className="popover-item-sub">{relativeTime(s.updatedAt)}</span>
