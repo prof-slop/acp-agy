@@ -36,7 +36,7 @@ Built on `@agentclientprotocol/sdk`, the plugin connects to:
 
 ### Working with Gemini
 
-Hover over any assistant reply in the pane to send it to Gemini ("Send to Gemini"), attach it to your next Gemini prompt ("Attach"), or copy it ("Copy").
+Hover over any assistant reply in the pane to send it to Gemini ("Send to Gemini"), attach it to your next Gemini prompt ("Attach"), or copy it ("Copy"). Hover over one of your own prompts to see how long ago you sent it (full date and time in the tooltip) and copy it ("Copy").
 
 Going the other way, the server exposes `open_acp`, `acp_list_agents`, `acp_delegate`, `acp_wait`, and `acp_read_session` so Gemini can consult or delegate edits to an ACP agent while output streams live in the side pane (`✦ Delegated by Gemini`).
 
