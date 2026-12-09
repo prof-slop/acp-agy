@@ -314,7 +314,7 @@ button:disabled {
     font-size: 11px;
     pointer-events: none;
   }
-  .ws-chip { max-width: 72px; }
+  .ws-chip { max-width: 96px; } /* #140: room for a middle ellipsis */
   .tab-pill { max-width: 148px; }
 }
 
@@ -324,9 +324,25 @@ button:disabled {
 }
 
 .ws-chip-name {
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+/* #140: middle ellipsis — only the head shrinks, the tail that tells folders apart stays. */
+.ws-chip-head {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.ws-chip-tail {
+  flex: none;
+}
+
+@media (min-width: 600px) {
+  .ws-chip { max-width: 240px; }
 }
 
 .dot {

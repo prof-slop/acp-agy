@@ -22,3 +22,10 @@ export function capText(
 export function moreLines(n: number): string {
   return `${n} more ${n === 1 ? 'line' : 'lines'}`;
 }
+
+/** #140: split a long chip label so CSS can ellipsize the head and keep the tail. */
+export function splitChipName(name: string, tailLen = 6): { head: string; tail: string } {
+  const s = String(name || '');
+  if (s.length <= tailLen * 2) return { head: s, tail: '' };
+  return { head: s.slice(0, -tailLen), tail: s.slice(-tailLen) };
+}

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useMenuKeyboard } from '../hooks/useMenuKeyboard';
 import { isDraftSessionId } from '../draftTab';
 import { sessionMetaLabel } from '../toolFormat';
+import { splitChipName } from '../truncate';
 import type { BackgroundRun, SessionRecord, TabAttention, WorkspaceState } from '../types';
 
 /** #100: quiet monochrome glyphs for unseen outcomes on inactive tabs. */
@@ -555,6 +556,7 @@ export function TopBar({
 
   const runningIds = new Set(backgroundRuns.map((r) => r.sessionId));
   const wsName = basename(workspace.cwd);
+  const chipName = splitChipName(wsName);
   const visibleTabs = selectVisibleTabs(
     draftSession ? [...sessions, draftSession] : sessions,
     activeSession,
@@ -1172,7 +1174,10 @@ export function TopBar({
             title={`${wsStateLabel}: ${workspace.cwd}`}
           >
             <span className={`dot ${wsState}`} />
-            <span className="ws-chip-name">{wsName}</span>
+            <span className="ws-chip-name">
+              <span className="ws-chip-head">{chipName.head}</span>
+              {chipName.tail && <span className="ws-chip-tail">{chipName.tail}</span>}
+            </span>
           </button>
 
           {openMenu === 'workspace' && (
