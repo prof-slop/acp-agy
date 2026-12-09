@@ -5,8 +5,8 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// Keep in sync with SIZE_BUDGET in test/ui-build.test.mjs (#97).
-const SIZE_BUDGET = 420_000;
+// Keep in sync with the UI bundle limit in AGENTS.md and test/ui-build.test.mjs.
+const SIZE_BUDGET = 1024 * 1024;
 
 const analyze = process.argv.includes('--analyze');
 

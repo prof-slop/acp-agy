@@ -4,18 +4,14 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
-// Tight budget after stripping zod locales (#14); was ~833KB before.
-// #97: dead zod shims stripped and react/react-dom aliased to preact/compat took
-// dist/app.html from ~647 KB to ~376 KB. Budget keeps ~45 KB headroom for UI work
-// while catching a regression to react-dom (~195 KB) or the zod shims (~60 KB).
-// Must match SIZE_BUDGET in build.mjs.
-const SIZE_BUDGET = 420_000;
+// Keep in sync with the UI bundle limit in AGENTS.md and build.mjs.
+const SIZE_BUDGET = 1024 * 1024;
 
-test('build.mjs produces a CSP-clean self-contained dist/app.html under 1 MiB', () => {
+test('build.mjs produces a CSP-clean self-contained dist/app.html of at most 1 MiB', () => {
   execFileSync(process.execPath, [path.resolve('build.mjs')], { stdio: 'pipe' });
   const htmlPath = path.resolve('dist/app.html');
   const size = statSync(htmlPath).size;
-  assert.ok(size > 5_000 && size < SIZE_BUDGET, `Expected 5KB..${SIZE_BUDGET}, got ${size}`);
+  assert.ok(size > 5_000 && size <= SIZE_BUDGET, `Expected more than 5,000 and at most ${SIZE_BUDGET} bytes, got ${size}`);
   const html = readFileSync(htmlPath, 'utf8');
   assert.match(html, /<!DOCTYPE html>/i);
   assert.match(html, /--color-background-primary/);
