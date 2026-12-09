@@ -492,6 +492,8 @@ export function createAcpHub({
           },
           onPermissionRequested: (permission) => {
             if (turn && permission?.id) {
+              // #134: thinking ends here; time spent waiting on the user is not thought time.
+              ctx.closeOpenThought?.(turn, { flush: true, touchIndex: false });
               turn.status = 'needs_permission';
               turn.pendingPermission = permission;
               turnJournal.writePermission(turn, permission);

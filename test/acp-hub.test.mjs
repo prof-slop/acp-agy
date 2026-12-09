@@ -327,6 +327,29 @@ test('turn journal records permission block, resume sequence, and terminal compl
   } finally { ctx.cleanup(); }
 });
 
+test('thought duration stops at a permission request, not when the user answers (#134)', async () => {
+  const ctx = makeTestEnv();
+  try {
+    ctx.eventBus.markPollerSeen('thought-perm');
+    const { session } = await ctx.hub.createSession({ agentId: 'mock-a', cwd: ctx.repoA, focus: true });
+    await ctx.hub.sendUserPrompt({ sessionId: session.sessionId, text: '[ask]' });
+    let permission;
+    for (let i = 0; i < 100 && !permission; i += 1) {
+      permission = ctx.eventBus.listPendingPermissions()[0];
+      if (!permission) await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.ok(permission, 'mock agent must request permission');
+    await new Promise((r) => setTimeout(r, 600)); // the user takes a while to decide
+    ctx.eventBus.respondPermission(permission.permissionId, { outcome: 'selected', optionId: 'allow_once' });
+    await ctx.hub.waitForTurn({ sessionId: session.sessionId, waitSec: 5 });
+
+    const thought = ctx.sessionStore.readTranscript(session.sessionId).find((i) => i.kind === 'thought');
+    assert.ok(thought, 'the turn must record a thought');
+    assert.equal(thought.streaming, false);
+    assert.ok(thought.durationMs < 400, `thought must not count approval wait (got ${thought.durationMs}ms)`);
+  } finally { ctx.cleanup(); }
+});
+
 test('poll detects active-workspace.json changes and emits workspace/changed unless pinned', async () => {
   const ctx = makeTestEnv();
   try {
