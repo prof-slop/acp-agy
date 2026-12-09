@@ -49,7 +49,7 @@ For long turns, pass `waitSec: 0` to `acp_delegate` and run the returned `waitCm
 - `1` on error, cancellation, server exit, or an already-terminated headless-blocked `needs_permission` turn (`terminal: true`; re-run `acp_delegate` after opening the ACP pane or switching mode to Auto)
 - `64` on CLI usage errors
 
-`acp_wait` is also available as a synchronous fallback for up to 300 seconds. The plugin saves composer drafts per tab and writes prompts queued with `queueIfBusy` to disk. After a restart, queued prompts come back paused (shown as an `N queued · Resume · Clear` chip) and do not run on their own.
+`acp_wait` is also available as a synchronous fallback for up to 300 seconds. The plugin saves composer drafts per tab and writes queued prompts to disk. Prompts queue when an agent delegates with `queueIfBusy`, or when you press Enter in the pane while a turn is still running. Queued prompts keep their attached files and run in order after the current turn. **Stop** clears the queue. After a restart, queued prompts come back paused (shown as an `N queued · Resume · Clear` chip) and do not run on their own.
 
 ### Modes and workspace safety
 
