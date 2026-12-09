@@ -62,4 +62,5 @@ Do not fold unrelated code changes into documentation commits, and do not skip t
   ```
 - Keep the distributable plugin bundle under 2 MiB, including `dist/app.html` and excluding development tests, separately installed dependencies, and local artifacts.
 - Confirm `dist/app.html` stays self-contained and at most 1 MiB, `tsc --noEmit` exits with 0 errors, and all tests pass.
+- Run browser testing (`npm run dogfood:e2e`, or Playwright MCP against `npm run dogfood:ui`) in a visible (headed) browser — never headless — so the run can be watched live, and close the browser when the test finishes.
 - After modifying server or UI code for a locally linked plugin (`~/.gemini/config/plugins/acp-agy`), rebuild `dist/app.html` (`npm run build`) and note when `acp-agy_acp_panel` should be restarted in Antigravity's Customizations tab.

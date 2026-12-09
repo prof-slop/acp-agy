@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // #80: Playwright E2E for the dogfood UI host (scripts/dogfood-ui.mjs --mock).
 //
-// Verifies real layout and interaction invariants in a headless browser:
+// Verifies real layout and interaction invariants in a visible (headed)
+// browser, so the run can be watched live; the browser is closed afterwards:
 //   1. Active tab stays visible/scrolled into view on a 360px narrow pane.
 //   2. Crash error dedup + Retry / Restart agent recovery UI works.
 //   3. Inline permission decision records render cleanly.
@@ -63,8 +64,8 @@ export function detectBrowserExecutable() {
     return { executablePath: value, source: `${name} override` };
   }
 
-  // ms-playwright cache: prefer full Chromium builds (highest build first),
-  // then headless-shell builds (headless-only but launchable by playwright).
+  // ms-playwright cache: full Chromium builds only (highest build first).
+  // Headless-shell builds are skipped — they cannot run headed/visible.
   const cacheRoots = [
     path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright'),
     path.join(os.homedir(), '.cache', 'ms-playwright'),
@@ -74,7 +75,6 @@ export function detectBrowserExecutable() {
     const byVersion = (a, b) => (Number(a.match(/(\d+)/)?.[1] || 0) - Number(b.match(/(\d+)/)?.[1] || 0));
     const groups = [
       readdirSync(cacheRoot).filter((d) => /^chromium-\d+/.test(d)).sort(byVersion).reverse(),
-      readdirSync(cacheRoot).filter((d) => /^chromium_headless_shell-\d+/.test(d)).sort(byVersion).reverse(),
     ];
     for (const dirs of groups) {
       for (const dir of dirs) {
@@ -454,10 +454,25 @@ async function checkTabSlidingAt360(appFrame) {
   const activeIdBeforeDrag = await appFrame.evaluate(() =>
     document.querySelector('.tab-strip .tab-pill-wrap.active')?.getAttribute('data-session-id'),
   );
-  const firstTabBox = await appFrame.locator('.tab-strip .tab-pill-wrap').nth(0).boundingBox();
-  const secondTabBox = await appFrame.locator('.tab-strip .tab-pill-wrap').nth(1).boundingBox();
-  const dragFromX = firstTabBox.x + firstTabBox.width / 2;
-  const dragY = firstTabBox.y + firstTabBox.height / 2;
+  // Headed Chrome can still be animating the strip (Home scroll/settle) when
+  // drag boxes are first measured; a stale box puts the pointerdown on the
+  // tab's close (×) button, which TopBar ignores for drags. Poll until both
+  // boxes stop moving, and start from the pill button itself (its center can
+  // never be the close button), as in check 1.
+  const stableBox = async (locator) => {
+    let prev = null;
+    for (let i = 0; i < 20; i += 1) {
+      const box = await locator.boundingBox();
+      if (box && prev && Math.abs(box.x - prev.x) < 0.5 && Math.abs(box.y - prev.y) < 0.5) return box;
+      prev = box;
+      await page.waitForTimeout(100);
+    }
+    return prev;
+  };
+  const firstPillBox = await stableBox(appFrame.locator('.tab-strip .tab-pill').nth(0));
+  const secondTabBox = await stableBox(appFrame.locator('.tab-strip .tab-pill-wrap').nth(1));
+  const dragFromX = firstPillBox.x + firstPillBox.width / 2;
+  const dragY = firstPillBox.y + firstPillBox.height / 2;
   const dragToX = secondTabBox.x + secondTabBox.width * 0.75;
   await page.mouse.move(dragFromX, dragY);
   await page.mouse.down();
@@ -747,7 +762,7 @@ async function checkToolBurstAutoFollow(appFrame) {
 
   await sendPrompt(appFrame, 'follow-up after nested wheel');
   await waitForReply(appFrame, 'Mock reply: follow-up after nested wheel');
-  // Scrolling a 600-line output box makes headless Chrome repaint slowly, so the
+  // Scrolling a 600-line output box makes Chrome repaint slowly, so the
   // app's pin can land a few frames late — wait for it instead of sampling once.
   await appFrame
     .waitForFunction(
@@ -844,7 +859,8 @@ async function main() {
   });
   log(`dogfood host: ${host.url} (cwd ${host.cwd}, sse ${host.sseOrigin || 'off'})`);
 
-  const browser = await chromium.launch({ executablePath, headless: true });
+  // Visible (headed) so the run can be watched live; closed in finally below.
+  const browser = await chromium.launch({ executablePath, headless: false });
   try {
     const page = await browser.newPage({ viewport: { width: 420, height: 640 } });
     page.on('pageerror', (err) => fail(`uncaught page error in app iframe: ${err.message}`));
