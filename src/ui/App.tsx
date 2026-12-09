@@ -11,6 +11,7 @@ import { draftCreateArgs, draftEffort, draftWithAgent, isDraftSessionId, newDraf
 import { reduceEventBatch } from './sessionEventReducer';
 import { forgetKeptTab, keptTabScope, sessionInScope, trackKeptTabs } from './keptTabs';
 import type { KeptTabs } from './keptTabs';
+import { addClosedTab, loadClosedTabs, reopenClosedTab, saveClosedTabs } from './closedTabs';
 import type { EventBatchState } from './sessionEventReducer';
 import { normalizeModelId } from './modelSpec';
 export { formatAgentErrorBanner } from './agentErrors';
@@ -104,6 +105,14 @@ export function App() {
   });
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [activeSession, setActiveSession] = useState<SessionRecord | null>(null);
+  // #136: tabs closed with × (session kept in History); persisted like tab order.
+  const [closedTabIds, setClosedTabIds] = useState<string[]>(loadClosedTabs);
+  const openedSessionId = activeSession?.sessionId ?? null;
+  useEffect(() => saveClosedTabs(closedTabIds), [closedTabIds]);
+  // Becoming active again (History pick, delegated focus) brings a closed tab back.
+  useEffect(() => {
+    setClosedTabIds((prev) => reopenClosedTab(prev, openedSessionId));
+  }, [openedSessionId]);
   // #115: the "+" tab stays a local draft (never in `sessions`, never on the server)
   // until the first prompt materializes it.
   const [draftTab, setDraftTab] = useState<SessionRecord | null>(null);
@@ -648,6 +657,25 @@ export function App() {
     if (!agentCaps[agentId]) void probeAgentCaps(agentId, workspace.cwd);
   };
 
+  // #136: × hides the tab only. If it was active, move to its neighbour (else the first tab).
+  const handleCloseTab = async (sessionId: string) => {
+    const closed = addClosedTab(closedTabIds, sessionId);
+    setClosedTabIds(closed);
+    keptTabsRef.current = forgetKeptTab(keptTabsRef.current, sessionId);
+    if (activeSessionRef.current?.sessionId !== sessionId) return;
+    const before = selectVisibleTabs(sessions, null, workspace.conversationId, undefined, keptTabsRef.current.ids, closedTabIds);
+    const idx = before.findIndex((s) => s.sessionId === sessionId);
+    const after = before.filter((s) => !closed.includes(s.sessionId));
+    const next = after[Math.min(Math.max(idx, 0), after.length - 1)] || null;
+    if (next) {
+      await handleSelectSession(next.sessionId);
+    } else {
+      activeSessionRef.current = null;
+      setActiveSession(null);
+      setTranscript([]);
+    }
+  };
+
   const handleDeleteSession = async (sessionId: string) => {
     if (isDraftSessionId(sessionId)) {
       // #115: discarding an unprompted draft is purely local — no confirmation, no server call.
@@ -659,7 +687,7 @@ export function App() {
         const keepIds = keptTabsRef.current.ids;
         const lastKeptId = [...keepIds].reverse().find((id) => sessions.some((s) => s.sessionId === id));
         const nextId =
-          lastKeptId || selectVisibleTabs(sessions, null, workspace.conversationId, undefined, keepIds)[0]?.sessionId;
+          lastKeptId || selectVisibleTabs(sessions, null, workspace.conversationId, undefined, keepIds, closedTabIds)[0]?.sessionId;
         if (nextId) await handleSelectSession(nextId);
       }
       return;
@@ -671,11 +699,12 @@ export function App() {
       );
       delete transcriptCacheRef.current[sessionId];
       keptTabsRef.current = forgetKeptTab(keptTabsRef.current, sessionId);
+      setClosedTabIds((prev) => reopenClosedTab(prev, sessionId));
       const remaining = sessions.filter((s) => s.sessionId !== sessionId);
       setSessions(remaining);
       if (activeSession?.sessionId === sessionId) {
         const nextTab =
-          selectVisibleTabs(remaining, null, workspace.conversationId, undefined, keptTabsRef.current.ids)[0] || null;
+          selectVisibleTabs(remaining, null, workspace.conversationId, undefined, keptTabsRef.current.ids, closedTabIds)[0] || null;
         if (nextTab) {
           await handleSelectSession(nextTab.sessionId);
         } else {
@@ -1215,6 +1244,8 @@ export function App() {
         onSelectSession={handleSelectSession}
         onNewSession={handleNewSession}
         onDeleteSession={handleDeleteSession}
+        onCloseTab={handleCloseTab}
+        closedIds={closedTabIds}
         onPinWorkspace={handlePinWorkspace}
         onSwitchWorkspace={handleSwitchWorkspace}
         onFollowActiveWorkspace={handleFollowActiveWorkspace}

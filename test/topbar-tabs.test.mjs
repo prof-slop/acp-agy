@@ -254,9 +254,9 @@ test('TopBar renders role="tablist" with tabs, busy dots, + button, and preserve
   }
 });
 
-test('tab close button sits inside the pill and confirms through a vertical dropdown (#56, #59)', async () => {
+test('tab close button sits inside the pill and closes the tab without a confirm (#56, #136)', async () => {
   const deleted = [];
-  const selected = [];
+  const closed = [];
   const s1 = { sessionId: 's1', conversationId: 'conv_1', createdAt: 100, updatedAt: 500, agentId: 'claude', modelId: 'opus', title: 'First task', cwd: '/repo', modeId: 'auto', acpSessionId: null, lastSource: 'user' };
   const s2 = { sessionId: 's2', conversationId: 'conv_1', createdAt: 200, updatedAt: 400, agentId: 'opencode', modelId: 'opencode-go/deepseek-v4.1-flash', title: 'Second task', cwd: '/repo', modeId: 'auto', acpSessionId: null, lastSource: 'user' };
   const h = await mountTopBarHarness({
@@ -264,9 +264,10 @@ test('tab close button sits inside the pill and confirms through a vertical drop
     activeSession: s1,
     workspace: { cwd: '/repo', workspacePaths: ['/repo'], conversationId: 'conv_1', pinned: false, autoSynced: true, hookCwd: '/repo', recentWorkspaces: ['/repo'], updatedAt: 900 },
     backgroundRuns: [],
-    onSelectSession: (id) => selected.push(id),
+    onSelectSession: () => {},
     onNewSession: () => {},
     onDeleteSession: (id) => deleted.push(id),
+    onCloseTab: (id) => closed.push(id),
     onPinWorkspace: () => {},
     onFollowActiveWorkspace: () => {},
   });
@@ -287,94 +288,23 @@ test('tab close button sits inside the pill and confirms through a vertical drop
       }
     }
 
-    const closeBtn = (i = 0) => byClass(tree, 'tab-close-btn')[i];
-    const popovers = () => byClass(tree, 'tab-delete-popover');
-    const open = (i = 0, event) => {
-      closeBtn(i).props.onClick(event);
-      tree = h.render();
-    };
-    assert.equal(closeBtn().props.title, 'Delete session');
-    assert.equal(closeBtn().props['aria-label'], 'Delete session First task');
-    assert.equal(h.textOf(closeBtn()), '×');
-    assert.equal(popovers().length, 0);
+    const closeBtn = byClass(tree, 'tab-close-btn')[0];
+    assert.equal(closeBtn.props.title, 'Close tab');
+    assert.equal(closeBtn.props['aria-label'], 'Close tab First task');
+    assert.equal(h.textOf(closeBtn), '×');
 
-    // Headless (no DOM rects): the dropdown opens at the fallback offset.
-    open();
-    assert.equal(popovers().length, 1);
-    const popover = popovers()[0];
-    assert.ok(popover.props.className.split(' ').includes('popover'));
-    assert.equal(popover.props.style.left, 10);
-    assert.match(h.textOf(popover), /Delete "First task"\?/);
-    assert.equal(h.textOf(byClass(popover, 'tab-delete-confirm')[0]), 'Delete session');
-    assert.equal(h.textOf(byClass(popover, 'tab-delete-cancel')[0]), 'Cancel');
-
-    // The dropdown is a direct child of .topbar, never inside the clipping tab strip or a tab pill.
-    assert.equal(byClass(byClass(tree, 'tab-strip')[0], 'tab-delete-popover').length, 0);
-    assert.ok([tree.props.children].flat().includes(popover), 'popover is a direct child of the header');
-    assert.equal(byClass(tree, 'tab-close-btn').length, 2, 'tabs do not change shape while confirming');
-    for (const wrap of byClass(tree, 'tab-pill-wrap')) {
-      assert.equal(h.findAll(wrap, (n) => n.type === 'button').length, 2);
-    }
-
-    // Cancel closes without deleting.
-    byClass(tree, 'tab-delete-cancel')[0].props.onClick();
+    // #136: one click closes; nothing is deleted and no dialog opens.
+    closeBtn.props.onClick();
     tree = h.render();
-    assert.equal(popovers().length, 0);
-
-    // Escape closes.
-    open();
-    h.dispatchDocument('keydown', { key: 'Escape' });
-    tree = h.render();
-    assert.equal(popovers().length, 0);
-
-    // A mousedown inside the dropdown keeps it open; anywhere else (even elsewhere in the top bar) closes it.
-    open();
-    const inside = {};
-    popovers()[0].props.ref.current = { contains: (target) => target === inside };
-    h.dispatchDocument('mousedown', { target: inside });
-    tree = h.render();
-    assert.equal(popovers().length, 1);
-    popovers()[0].props.ref.current = { contains: (target) => target === inside };
-    h.dispatchDocument('mousedown', { target: {} });
-    tree = h.render();
-    assert.equal(popovers().length, 0);
-
-    // Switching tabs closes it.
-    open();
-    h.findAll(tree, (n) => n.props?.role === 'tab')[1].props.onClick();
-    tree = h.render();
-    assert.equal(popovers().length, 0);
-    assert.deepEqual(selected, ['s2']);
-
-    // Anchored under the clicked pill, relative to the top bar, and clamped so it stays on-screen.
-    const barRect = { left: 100, width: 360 };
-    tree.props.ref.current = { getBoundingClientRect: () => barRect };
-    const clickAt = (left) => ({
-      currentTarget: { closest: (sel) => (sel === '.tab-pill-wrap' ? { getBoundingClientRect: () => ({ left }) } : null) },
-    });
-    for (const [wrapLeft, expected] of [[180, 80], [420, 134], [40, 6]]) {
-      open(1, clickAt(wrapLeft));
-      assert.equal(popovers()[0].props.style.left, expected, `wrap at ${wrapLeft}`);
-      assert.match(h.textOf(popovers()[0]), /Delete "Second task"\?/);
-    }
+    assert.deepEqual(closed, ['s1']);
     assert.deepEqual(deleted, []);
-
-    // Confirm deletes the tab the dropdown was opened for, then closes.
-    byClass(tree, 'tab-delete-confirm')[0].props.onClick();
-    tree = h.render();
-    assert.deepEqual(deleted, ['s2']);
-    assert.equal(popovers().length, 0);
-
-    // A pending confirmation disappears with its tab.
-    open(1);
-    tree = h.render({ sessions: [s1] });
-    assert.equal(popovers().length, 0);
+    assert.equal(byClass(tree, 'tab-delete-popover').length, 0);
   } finally {
     h.cleanup();
   }
 });
 
-test('tab pill is one rounded surface and the delete dropdown stacks vertically (#59)', () => {
+test('tab pill is one rounded surface with an in-pill close button (#59, #136)', () => {
   const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
   const rule = (selector) => {
     const escaped = selector.replace(/[.>:]/g, '\\$&');
@@ -394,9 +324,9 @@ test('tab pill is one rounded surface and the delete dropdown stacks vertically 
   has('.tab-pill-wrap > .tab-pill', 'border: 0', 'background: transparent');
   assert.ok(css.indexOf('\n.tab-pill-wrap > .tab-pill {') > css.indexOf('\n.tab-pill.active {'));
   has('.tab-close-btn', 'margin-left: 0', 'opacity: 0');
-  has('.tab-delete-popover', 'position: absolute', 'top: calc(100% + 4px)', 'display: flex', 'flex-direction: column', 'gap: 6px', 'min-width: 170px', 'max-width: 220px');
-  has('.tab-delete-confirm', 'width: 100%', 'color: var(--danger)');
-  has('.tab-delete-cancel', 'width: 100%');
+  // #136: the × closes (not deletes), so it has a neutral hover and no confirm popover.
+  has('.tab-close-btn:hover', 'background: var(--bg-3)', 'color: var(--fg)');
+  assert.doesNotMatch(css, /\.tab-delete-popover/);
   assert.doesNotMatch(css, /\.tab-confirm-group/);
 });
 
