@@ -418,6 +418,8 @@ export const ThoughtRow = memo(function ThoughtRow({ item }: { item: TranscriptI
   const [viewMode, setViewMode] = useState<ThoughtViewMode>(() => (item.streaming ? 'live' : 'collapsed'));
   const [showFollow, setShowFollow] = useState(false);
   const [liveSec, setLiveSec] = useState(() => Math.max(1, Math.round((item.durationMs || 0) / 1000)));
+  // #141: only offer Expand when the capped viewport actually hides text.
+  const [overflows, setOverflows] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pinnedRef = useRef(true);
   const programmaticRef = useRef(false);
@@ -436,6 +438,11 @@ export const ThoughtRow = memo(function ThoughtRow({ item }: { item: TranscriptI
   useEffect(() => {
     if (!item.streaming) setShowFollow(false);
   }, [item.streaming]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (viewMode === 'live' && el) setOverflows(el.scrollHeight - el.clientHeight > 4);
+  }, [item.text, viewMode]);
 
   useEffect(() => {
     if (viewMode !== 'live' || !pinnedRef.current) return;
@@ -552,7 +559,7 @@ export const ThoughtRow = memo(function ThoughtRow({ item }: { item: TranscriptI
               ↓ Follow
             </button>
           )}
-          {isOpen && (
+          {(viewMode === 'expanded' || (viewMode === 'live' && overflows)) && (
             <button type="button" className="thought-expand-btn" onClick={handleToggleExpand}>
               {viewMode === 'expanded' ? 'Collapse' : 'Expand'}
             </button>

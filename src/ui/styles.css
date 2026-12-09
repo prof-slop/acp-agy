@@ -940,6 +940,12 @@ button:disabled {
   opacity: 1;
 }
 
+/* #141: separate the one-line preview from "Thought for Ns" like other meta rows. */
+.thought-preview::before {
+  content: '·';
+  margin-right: 6px; /* matches .thought-head gap so the dot sits centered */
+}
+
 .thought-chev {
   font-size: 10px;
   width: 10px;
