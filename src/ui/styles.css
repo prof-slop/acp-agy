@@ -1355,16 +1355,18 @@ button:disabled {
   white-space: pre;
 }
 
-/* #96: overlay the inter-turn gap instead of reserving a blank row under every reply. */
+/* #96: overlay the inter-turn gap instead of reserving a blank row under every reply.
+   #146: sits a clear 4px below the reply's last line, never on top of it. right: -8px
+   cancels the last chip's padding so the "Copy" text lines up with the reply's right edge. */
 .hover-actions {
   position: absolute;
   top: 100%;
-  right: 0;
-  margin-top: -2px;
+  right: -8px;
+  margin-top: 4px;
   z-index: 1;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 2px;
   opacity: 0;
   transition: opacity 0.12s ease;
 }
@@ -1374,21 +1376,37 @@ button:disabled {
   opacity: 1;
 }
 
-/* #110: the chips overlay the gap below a reply (~23px tall vs the 7px transcript gap).
-   When another row follows (tool calls, thought, next reply) reserve room for them so they
-   never sit on top of that row's text. A user row has its own 12px top margin; the last
-   reply keeps the compact layout from #96. */
+/* #110/#146: the chips (4px offset + 22px tall) overlay the gap below a reply. When another
+   row follows, reserve room so they never sit on that row: 7px transcript gap + 24px here
+   leaves a 5px gutter. A user row already brings 12px of its own, so it needs less. The
+   last reply keeps the compact layout from #96. */
 .assistant-block:has(.hover-actions):has(+ :not(.user-row)) {
-  margin-bottom: 18px;
+  margin-bottom: 24px;
+}
+.assistant-block:has(.hover-actions):has(+ .user-row) {
+  margin-bottom: 12px;
 }
 
+/* #146: quiet, borderless buttons in the same family as the composer pills. */
 .action-chip {
-  font-size: 11px;
-  padding: 4px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
   border-radius: 6px;
-  color: var(--fg-2);
-  background: var(--bg-2);
-  border: 1px solid var(--border-2);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--fg-3);
+  background: transparent;
+  border: 0;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.action-chip-icon {
+  flex: none;
+  opacity: 0.85;
 }
 
 .action-chip:hover {
@@ -1398,7 +1416,10 @@ button:disabled {
 
 .action-chip.accent {
   color: var(--info);
-  border-color: var(--border);
+}
+
+.action-chip.accent:hover {
+  color: var(--info);
 }
 
 .error-inline {

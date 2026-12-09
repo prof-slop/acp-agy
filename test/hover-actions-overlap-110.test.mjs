@@ -12,8 +12,8 @@ test('#110 reply reserves room for hover chips when another row follows it', () 
   assert.ok(rule, 'rule for an assistant block followed by a non-user row exists');
   const mb = rule[1].match(/margin-bottom:\s*(\d+)px/);
   assert.ok(mb, 'rule sets margin-bottom');
-  // chip height ~23px, minus the -2px overlay offset, minus the 7px transcript gap = ~14px needed.
-  assert.ok(Number(mb[1]) >= 16, `margin-bottom ${mb[1]}px must cover the chip overlap`);
+  // #146: 4px offset + 22px chip height, minus the 7px transcript gap = 19px needed.
+  assert.ok(Number(mb[1]) >= 19,`margin-bottom ${mb[1]}px must cover the chip overlap`);
 });
 
 test('#110 the last reply keeps the compact overlay layout from #96', () => {

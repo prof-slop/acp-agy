@@ -689,15 +689,18 @@ const AssistantRow = memo(function AssistantRow({
         <div className="hover-actions">
           {canSendToHost && (
             <button type="button" className="action-chip accent" onClick={() => onSendToGemini(item.text || '')}>
-              ↗ Send to Gemini
+              <ActionIcon d="M5 11 11 5M6 5h5v5" />
+              Send to Gemini
             </button>
           )}
           {canAttachToHost && (
             <button type="button" className="action-chip" onClick={() => onAttachToGemini(item.text || '')}>
-              + Attach
+              <ActionIcon d="M8 3.5v9M3.5 8h9" />
+              Attach
             </button>
           )}
           <button type="button" className="action-chip" onClick={() => onCopyText(item.text || '')}>
+            <ActionIcon d="M6 6h6.5v6.5H6zM10 6V3.5H3.5V10H6" />
             Copy
           </button>
         </div>
@@ -705,6 +708,15 @@ const AssistantRow = memo(function AssistantRow({
     </div>
   );
 });
+
+/** #146: one stroke weight for every reply action so the icons read as a set. */
+function ActionIcon({ d }: { d: string }) {
+  return (
+    <svg className="action-chip-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+      <path d={d} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
 
 const CHANGES_STATUS_TAG: Record<string, string> = {
   modified: 'M',

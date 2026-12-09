@@ -68,7 +68,7 @@ test('#117 multi-step completed turn renders hover-actions only on final output'
   assert.match(blocks[2], /ASST_THREE/);
   assert.match(blocks[2], /class="hover-actions"/);
   assert.match(blocks[2], /Send to Gemini/);
-  assert.match(blocks[2], /\+ Attach/);
+  assert.match(blocks[2], />Attach</);
   assert.match(blocks[2], /Copy/);
 });
 
