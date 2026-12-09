@@ -1,7 +1,8 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { GitChangeset, SessionRecord } from '../types';
+import type { AgentDescriptor, GitChangeset, ReviewSourceLink, SessionRecord } from '../types';
 import { parseDiffLines } from '../markdown';
 import { capLines, MAX_DIFF_LINES, moreLines } from '../truncate';
+import { captureReviewSource } from '../reviewLink';
 import { buildReviewPrompt } from './Transcript';
 
 const CHANGES_STATUS_TAG: Record<string, string> = {
@@ -17,21 +18,28 @@ export interface ChangesDrawerProps {
   canSendToHost?: boolean;
   canOpenFiles?: boolean;
   siblingSessions?: SessionRecord[];
+  /** #151: installed agents that can take a staged second-opinion review in a new tab. */
+  reviewAgents?: AgentDescriptor[];
   onFetchChangeset: () => Promise<GitChangeset>;
   onSendToGemini?: (text: string) => void;
   onStageReviewToTab?: (sessionId: string, prompt: string) => void;
+  onStageReviewInNewTab?: (agentId: string, prompt: string, source: ReviewSourceLink) => void;
   onCopyText?: (text: string) => void;
   onOpenFile?: (filePath: string) => void;
 }
+
+type ReviewTarget = { id: string; label: string; kind: 'gemini' | 'session' | 'agent' };
 
 export const ChangesDrawer = memo(function ChangesDrawer({
   sessionKey,
   canSendToHost = false,
   canOpenFiles = false,
   siblingSessions,
+  reviewAgents,
   onFetchChangeset,
   onSendToGemini,
   onStageReviewToTab,
+  onStageReviewInNewTab,
   onCopyText,
   onOpenFile,
 }: ChangesDrawerProps) {
@@ -77,17 +85,24 @@ export const ChangesDrawer = memo(function ChangesDrawer({
   }, [isOpen]);
 
   const targets = useMemo(() => {
-    const out: Array<{ id: string; label: string }> = [];
-    if (canSendToHost && onSendToGemini) out.push({ id: 'gemini', label: 'Gemini' });
+    const out: ReviewTarget[] = [];
+    if (canSendToHost && onSendToGemini) out.push({ id: 'gemini', label: 'Gemini', kind: 'gemini' });
     if (onStageReviewToTab && siblingSessions) {
       for (const s of siblingSessions) {
-        out.push({ id: s.sessionId, label: s.title || s.agentId });
+        out.push({ id: s.sessionId, label: s.title || s.agentId, kind: 'session' });
+      }
+    }
+    if (onStageReviewInNewTab && reviewAgents) {
+      for (const a of reviewAgents) {
+        if (a.status !== 'available') continue;
+        out.push({ id: `new:${a.id}`, label: `New tab · ${a.name}`, kind: 'agent' });
       }
     }
     return out;
-  }, [canSendToHost, onSendToGemini, onStageReviewToTab, siblingSessions]);
+  }, [canSendToHost, onSendToGemini, onStageReviewToTab, siblingSessions, onStageReviewInNewTab, reviewAgents]);
 
   const effectiveTargetId = targets.some((t) => t.id === targetId) ? targetId : targets[0]?.id || '';
+  const effectiveTarget = targets.find((t) => t.id === effectiveTargetId) || null;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -123,15 +138,21 @@ export const ChangesDrawer = memo(function ChangesDrawer({
 
   const handleReview = useCallback(() => {
     if (!data || data.files.length === 0) return;
+    // #151: the prompt is built from this captured change set, so staging in a new
+    // tab never depends on a later re-fetch of the workspace.
     const prompt = buildReviewPrompt(data);
-    if (effectiveTargetId === 'gemini' && onSendToGemini) {
+    if (effectiveTarget?.kind === 'agent' && onStageReviewInNewTab) {
+      const agentId = effectiveTarget.id.slice('new:'.length);
+      const source = captureReviewSource(data, sessionKey || 'draft');
+      onStageReviewInNewTab(agentId, prompt, source);
+    } else if (effectiveTarget?.kind === 'gemini' && onSendToGemini) {
       onSendToGemini(prompt);
-    } else if (effectiveTargetId && onStageReviewToTab) {
-      onStageReviewToTab(effectiveTargetId, prompt);
+    } else if (effectiveTarget?.kind === 'session' && onStageReviewToTab) {
+      onStageReviewToTab(effectiveTarget.id, prompt);
     } else if (onCopyText) {
       onCopyText(prompt);
     }
-  }, [data, effectiveTargetId, onSendToGemini, onStageReviewToTab, onCopyText]);
+  }, [data, effectiveTarget, sessionKey, onSendToGemini, onStageReviewToTab, onStageReviewInNewTab, onCopyText]);
 
   return (
     <div className="changes-drawer-anchor" ref={anchorRef}>
@@ -211,8 +232,22 @@ export const ChangesDrawer = memo(function ChangesDrawer({
                   className="changes-action-btn primary"
                   onClick={handleReview}
                 >
-                  {targets.length > 0 ? 'Send for review' : 'Copy review prompt'}
+                  {effectiveTarget?.kind === 'agent'
+                    ? 'Stage in new tab'
+                    : targets.length > 0
+                      ? 'Send for review'
+                      : 'Copy review prompt'}
                 </button>
+                {onCopyText && targets.length > 0 && (
+                  <button
+                    type="button"
+                    className="changes-action-btn"
+                    title="Copy the captured review prompt"
+                    onClick={() => data && data.files.length > 0 && onCopyText(buildReviewPrompt(data))}
+                  >
+                    Copy
+                  </button>
+                )}
               </span>
             )}
           </div>

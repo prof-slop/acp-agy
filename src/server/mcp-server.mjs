@@ -195,6 +195,14 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         _meta: APP_ONLY,
       },
       {
+        name: 'acp_run_set_list',
+        title: 'List ACP Run-Sets',
+        description:
+          'App-only: list workspace- and conversation-scoped runs and Run-Sets for the History inbox, with per-task status, branch, changed files, and recorded verification when available.',
+        inputSchema: { type: 'object', properties: {} },
+        _meta: APP_ONLY,
+      },
+      {
         name: 'acp_agent_probe',
         title: 'Probe ACP Agent',
         description: 'App-only: lazily start an ACP agent and fetch its advertised models, modes, config options, and slash commands.',
@@ -221,6 +229,22 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             modelId: { type: ['string', 'null'] },
             mode: { type: 'string' },
             title: { type: 'string' },
+            reviewSource: {
+              type: ['object', 'null'],
+              description: 'Captured review provenance: source session id, snapshot id, and compact diff counters.',
+              properties: {
+                sourceSessionId: { type: 'string' },
+                sourceTitle: { type: ['string', 'null'] },
+                snapshotId: { type: 'string' },
+                capturedAt: { type: 'number' },
+                branch: { type: ['string', 'null'] },
+                files: { type: 'number' },
+                added: { type: 'number' },
+                removed: { type: 'number' },
+                truncated: { type: 'boolean' },
+              },
+              required: ['sourceSessionId', 'snapshotId'],
+            },
             isolateProcess: { type: 'boolean', description: 'Run this session in its own dedicated agent CLI process instead of sharing the default process for that agent.' },
           },
         },
@@ -277,6 +301,54 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         title: 'Clear ACP Queued Prompts',
         description: 'App-only: discard every queued prompt for a tab.',
         inputSchema: { type: 'object', properties: { sessionId: { type: 'string' } }, required: ['sessionId'] },
+        _meta: APP_ONLY,
+      },
+      {
+        name: 'acp_queue_list',
+        title: 'List ACP Queued Prompts',
+        description: 'App-only: list a tab\'s waiting prompts in FIFO order with stable queue ids, text, attachments, source, mode/model/effort metadata and paused state for the queued-prompt editor.',
+        inputSchema: { type: 'object', properties: { sessionId: { type: 'string' } }, required: ['sessionId'] },
+        _meta: APP_ONLY,
+      },
+      {
+        name: 'acp_queue_update',
+        title: 'Edit ACP Queued Prompt',
+        description: 'App-only: replace one waiting prompt\'s text by stable queueId. Attachments and mode/model/effort metadata are preserved. A prompt that already started is reported as item_not_found without mutating the queue.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string' },
+            queueId: { type: 'string', description: 'Stable id from acp_queue_list.' },
+            text: { type: 'string', description: 'New prompt text; must not be blank.' },
+          },
+          required: ['sessionId', 'queueId', 'text'],
+        },
+        _meta: APP_ONLY,
+      },
+      {
+        name: 'acp_queue_move',
+        title: 'Reorder ACP Queued Prompt',
+        description: 'App-only: move one waiting prompt one slot earlier or later by stable queueId. Moving past either edge is a no-op; metadata and attachments are preserved.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string' },
+            queueId: { type: 'string' },
+            direction: { type: 'string', enum: ['earlier', 'later'] },
+          },
+          required: ['sessionId', 'queueId', 'direction'],
+        },
+        _meta: APP_ONLY,
+      },
+      {
+        name: 'acp_queue_remove',
+        title: 'Remove ACP Queued Prompt',
+        description: 'App-only: remove exactly one waiting prompt by stable queueId. A prompt that already started is reported as item_not_found without removing the next item.',
+        inputSchema: {
+          type: 'object',
+          properties: { sessionId: { type: 'string' }, queueId: { type: 'string' } },
+          required: ['sessionId', 'queueId'],
+        },
         _meta: APP_ONLY,
       },
       {
@@ -369,6 +441,33 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             query: { type: 'string' },
             limit: { type: 'number' },
           },
+        },
+        _meta: APP_ONLY,
+      },
+      {
+        name: 'acp_workspace_presets',
+        title: 'Workspace Presets',
+        description: 'App-only: list, save, or remove named project presets for agent, model, effort, and mode without changing global defaults.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['list', 'save', 'delete'] },
+            cwd: { type: 'string' },
+            preset: {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                agentId: { type: 'string' },
+                modelId: { type: ['string', 'null'] },
+                modeId: { type: 'string' },
+                effortConfigId: { type: ['string', 'null'] },
+                effortValue: { type: ['string', 'null'] },
+              },
+              required: ['name', 'agentId'],
+            },
+            name: { type: 'string' },
+          },
+          required: ['action'],
         },
         _meta: APP_ONLY,
       },
@@ -641,6 +740,15 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         };
       }
 
+      if (name === 'acp_run_set_list') {
+        const data = hub.listRunSets({ callerConversationId });
+        const count = data.runSets?.length || 0;
+        return {
+          content: [{ type: 'text', text: `${count} Run-Set${count === 1 ? '' : 's'} in this workspace.` }],
+          structuredContent: data,
+        };
+      }
+
       if (name === 'acp_bootstrap') {
         const data = hub.bootstrap({ cwd: args.cwd, callerConversationId });
         const sseCfg = sseServer?.getClientConfig();
@@ -703,6 +811,31 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         };
       }
 
+      // #151: editable queued prompts. `item_not_found` is a non-error no-op
+      // (the prompt started while the editor was open) so the UI can refresh
+      // quietly instead of drawing an error banner.
+      if (name === 'acp_queue_list' || name === 'acp_queue_update' || name === 'acp_queue_move' || name === 'acp_queue_remove') {
+        const data =
+          name === 'acp_queue_list'
+            ? hub.getQueueDetails(args.sessionId)
+            : name === 'acp_queue_update'
+              ? hub.updateQueueItem({ sessionId: args.sessionId, queueId: args.queueId, text: args.text })
+              : name === 'acp_queue_move'
+                ? hub.moveQueueItem({ sessionId: args.sessionId, queueId: args.queueId, direction: args.direction })
+                : hub.removeQueueItem({ sessionId: args.sessionId, queueId: args.queueId });
+        const text = data.ok
+          ? name === 'acp_queue_list'
+            ? `${data.queue.count} queued${data.queue.paused ? ' (paused)' : ''}.`
+            : data.changed === false
+              ? `No change (${data.reason}).`
+              : name === 'acp_queue_remove'
+                ? 'Queued prompt removed.'
+                : 'Queued prompt updated.'
+          : data.error;
+        const isError = !data.ok && data.reason !== 'item_not_found';
+        return { content: [{ type: 'text', text }], structuredContent: data, ...(isError ? { isError: true } : {}) };
+      }
+
       if (name === 'acp_session_delete') {
         const data = await hub.deleteSession(args.sessionId, { localOnly: Boolean(args.localOnly) });
         const detail = data.agentDeleted
@@ -757,6 +890,23 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
           content: [{ type: 'text', text: `Found ${files.length} files.` }],
           structuredContent: { cwd: targetCwd, files },
         };
+      }
+
+      if (name === 'acp_workspace_presets') {
+        const data = hub.workspacePresets({
+          action: args.action,
+          cwd: args.cwd,
+          preset: args.preset,
+          name: args.name,
+          callerConversationId,
+        });
+        const text =
+          args.action === 'save'
+            ? `Saved workspace preset "${data.presets.find((p) => p.name === args.preset?.name)?.name || args.preset?.name}".`
+            : args.action === 'delete'
+              ? `Removed workspace preset "${args.name}".`
+              : `${data.presets.length} workspace preset${data.presets.length === 1 ? '' : 's'}.`;
+        return { content: [{ type: 'text', text }], structuredContent: data };
       }
 
       if (name === 'acp_permission_respond') {

@@ -15,6 +15,8 @@ import { isEphemeralWorktreePath } from './ephemeral-workspace.mjs';
 import { isSamePath } from './worktrees.mjs';
 import { sanitizeRateLimits } from './rate-limits.mjs';
 import { readPendingHeadlessDrops } from './headless-runs.mjs';
+import { normalizePresetsByCwd } from './workspace-presets.mjs';
+import { sanitizeReviewSource } from './review-link.mjs';
 
 const IGNORED_DIRS = new Set([
   '.git',
@@ -147,6 +149,7 @@ export function createPrefsStore(dataDir, { onDiskRead } = {}) {
     mode: 'ask',
     modelsByAgent: {},
     effortByKey: {},
+    presetsByCwd: {},
     cwd: null,
     pinnedCwd: null,
   };
@@ -160,18 +163,19 @@ export function createPrefsStore(dataDir, { onDiskRead } = {}) {
         ...cachedPrefs,
         modelsByAgent: { ...cachedPrefs.modelsByAgent },
         effortByKey: { ...cachedPrefs.effortByKey },
+        presetsByCwd: normalizePresetsByCwd(cachedPrefs.presetsByCwd),
       };
     }
     if (sig === null) {
       cachedSig = null;
-      cachedPrefs = { ...defaults, modelsByAgent: {}, effortByKey: {} };
-      return { ...cachedPrefs, modelsByAgent: {}, effortByKey: {} };
+      cachedPrefs = { ...defaults, modelsByAgent: {}, effortByKey: {}, presetsByCwd: {} };
+      return { ...cachedPrefs, modelsByAgent: {}, effortByKey: {}, presetsByCwd: {} };
     }
     const parsed = readJsonSafe(filePath, null, onDiskRead);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       cachedSig = sig;
-      cachedPrefs = { ...defaults, modelsByAgent: {}, effortByKey: {} };
-      return { ...cachedPrefs, modelsByAgent: {}, effortByKey: {} };
+      cachedPrefs = { ...defaults, modelsByAgent: {}, effortByKey: {}, presetsByCwd: {} };
+      return { ...cachedPrefs, modelsByAgent: {}, effortByKey: {}, presetsByCwd: {} };
     }
     const rawModels = parsed.modelsByAgent && typeof parsed.modelsByAgent === 'object' && !Array.isArray(parsed.modelsByAgent)
       ? parsed.modelsByAgent
@@ -194,6 +198,7 @@ export function createPrefsStore(dataDir, { onDiskRead } = {}) {
       mode: normalizeNonEmpty(parsed.mode) || defaults.mode,
       modelsByAgent,
       effortByKey,
+      presetsByCwd: normalizePresetsByCwd(parsed.presetsByCwd),
       cwd: normalizeNonEmpty(parsed.cwd),
       pinnedCwd: normalizeNonEmpty(parsed.pinnedCwd),
     };
@@ -203,6 +208,7 @@ export function createPrefsStore(dataDir, { onDiskRead } = {}) {
       ...normalized,
       modelsByAgent: { ...normalized.modelsByAgent },
       effortByKey: { ...normalized.effortByKey },
+      presetsByCwd: normalizePresetsByCwd(normalized.presetsByCwd),
     };
   }
 
@@ -231,6 +237,8 @@ export function createPrefsStore(dataDir, { onDiskRead } = {}) {
       mode: patch.mode !== undefined ? (normalizeNonEmpty(patch.mode) || current.mode) : current.mode,
       modelsByAgent: nextModels,
       effortByKey: nextEffort,
+      presetsByCwd:
+        patch.presetsByCwd !== undefined ? normalizePresetsByCwd(patch.presetsByCwd) : current.presetsByCwd || {},
       cwd: patch.cwd !== undefined ? normalizeNonEmpty(patch.cwd) : current.cwd,
       pinnedCwd: patch.pinnedCwd !== undefined ? normalizeNonEmpty(patch.pinnedCwd) : current.pinnedCwd,
     };
@@ -239,6 +247,7 @@ export function createPrefsStore(dataDir, { onDiskRead } = {}) {
       ...next,
       modelsByAgent: { ...next.modelsByAgent },
       effortByKey: { ...next.effortByKey },
+      presetsByCwd: normalizePresetsByCwd(next.presetsByCwd),
     };
     cachedSig = statSignature(filePath);
     return next;
@@ -714,6 +723,7 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
       modeId: normalizeNonEmpty(input.modeId) || 'ask',
       effortConfigId: normalizeNonEmpty(input.effortConfigId),
       effortValue: normalizeNonEmpty(input.effortValue),
+      ...(sanitizeReviewSource(input.reviewSource) ? { reviewSource: sanitizeReviewSource(input.reviewSource) } : {}),
       ...(input.isolateProcess ? { isolateProcess: true } : {}),
       ...(normalizeNonEmpty(input.worktreePath) ? { worktreePath: path.resolve(input.worktreePath) } : {}),
       ...(normalizeNonEmpty(input.worktreeBranch) ? { worktreeBranch: normalizeNonEmpty(input.worktreeBranch) } : {}),
@@ -747,6 +757,11 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
       modeId: patch.modeId !== undefined ? (normalizeNonEmpty(patch.modeId) || current.modeId) : current.modeId,
       effortConfigId: patch.effortConfigId !== undefined ? normalizeNonEmpty(patch.effortConfigId) : (current.effortConfigId ?? null),
       effortValue: patch.effortValue !== undefined ? normalizeNonEmpty(patch.effortValue) : (current.effortValue ?? null),
+      ...(patch.reviewSource !== undefined
+        ? (sanitizeReviewSource(patch.reviewSource)
+            ? { reviewSource: sanitizeReviewSource(patch.reviewSource) }
+            : { reviewSource: undefined })
+        : (current.reviewSource ? { reviewSource: current.reviewSource } : {})),
       // #76/#87: usage (including optional subscription rateLimits) lives on the record so
       // bootstrap/tab switches restore it; unrelated updates must carry it forward.
       usage:

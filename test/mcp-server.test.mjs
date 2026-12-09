@@ -56,7 +56,7 @@ async function setupServer() {
   };
 }
 
-test('MCP server exposes 7 model-visible tools, 16 app-only tools, and single UI entrypoint on open_acp', async () => {
+test('MCP server exposes 7 model-visible tools, 22 app-only tools, and single UI entrypoint on open_acp', async () => {
   const ctx = await setupServer();
   try {
     const { tools } = await ctx.client.listTools();
@@ -68,8 +68,14 @@ test('MCP server exposes 7 model-visible tools, 16 app-only tools, and single UI
       ['acp_delegate', 'acp_list_agents', 'acp_read_session', 'acp_run_set', 'acp_run_set_status', 'acp_wait', 'open_acp'],
     );
     assert.match(tools.find((t) => t.name === 'acp_wait').inputSchema.properties.waitSec.description, /max 300/);
-    assert.equal(appOnlyTools.length, 16);
+    assert.equal(appOnlyTools.length, 22);
     assert.ok(appOnlyTools.some((t) => t.name === 'acp_session_changeset'));
+    assert.ok(appOnlyTools.some((t) => t.name === 'acp_run_set_list'));
+    assert.ok(appOnlyTools.some((t) => t.name === 'acp_queue_list'));
+    assert.ok(appOnlyTools.some((t) => t.name === 'acp_queue_update'));
+    assert.ok(appOnlyTools.some((t) => t.name === 'acp_queue_move'));
+    assert.ok(appOnlyTools.some((t) => t.name === 'acp_queue_remove'));
+    assert.ok(appOnlyTools.some((t) => t.name === 'acp_workspace_presets'));
 
     const uiTools = tools.filter((t) => t._meta?.ui?.resourceUri);
     assert.deepEqual(uiTools.map((t) => t.name), ['open_acp']);
@@ -82,6 +88,18 @@ test('MCP server exposes 7 model-visible tools, 16 app-only tools, and single UI
     const res = await ctx.client.readResource({ uri: APP_URI });
     assert.equal(res.contents[0].mimeType, 'text/html;profile=mcp-app');
     assert.match(res.contents[0].text, /<!DOCTYPE html>/);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('acp_run_set_list returns workspace-scoped Run-Sets for the History inbox (#151)', async () => {
+  const ctx = await setupServer();
+  try {
+    const result = await ctx.client.callTool({ name: 'acp_run_set_list', arguments: {} });
+    assert.equal(result.isError, undefined);
+    assert.deepEqual(result.structuredContent, { runSets: [], runs: [] });
+    assert.match(result.content?.[0]?.text || '', /0 Run-Sets/);
   } finally {
     await ctx.cleanup();
   }

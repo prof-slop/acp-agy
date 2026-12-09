@@ -17,11 +17,13 @@ import { createTurnStream } from './turn-stream.mjs';
 import { createSessionConfig } from './session-config.mjs';
 import { createDelegation } from './delegation.mjs';
 import { createRunSets } from './run-sets.mjs';
+import { listRunActivity } from './run-activity.mjs';
 import { getGitChangeset } from './git-changeset.mjs';
 import { readCodexRateLimits } from './rate-limits.mjs';
 import { buildResumeCommand } from './resume-command.mjs';
 import { cleanAgyConversation as defaultCleanAgyConversation } from './agy-cleanup.mjs';
 import { isSamePath, pruneStaleWorktrees, removeSessionWorktree } from './worktrees.mjs';
+import { presetsForCwd, removePresetForCwd, savePresetForCwd } from './workspace-presets.mjs';
 
 const shellQuote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;
 const SERVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -756,6 +758,23 @@ export function createAcpHub({
     };
   }
 
+  // #151: workspace- and conversation-scoped Run-Set inbox for the History UI.
+  function listRunSets({ callerConversationId } = {}) {
+    const workspace = workspaceStore.getActiveState({ conversationId: callerConversationId });
+    const conversationId =
+      focusKey(callerConversationId) || focusKey(workspace?.conversationId) || null;
+    return {
+      ...runSets.listRunSets({ workspace, conversationId }),
+      runs: listRunActivity({
+        sessions: sessionStore.list(workspace.cwd),
+        conversationId,
+        activeTurns,
+        lastTurnResults,
+        pendingPermissions: eventBus.listPendingPermissions(),
+      }),
+    };
+  }
+
   function setWorkspaceOverride({ cwd, followActive, pin = true, callerConversationId } = {}) {
     const owner = focusKey(callerConversationId) || null;
     if (owner) return setConversationWorkspaceOverride(owner, { cwd, followActive, pin });
@@ -912,15 +931,36 @@ export function createAcpHub({
     waitForTurn: ctx.waitForTurn,
     startRunSet: runSets.startRunSet,
     getRunSetStatus: runSets.getRunSetStatus,
+    listRunSets,
     saveDraft: ctx.saveDraft,
     resumeQueue: ctx.resumeQueue,
     clearQueue: ctx.clearQueue,
     getQueueState: (sessionId) => promptQueue.state(sessionId),
+    getQueueDetails: ctx.getQueueDetails,
+    updateQueueItem: ctx.updateQueueItem,
+    moveQueueItem: ctx.moveQueueItem,
+    removeQueueItem: ctx.removeQueueItem,
     readSession: ctx.readSession,
     getSessionChangeset({ sessionId, cwd, callerConversationId } = {}) {
       const session = sessionId ? sessionStore.get(sessionId) : null;
       const targetCwd = session?.cwd || cwd || workspaceStore.getActiveState({ conversationId: callerConversationId }).cwd;
       return getGitChangeset(targetCwd);
+    },
+    // #151: presets live per project in prefs.json; global agent/mode/model defaults are untouched.
+    workspacePresets({ action = 'list', cwd, preset, name, callerConversationId } = {}) {
+      const active = workspaceStore.getActiveState({ conversationId: callerConversationId });
+      const targetCwd = typeof cwd === 'string' && cwd.trim() ? cwd.trim() : active.cwd;
+      let prefs = prefsStore.load();
+      if (action === 'save') {
+        prefs = prefsStore.save({
+          presetsByCwd: savePresetForCwd(prefs.presetsByCwd, targetCwd, preset),
+        });
+      } else if (action === 'delete') {
+        prefs = prefsStore.save({
+          presetsByCwd: removePresetForCwd(prefs.presetsByCwd, targetCwd, name ?? preset?.name),
+        });
+      }
+      return { cwd: targetCwd, presets: presetsForCwd(prefs.presetsByCwd, targetCwd), prefs };
     },
     poll,
     setWorkspaceOverride,

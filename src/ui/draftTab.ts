@@ -1,6 +1,6 @@
 // #115: a "+" tab is a local draft until the first prompt. Nothing here touches
 // the server; App materializes the real session when the user sends.
-import type { EffortConfig, SessionRecord } from './types';
+import type { EffortConfig, ReviewSourceLink, SessionRecord } from './types';
 
 export const DRAFT_ID_PREFIX = 'draft_';
 
@@ -14,6 +14,9 @@ export function newDraftTab(opts: {
   conversationId?: string | null;
   modelId?: string | null;
   mode: string;
+  effortConfigId?: string | null;
+  effortValue?: string | null;
+  reviewSource?: ReviewSourceLink | null;
   now?: number;
   rand?: string;
 }): SessionRecord {
@@ -27,8 +30,9 @@ export function newDraftTab(opts: {
     title: 'New session',
     modelId: opts.modelId ?? null,
     modeId: opts.mode,
-    effortConfigId: null,
-    effortValue: null,
+    effortConfigId: opts.effortConfigId ?? null,
+    effortValue: opts.effortValue ?? null,
+    ...(opts.reviewSource ? { reviewSource: opts.reviewSource } : {}),
     createdAt: now,
     updatedAt: now,
     lastSource: 'user',
@@ -57,5 +61,6 @@ export function draftCreateArgs(draft: SessionRecord, cwd: string): Record<strin
     cwd,
     mode: draft.modeId,
     ...(draft.modelId ? { modelId: draft.modelId } : {}),
+    ...(draft.reviewSource ? { reviewSource: draft.reviewSource } : {}),
   };
 }

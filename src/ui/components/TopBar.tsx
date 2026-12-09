@@ -3,7 +3,8 @@ import { useMenuKeyboard } from '../hooks/useMenuKeyboard';
 import { isDraftSessionId } from '../draftTab';
 import { sessionMetaLabel } from '../toolFormat';
 import { splitChipName } from '../truncate';
-import type { BackgroundRun, SessionRecord, TabAttention, WorkspaceState } from '../types';
+import { RunsInbox } from './RunsInbox';
+import type { AgentDescriptor, BackgroundRun, RunActivity, RunSetSummary, SessionRecord, TabAttention, WorkspacePreset, WorkspaceState } from '../types';
 
 /** #100: quiet monochrome glyphs for unseen outcomes on inactive tabs. */
 const ATTENTION_MARKERS: Record<TabAttention, { glyph: string; label: string }> = {
@@ -32,6 +33,11 @@ interface TopBarProps {
   onCloseTab?: (sessionId: string, options: TabCloseOptions) => void;
   workspace: WorkspaceState;
   backgroundRuns: BackgroundRun[];
+  /** #151: workspace- and conversation-scoped Run-Sets shown in the History inbox. */
+  runSets?: RunSetSummary[];
+  runs?: RunActivity[];
+  /** #151: refresh the scoped Run-Set read path when History opens. */
+  onRefreshRuns?: () => void;
   /** #100: unseen outcomes keyed by sessionId; only inactive, idle tabs render a marker. */
   attention?: Record<string, TabAttention>;
   onSelectSession: (sessionId: string, options?: { focusComposer?: boolean }) => void;
@@ -41,6 +47,12 @@ interface TopBarProps {
   /** #123: temporary switch from recent workspaces (unpins on next conversation/project change). */
   onSwitchWorkspace?: (cwd: string) => void;
   onFollowActiveWorkspace: () => void;
+  /** #151: project-scoped agent/model/effort/mode presets; applied to a fresh local draft. */
+  presets?: WorkspacePreset[];
+  agents?: AgentDescriptor[];
+  onApplyPreset?: (preset: WorkspacePreset) => void;
+  onSavePreset?: (name: string) => Promise<boolean> | boolean | void;
+  onDeletePreset?: (name: string) => void;
 }
 
 function basename(p: string): string {
@@ -455,6 +467,9 @@ export function TopBar({
   activeSession,
   workspace,
   backgroundRuns,
+  runSets = [],
+  runs = [],
+  onRefreshRuns,
   attention,
   onSelectSession,
   onNewSession,
@@ -467,12 +482,20 @@ export function TopBar({
   onPinWorkspace,
   onSwitchWorkspace,
   onFollowActiveWorkspace,
+  presets = [],
+  agents = [],
+  onApplyPreset,
+  onSavePreset,
+  onDeletePreset,
 }: TopBarProps) {
   const [openMenu, setOpenMenu] = useState<'sessions' | 'workspace' | null>(null);
   const [historyQuery, setHistoryQuery] = useState('');
+  // #151: which Run-Set dashboard is expanded inside History.
+  const [expandedRunSetId, setExpandedRunSetId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [copiedResumeId, setCopiedResumeId] = useState<string | null>(null);
   const [manualPath, setManualPath] = useState(workspace.cwd);
+  const [presetName, setPresetName] = useState('');
   const barRef = useRef<HTMLElement | null>(null);
   const activeTabRef = useRef<HTMLDivElement | null>(null);
   const activeTabButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -517,9 +540,11 @@ export function TopBar({
   useEffect(() => {
     if (openMenu !== 'sessions') {
       setHistoryQuery('');
+      setExpandedRunSetId(null);
       setConfirmDeleteId(null);
       setCopiedResumeId(null);
     }
+    if (openMenu !== 'workspace') setPresetName('');
   }, [openMenu]);
 
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1066,7 +1091,11 @@ export function TopBar({
             type="button"
             className="icon-btn history-trigger"
             {...sessionsMenu.triggerProps}
-            onClick={() => setOpenMenu(openMenu === 'sessions' ? null : 'sessions')}
+            onClick={() => {
+              const next = openMenu === 'sessions' ? null : 'sessions';
+              if (next === 'sessions') onRefreshRuns?.();
+              setOpenMenu(next);
+            }}
             title="History"
             aria-label="All workspace sessions"
           >
@@ -1095,6 +1124,19 @@ export function TopBar({
                 onChange={(e) => {
                   setConfirmDeleteId(null);
                   setHistoryQuery(e.currentTarget.value);
+                }}
+              />
+              <RunsInbox
+                runSets={runSets}
+                runs={runs}
+                query={historyQuery}
+                workspaceName={wsName}
+                expandedId={expandedRunSetId}
+                onToggle={(batchId) => setExpandedRunSetId((current) => (current === batchId ? null : batchId))}
+                onJump={(sessionId) => {
+                  onSelectSession(sessionId);
+                  setExpandedRunSetId(null);
+                  setOpenMenu(null);
                 }}
               />
               <section aria-label="Open tabs">
@@ -1314,6 +1356,90 @@ export function TopBar({
                       </button>
                     );
                   })}
+                </>
+              )}
+
+              {(onApplyPreset || onSavePreset) && (
+                <>
+                  <div className="popover-heading">Workspace presets</div>
+                  {presets.length === 0 && <div className="popover-heading">No presets saved yet</div>}
+                  {presets.map((p) => {
+                    const agent = agents.find((a) => a.id === p.agentId);
+                    const unavailable = Boolean(agent && agent.status !== 'available') || (agents.length > 0 && !agent);
+                    const label = [
+                      agent?.name || p.agentId,
+                      p.modelId ? p.modelId.split('/').pop() : null,
+                      p.effortValue || null,
+                      p.modeId,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
+                    return (
+                      <div key={p.name} className={`popover-item popover-row preset-row${unavailable ? ' preset-unavailable' : ''}`}>
+                        <button
+                          type="button"
+                          data-nav-item
+                          className="popover-item-hit"
+                          disabled={unavailable || !onApplyPreset}
+                          title={unavailable ? `Agent "${agent?.name || p.agentId}" is unavailable` : `Start a draft with ${p.name}`}
+                          onClick={() => {
+                            onApplyPreset?.(p);
+                            closeWorkspaceAfterSelect();
+                          }}
+                        >
+                          <span className="popover-item-text">
+                            <span className="popover-item-title">{p.name}</span>
+                            <span className="popover-item-sub">{unavailable ? `${label} · unavailable` : label}</span>
+                          </span>
+                        </button>
+                        {onDeletePreset && (
+                          <button
+                            type="button"
+                            className="popover-delete"
+                            data-nav-item
+                            title={`Remove preset ${p.name}`}
+                            aria-label={`Remove preset ${p.name}`}
+                            onClick={() => onDeletePreset(p.name)}
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {onSavePreset && (
+                    <div className="ws-input-row">
+                      <input
+                        className="ws-input"
+                        aria-label="Preset name"
+                        placeholder="Preset name"
+                        value={presetName}
+                        onChange={(e) => setPresetName(e.currentTarget.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && presetName.trim()) {
+                            e.preventDefault();
+                            void Promise.resolve(onSavePreset(presetName.trim())).then((ok) => {
+                              if (ok !== false) setPresetName('');
+                            });
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn-subtle"
+                        data-nav-item
+                        disabled={!presetName.trim()}
+                        title="Save the current agent, model, effort and mode for this project"
+                        onClick={() => {
+                          void Promise.resolve(onSavePreset(presetName.trim())).then((ok) => {
+                            if (ok !== false) setPresetName('');
+                          });
+                        }}
+                      >
+                        Save current
+                      </button>
+                    </div>
+                  )}
                 </>
               )}
             </div>

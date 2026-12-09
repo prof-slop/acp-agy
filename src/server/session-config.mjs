@@ -444,6 +444,7 @@ export function createSessionConfig(ctx) {
     persistPrefs = false,
     backgroundBind = false,
     callerConversationId = null,
+    reviewSource = null,
   } = {}) {
     const prefs = prefsStore.load();
     // #126: resolve against the calling conversation's workspace.
@@ -462,6 +463,7 @@ export function createSessionConfig(ctx) {
       title: title || 'New session',
       modelId: resolvedModel,
       modeId: resolvedMode,
+      ...(reviewSource ? { reviewSource } : {}),
       ...(isolateProcess ? { isolateProcess: true } : {}),
     });
 

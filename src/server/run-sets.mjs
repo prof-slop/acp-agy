@@ -3,13 +3,76 @@
 // and dedicated agent processes (#102), capped at 3 concurrent slots with an
 // atomic per-batch JSON state file for zero-token waiting via scripts/acp-wait.mjs.
 import { randomBytes, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isPathWithinRoots } from './fs-terminal.mjs';
 import { buildTurnSummary } from './turn-summary.mjs';
-import { resolveGitRepoRoot, validateBaseRef } from './worktrees.mjs';
+import { isSamePath, resolveGitRepoRoot, validateBaseRef } from './worktrees.mjs';
 
 export const MAX_RUN_SET_PARALLEL = 3;
+const MAX_RECENT_RUN_SETS = 12;
+
+// #151: a test/verification command the agent actually reported running. The
+// inbox only surfaces outcomes that exist in the transcript; absence is never
+// treated as a pass.
+const VERIFICATION_COMMAND_RE =
+  /(?:^|[\s;&|(])(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|check|lint|typecheck|build|verify|ci)\b|(?:npx\s+)?(?:jest|vitest|mocha|pytest|playwright|tsc|eslint)\b|(?:go\s+test|cargo\s+(?:test|check)|make\s+(?:test|check)|mvn\s+test|gradle\s+test)\b)/i;
+
+function clipText(value, max = 160) {
+  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+function toolCommandText(item) {
+  const raw = item?.rawInput;
+  const command =
+    typeof raw?.command === 'string'
+      ? raw.command
+      : typeof raw?.cmd === 'string'
+        ? raw.cmd
+        : typeof raw?.script === 'string'
+          ? raw.script
+          : '';
+  if (command.trim()) return command.trim();
+  return typeof item?.title === 'string' ? item.title.trim() : '';
+}
+
+export function isVerificationCommand(text) {
+  return VERIFICATION_COMMAND_RE.test(String(text || ''));
+}
+
+function verificationStatus(item) {
+  const value = String(item.status || '').toLowerCase();
+  if (value === 'failed' || value === 'error') return 'failed';
+  if (value === 'in_progress' || value === 'running' || value === 'pending') return 'running';
+  // ACP's generic completion status says the tool finished. An exit code
+  // supplies the actual outcome of the recorded verification command.
+  const exitCode = String(item.output || '').match(/(?:^|\n)\s*(?:process\s+)?exit(?:ed with)? code\s*:?\s*(-?\d+)\b/i)?.[1];
+  if (exitCode !== undefined) return Number(exitCode) === 0 ? 'passed' : 'failed';
+  return 'unknown';
+}
+
+/** Latest reported test/verification tool call, or null when none was recorded. */
+export function deriveVerificationFromTranscript(items = []) {
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i];
+    if (!item || item.kind !== 'tool') continue;
+    const command = toolCommandText(item);
+    if (!command || (!isVerificationCommand(command) && !isVerificationCommand(item.title))) continue;
+    return {
+      reported: true,
+      command: clipText(command),
+      status: verificationStatus(item),
+      ...(typeof item.ts === 'number' ? { at: item.ts } : {}),
+    };
+  }
+  return null;
+}
+
+function normalized(value) {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
 
 const SERVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const WAIT_SCRIPT_PATH = path.join(SERVER_ROOT, 'scripts', 'acp-wait.mjs');
@@ -36,6 +99,7 @@ export function createRunSets(ctx) {
   const {
     prefsStore,
     workspaceStore,
+    sessionStore,
     turnJournal,
     dataDir,
     activeTurns,
@@ -152,6 +216,7 @@ export function createRunSets(ctx) {
       maxParallel: batch.maxParallel,
       baseRef: batch.baseRef,
       cwd: batch.repoRoot,
+      ...(batch.callerConversationId ? { callerConversationId: batch.callerConversationId } : {}),
       createdAt: batch.createdAt,
       updatedAt: batch.updatedAt,
       tasks: batch.tasks.map(serializeTask),
@@ -404,6 +469,127 @@ export function createRunSets(ctx) {
     return { status: 'error', batchId: id, error: `Run-Set not found: ${id}` };
   }
 
+  function taskVerification(task) {
+    if (!task?.sessionId || typeof sessionStore?.readTranscript !== 'function') return null;
+    try {
+      return deriveVerificationFromTranscript(sessionStore.readTranscript(task.sessionId));
+    } catch {
+      return null;
+    }
+  }
+
+  function batchConversationId(batch) {
+    const direct = normalized(batch?.callerConversationId);
+    if (direct) return direct;
+    for (const task of batch?.tasks || []) {
+      const session = task?.sessionId && typeof sessionStore?.get === 'function'
+        ? sessionStore.get(task.sessionId)
+        : null;
+      const inferred = normalized(session?.conversationId);
+      if (inferred) return inferred;
+    }
+    return null;
+  }
+
+  function listFromDisk() {
+    const root = path.join(path.resolve(dataDir || prefsStore?.dataDir || process.cwd()), 'turn-journal');
+    if (!existsSync(root)) return [];
+    const out = [];
+    let dirs = [];
+    try {
+      dirs = readdirSync(root, { withFileTypes: true });
+    } catch {
+      return out;
+    }
+    for (const dirEntry of dirs) {
+      if (!dirEntry.isDirectory() || !/^\d+$/.test(dirEntry.name)) continue;
+      const dir = path.join(root, dirEntry.name);
+      let files = [];
+      try {
+        files = readdirSync(dir);
+      } catch {
+        continue;
+      }
+      for (const name of files) {
+        if (!name.startsWith('batch_') || !name.endsWith('.json')) continue;
+        const file = path.join(dir, name);
+        try {
+          const parsed = JSON.parse(readFileSync(file, 'utf8'));
+          if (!parsed || typeof parsed !== 'object' || !normalized(parsed.batchId) || !Array.isArray(parsed.tasks)) continue;
+          out.push({ ...parsed, repoRoot: normalized(parsed.repoRoot) || normalized(parsed.cwd), stateFile: file });
+        } catch {
+          // Ignore a batch file another process is replacing.
+        }
+      }
+    }
+    return out;
+  }
+
+  function inWorkspace(batch, workspaceRoots) {
+    const repoRoot = normalized(batch.repoRoot) || normalized(batch.cwd);
+    if (!repoRoot || workspaceRoots.length === 0) return false;
+    return workspaceRoots.some((root) => isSamePath(repoRoot, root) || isPathWithinRoots(repoRoot, [root]));
+  }
+
+  /**
+   * #151: bounded read-only Run-Set inbox for the History popover.
+   * Scoped by the resolved workspace and (when known) Antigravity conversation,
+   * and includes isolated worktree sessions whose parent run-set belongs to this workspace.
+   */
+  function listRunSets({ workspace = null, conversationId = null } = {}) {
+    const workspaceRoots = Array.from(
+      new Set(
+        [workspace?.cwd, ...(workspace?.workspacePaths || [])]
+          .map(normalized)
+          .filter(Boolean),
+      ),
+    );
+    const scopeConversationId = normalized(conversationId);
+    const seen = new Set();
+    const candidates = [];
+    for (const batch of batches.values()) {
+      seen.add(batch.batchId);
+      candidates.push({ batch, snapshot: buildBatchSnapshot(batch) });
+    }
+    for (const snapshot of listFromDisk()) {
+      if (seen.has(snapshot.batchId)) continue;
+      seen.add(snapshot.batchId);
+      const terminal = Boolean(snapshot.terminal);
+      candidates.push({
+        batch: snapshot,
+        snapshot: {
+          ...snapshot,
+          terminal,
+          ...(!terminal ? { waitCmd: buildWaitCmd(snapshot.stateFile, { status: snapshot.status, seq: snapshot.seq }) } : {}),
+        },
+      });
+    }
+
+    let recent = 0;
+    const runSets = candidates
+      .filter(({ batch }) => inWorkspace(batch, workspaceRoots))
+      .filter(({ batch }) => {
+        if (!scopeConversationId) return true;
+        const batchConversation = batchConversationId(batch);
+        // Unscoped run-sets (CLI / global) are workspace activity, never another pane's conversation.
+        return batchConversation === null || batchConversation === scopeConversationId;
+      })
+      .sort((a, b) => (b.snapshot.updatedAt || 0) - (a.snapshot.updatedAt || 0) ||
+        String(a.snapshot.batchId).localeCompare(String(b.snapshot.batchId)))
+      .filter(({ snapshot }) => !snapshot.terminal || recent++ < MAX_RECENT_RUN_SETS)
+      .map(({ batch, snapshot }) => ({
+        ...snapshot,
+        repoRoot: normalized(batch.repoRoot) || normalized(batch.cwd),
+        callerConversationId: batchConversationId(batch),
+        tasks: (snapshot.tasks || []).map((task) => ({
+          ...task,
+          verification: taskVerification(task),
+        })),
+      }));
+
+    return { runSets };
+  }
+
   function onTurnPermissionRequested(turn, permission) {
     const entry = turn?.turnId ? turnToTask.get(turn.turnId) : null;
     if (!entry) return;
@@ -449,6 +635,7 @@ export function createRunSets(ctx) {
   return {
     startRunSet,
     getRunSetStatus,
+    listRunSets,
     onTurnPermissionRequested,
     onTurnPermissionResolved,
     markServerExited,

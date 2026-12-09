@@ -24,12 +24,18 @@ import type {
   EffortConfig,
   PendingPermission,
   PrefsState,
+  QueueMutationResult,
   QueueState,
+  QueuedPrompt,
+  RunSetListPayload,
+  ReviewSourceLink,
   SessionRecord,
   TabAttention,
   TranscriptItem,
+  WorkspacePreset,
   WorkspaceState,
 } from './types';
+import { ReviewLinkBar } from './components/ReviewLinkBar';
 
 /** Returns a function with constant identity that always calls the latest `fn`. */
 function useStableCallback<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
@@ -124,6 +130,11 @@ export function App() {
   const [transcript, setTranscript] = useState<TranscriptItem[]>([]);
   const [pendingPermissions, setPendingPermissions] = useState<PendingPermission[]>([]);
   const [backgroundRuns, setBackgroundRuns] = useState<BackgroundRun[]>([]);
+  const runsScope = keptTabScope(workspace);
+  const runsScopeRef = useRef(runsScope);
+  runsScopeRef.current = runsScope;
+  const runRequest = useRef(0);
+  const [runActivity, setRunActivity] = useState<{ scope: string; data: RunSetListPayload } | null>(null);
   const [deferredWorkspaceCwd, setDeferredWorkspaceCwd] = useState<string | null>(null);
   const [ephemeralCwd, setEphemeralCwd] = useState<string | null>(null);
   const [ephemeralAgent, setEphemeralAgent] = useState<string | null>(null);
@@ -145,6 +156,8 @@ export function App() {
   // #99: persisted composer drafts (from bootstrap) and queued prompts per tab.
   const [drafts, setDrafts] = useState<Record<string, ComposerDraft>>({});
   const [queues, setQueues] = useState<Record<string, QueueState>>({});
+  // #151: full waiting items, fetched on demand for the open queued-prompt editor.
+  const [queueItems, setQueueItems] = useState<Record<string, QueuedPrompt[]>>({});
   // #100: unseen done/failed/permission outcomes on inactive tabs (cleared on focus).
   const [attention, setAttention] = useState<Record<string, TabAttention>>({});
   const [composerInsert, setComposerInsert] = useState<{ seq: number; text: string }>({ seq: 0, text: '' });
@@ -263,6 +276,21 @@ export function App() {
     },
     [app],
   );
+
+  // #151: bounded, server-scoped read path for the History Runs inbox. Best-effort:
+  // a transient failure must never disturb the pane or clear a usable snapshot.
+  const refreshRunSets = useCallback(async () => {
+    if (!app) return;
+    const request = ++runRequest.current;
+    try {
+      const data = await callTool<RunSetListPayload>('acp_run_set_list');
+      if (request === runRequest.current && runsScope === runsScopeRef.current && Array.isArray(data?.runSets)) {
+        setRunActivity({ scope: runsScope, data });
+      }
+    } catch {
+      // Keep the last good snapshot.
+    }
+  }, [app, callTool, runsScope]);
 
   const probeAgentCaps = useCallback(
     // #73: `force` triggers a real reconnect/restart on the server when invoked
@@ -456,6 +484,15 @@ export function App() {
       refreshBootstrap();
     }
   }, [isConnected, app, toolInitSeq, refreshBootstrap]);
+
+  // #151: refresh the Run-Set inbox when live running/permission state changes
+  // (start, approval, finish). Polls replace the arrays, so compare their ids
+  // rather than re-reading every Run-Set file on an unchanged poll.
+  const backgroundRunSignal = backgroundRuns.map((run) => `${run.sessionId}:${run.turnId}`).join('|');
+  const pendingPermissionSignal = pendingPermissions.map((permission) => permission.permissionId).join('|');
+  useEffect(() => {
+    if (bootstrapped) void refreshRunSets();
+  }, [bootstrapped, backgroundRunSignal, pendingPermissionSignal, refreshRunSets]);
 
   const applyEventBatch = useCallback(
     async (res: any): Promise<boolean> => {
@@ -853,7 +890,10 @@ export function App() {
         // #115: first prompt on a draft tab — create the real session and swap it in
         // for the draft in one step, so the tab never flickers.
         const created = await callTool<any>('acp_session_create', draftCreateArgs(draftTab, effectiveCwd));
-        target = created.session as SessionRecord;
+        // #151: keep the review provenance even if an older server omits it.
+        target = draftTab.reviewSource
+          ? { ...(created.session as SessionRecord), reviewSource: draftTab.reviewSource }
+          : (created.session as SessionRecord);
         if (draftTab.effortConfigId && draftTab.effortValue) {
           try {
             await callTool('acp_session_configure', {
@@ -941,11 +981,267 @@ export function App() {
     [callTool, drafts, setDrafts, showToast, setErrorBanner],
   );
 
+  // #151: the queued-prompt editor mutates by stable queueId. A prompt that
+  // started while the editor was open returns `item_not_found` (a non-error
+  // no-op), so we refresh the list instead of mutating the next item.
+  const applyQueueMutation = useCallback((sessionId: string, data: QueueMutationResult) => {
+    if (Array.isArray(data?.items)) {
+      setQueueItems((prev) => ({ ...prev, [sessionId]: data.items }));
+    }
+    if (!data?.queue) return;
+    const { queue } = data;
+    setQueues((prev) => {
+      if (!queue.count) {
+        if (!(sessionId in prev)) return prev;
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      }
+      return {
+        ...prev,
+        [sessionId]: {
+          count: queue.count,
+          paused: Boolean(queue.paused),
+          previews: Array.isArray(queue.previews) ? queue.previews : [],
+        },
+      };
+    });
+  }, []);
+
+  const loadQueueItems = useCallback(
+    async (sessionId: string) => {
+      try {
+        const data = await callTool<{ items?: QueuedPrompt[] }>('acp_queue_list', { sessionId });
+        if (Array.isArray(data?.items)) {
+          setQueueItems((prev) => ({ ...prev, [sessionId]: data.items as QueuedPrompt[] }));
+        }
+      } catch (err: any) {
+        setErrorBanner(err?.message || 'Failed to load queued prompts');
+      }
+    },
+    [callTool, setErrorBanner],
+  );
+
+  const handleLoadQueue = useCallback(() => {
+    const sid = activeSessionRef.current?.sessionId;
+    if (sid) void loadQueueItems(sid);
+  }, [loadQueueItems]);
+
+  const handleQueueUpdate = useCallback(
+    async (queueId: string, text: string) => {
+      const sid = activeSessionRef.current?.sessionId;
+      if (!sid) return false;
+      try {
+        const data = await callTool<QueueMutationResult>('acp_queue_update', { sessionId: sid, queueId, text });
+        if (!data.ok) {
+          if (data.reason === 'item_not_found') {
+            showToast('That queued prompt already started.');
+            void loadQueueItems(sid);
+          } else {
+            setErrorBanner(data.error || 'Failed to update queued prompt');
+          }
+          return false;
+        }
+        applyQueueMutation(sid, data);
+        return data.changed !== false;
+      } catch (err: any) {
+        setErrorBanner(err?.message || 'Failed to update queued prompt');
+        return false;
+      }
+    },
+    [applyQueueMutation, callTool, loadQueueItems, setErrorBanner, showToast],
+  );
+
+  const handleQueueMove = useCallback(
+    async (queueId: string, direction: 'earlier' | 'later') => {
+      const sid = activeSessionRef.current?.sessionId;
+      if (!sid) return false;
+      try {
+        const data = await callTool<QueueMutationResult>('acp_queue_move', { sessionId: sid, queueId, direction });
+        if (!data.ok) {
+          if (data.reason === 'item_not_found') {
+            showToast('That queued prompt already started.');
+            void loadQueueItems(sid);
+          } else {
+            setErrorBanner(data.error || 'Failed to reorder queued prompt');
+          }
+          return false;
+        }
+        applyQueueMutation(sid, data);
+        return data.changed !== false;
+      } catch (err: any) {
+        setErrorBanner(err?.message || 'Failed to reorder queued prompt');
+        return false;
+      }
+    },
+    [applyQueueMutation, callTool, loadQueueItems, setErrorBanner, showToast],
+  );
+
+  const handleQueueRemove = useCallback(
+    async (queueId: string) => {
+      const sid = activeSessionRef.current?.sessionId;
+      if (!sid) return false;
+      try {
+        const data = await callTool<QueueMutationResult>('acp_queue_remove', { sessionId: sid, queueId });
+        if (!data.ok) {
+          if (data.reason === 'item_not_found') {
+            showToast('That queued prompt already started.');
+            void loadQueueItems(sid);
+          } else {
+            setErrorBanner(data.error || 'Failed to remove queued prompt');
+          }
+          return false;
+        }
+        applyQueueMutation(sid, data);
+        showToast('Queued prompt removed');
+        return true;
+      } catch (err: any) {
+        setErrorBanner(err?.message || 'Failed to remove queued prompt');
+        return false;
+      }
+    },
+    [applyQueueMutation, callTool, loadQueueItems, setErrorBanner, showToast],
+  );
+
+  // #151: open a captured-diff review as a new local draft for the chosen agent.
+  // Nothing is created or sent until the user presses Send in the new tab.
+  const handleStageReviewInNewTab = (
+    agentId: string,
+    prompt: string,
+    source: ReviewSourceLink,
+  ) => {
+    const agent = agents.find((a) => a.id === agentId);
+    if (!agent || agent.status !== 'available') {
+      showToast(`Agent "${agent?.name || agentId}" is unavailable`);
+      return;
+    }
+    setErrorBanner(null);
+    // Drop any in-flight tab open so it cannot replace this new draft.
+    selectSeqRef.current += 1;
+    const prevId = activeSessionRef.current?.sessionId;
+    if (prevId) transcriptCacheRef.current[prevId] = transcript;
+    const sourceTitle =
+      source.sourceTitle ||
+      sessions.find((s) => s.sessionId === source.sourceSessionId)?.title ||
+      (activeSessionRef.current?.sessionId === source.sourceSessionId ? activeSessionRef.current.title : null) ||
+      (draftTabRef.current?.sessionId === source.sourceSessionId ? draftTabRef.current.title : null) ||
+      null;
+    const draft = newDraftTab({
+      agentId,
+      cwd: workspace.cwd,
+      conversationId: workspace.conversationId,
+      modelId: prefs.modelsByAgent[agentId] || null,
+      mode: prefs.mode,
+      reviewSource: { ...source, sourceTitle },
+    });
+    setDraftTab(draft);
+    setDraftActive(true);
+    activeSessionRef.current = null;
+    setActiveSession(null);
+    setTranscript([]);
+    setEphemeralAgent(null);
+    setComposerInsert((prev) => ({ seq: prev.seq + 1, text: prompt }));
+    requestComposerFocus();
+    if (!agentCaps[agentId]) void probeAgentCaps(agentId, workspace.cwd);
+    showToast('Staged review in new tab');
+  };
+
+  const updateWorkspacePresets = (res: any) => {
+    if (res?.prefs) {
+      setPrefs(res.prefs);
+      return;
+    }
+    if (Array.isArray(res?.presets)) {
+      setPrefs((prev) => ({
+        ...prev,
+        presetsByCwd: { ...(prev.presetsByCwd || {}), [workspace.cwd]: res.presets },
+      }));
+    }
+  };
+
+  const handleSaveWorkspacePreset = async (name: string): Promise<boolean> => {
+    const trimmed = name.trim();
+    if (!trimmed) return false;
+    try {
+      const preset: WorkspacePreset = {
+        name: trimmed,
+        agentId: selectedAgentId,
+        modelId: selectedModelId,
+        modeId: showingDraft && draftTab ? draftTab.modeId : prefs.mode,
+        effortConfigId: composerEffort?.configId ?? null,
+        effortValue: composerEffort?.currentValue ?? null,
+        updatedAt: Date.now(),
+      };
+      const res = await callTool<any>('acp_workspace_presets', {
+        action: 'save',
+        cwd: workspace.cwd,
+        preset,
+      });
+      updateWorkspacePresets(res);
+      showToast(`Saved preset "${trimmed}"`);
+      return true;
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to save workspace preset');
+      return false;
+    }
+  };
+
+  const handleDeleteWorkspacePreset = async (name: string) => {
+    try {
+      const res = await callTool<any>('acp_workspace_presets', {
+        action: 'delete',
+        cwd: workspace.cwd,
+        name,
+      });
+      updateWorkspacePresets(res);
+      showToast(`Removed preset "${name}"`);
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to remove workspace preset');
+    }
+  };
+
+  // #151: presets apply only to a fresh local draft; persisted defaults stay as-is.
+  const handleApplyWorkspacePreset = (preset: WorkspacePreset) => {
+    const agent = agents.find((a) => a.id === preset.agentId);
+    if (!agent || agent.status !== 'available') {
+      showToast(`Agent "${agent?.name || preset.agentId}" is unavailable`);
+      return;
+    }
+    setErrorBanner(null);
+    selectSeqRef.current += 1;
+    const prevId = activeSessionRef.current?.sessionId;
+    if (prevId) transcriptCacheRef.current[prevId] = transcript;
+    const draft = newDraftTab({
+      agentId: preset.agentId,
+      cwd: workspace.cwd,
+      conversationId: workspace.conversationId,
+      modelId: preset.modelId ?? prefs.modelsByAgent[preset.agentId] ?? null,
+      mode: preset.modeId || prefs.mode,
+      effortConfigId: preset.effortConfigId ?? null,
+      effortValue: preset.effortValue ?? null,
+    });
+    setDraftTab(draft);
+    setDraftActive(true);
+    activeSessionRef.current = null;
+    setActiveSession(null);
+    setTranscript([]);
+    setEphemeralAgent(null);
+    requestComposerFocus();
+    if (!agentCaps[preset.agentId]) void probeAgentCaps(preset.agentId, workspace.cwd);
+    showToast(`Preset "${preset.name}" ready`);
+  };
+
   const handleClearQueue = useCallback(async () => {
     const sid = activeSessionRef.current?.sessionId;
     if (!sid) return;
     try {
       await callTool('acp_queue_clear', { sessionId: sid });
+      setQueueItems((prev) => {
+        if (!(sid in prev)) return prev;
+        const next = { ...prev };
+        delete next[sid];
+        return next;
+      });
     } catch (err: any) {
       setErrorBanner(err?.message || 'Failed to clear queue');
     }
@@ -1145,6 +1441,25 @@ export function App() {
   const effectiveCwd = ephemeralCwd || workspace.cwd;
   // #115: the draft tab is on screen only while no real session is active.
   const showingDraft = Boolean(draftTab && draftActive && !activeSession);
+  // #151: show the captured review provenance for a review draft or materialized tab.
+  const activeReviewSource = (showingDraft ? draftTab?.reviewSource : activeSession?.reviewSource) || null;
+  const reviewSourceTitle = activeReviewSource
+    ? activeReviewSource.sourceTitle ||
+      sessions.find((s) => s.sessionId === activeReviewSource.sourceSessionId)?.title ||
+      activeReviewSource.sourceSessionId
+    : '';
+  const reviewSourceAvailable = Boolean(
+    activeReviewSource && sessions.some((s) => s.sessionId === activeReviewSource.sourceSessionId),
+  );
+  const workspacePresets = prefs.presetsByCwd?.[workspace.cwd] || [];
+  const handleOpenReviewSource = () => {
+    if (!activeReviewSource) return;
+    if (!reviewSourceAvailable) {
+      showToast('Source session is no longer available');
+      return;
+    }
+    void handleSelectSession(activeReviewSource.sourceSessionId);
+  };
   // #123: on a blank session in a directory that already has prior sessions,
   // default to the agent last used in that directory (if available).
   const directoryAgentId =
@@ -1240,6 +1555,9 @@ export function App() {
         activeSession={activeSession || (showingDraft ? draftTab : null)}
         workspace={workspace}
         backgroundRuns={backgroundRuns}
+        runSets={runActivity?.scope === runsScope ? runActivity.data.runSets : undefined}
+        runs={runActivity?.scope === runsScope ? runActivity.data.runs : undefined}
+        onRefreshRuns={refreshRunSets}
         attention={tabAttention}
         onSelectSession={handleSelectSession}
         onNewSession={handleNewSession}
@@ -1249,6 +1567,11 @@ export function App() {
         onPinWorkspace={handlePinWorkspace}
         onSwitchWorkspace={handleSwitchWorkspace}
         onFollowActiveWorkspace={handleFollowActiveWorkspace}
+        presets={workspacePresets}
+        agents={agents}
+        onApplyPreset={handleApplyWorkspacePreset}
+        onSavePreset={handleSaveWorkspacePreset}
+        onDeletePreset={handleDeleteWorkspacePreset}
       />
 
       <StatusStrip
@@ -1324,6 +1647,15 @@ export function App() {
         onJumpToSession={handleSelectSession}
       />
 
+      {activeReviewSource && (
+        <ReviewLinkBar
+          source={activeReviewSource}
+          sourceTitle={reviewSourceTitle}
+          sourceAvailable={reviewSourceAvailable}
+          onOpenSource={handleOpenReviewSource}
+        />
+      )}
+
       <Composer
         agents={agents}
         selectedAgentId={selectedAgentId}
@@ -1349,6 +1681,11 @@ export function App() {
         drafts={drafts}
         onDraftChange={handleDraftChange}
         queue={activeSession ? queues[activeSession.sessionId] || null : null}
+        queueItems={activeSession ? queueItems[activeSession.sessionId] ?? null : null}
+        onLoadQueue={handleLoadQueue}
+        onQueueUpdate={handleQueueUpdate}
+        onQueueMove={handleQueueMove}
+        onQueueRemove={handleQueueRemove}
         onClearQueue={handleClearQueue}
         onResumeQueue={handleResumeQueue}
         hasMessages={transcript.length > 0}
@@ -1360,6 +1697,7 @@ export function App() {
         onFetchChangeset={workspace.cwd ? handleFetchChangeset : undefined}
         onSendToGemini={handleSendToGemini}
         onStageReviewToTab={handleStageReviewToTab}
+        onStageReviewInNewTab={handleStageReviewInNewTab}
         onCopyText={handleCopyText}
         onOpenFile={handleOpenFile}
       />

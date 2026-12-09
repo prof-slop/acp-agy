@@ -690,6 +690,76 @@ export function createDelegation(ctx) {
     return { ok: true, queue: promptQueue.state(sessionId) };
   }
 
+  // #151: the queued-prompt editor reads full items on demand (bootstrap and
+  // `session/queue` events stay compact). A missing session is a hard error.
+  function getQueueDetails(sessionId) {
+    if (!sessionStore.get(sessionId)) {
+      return { ok: false, error: `Session not found: ${sessionId}`, queue: promptQueue.state(sessionId), items: [] };
+    }
+    return { ok: true, queue: promptQueue.state(sessionId), items: promptQueue.details(sessionId).items };
+  }
+
+  /**
+   * #151: normalize a prompt-queue mutation into the app-only tool contract.
+   * `item_not_found` is deliberately a non-error result: the item started
+   * between the editor loading it and the user acting, so the UI refreshes the
+   * list instead of showing a scary banner. Bad input remains an error.
+   */
+  function queueMutationResult(sessionId, result) {
+    const queue = promptQueue.state(sessionId);
+    const items = promptQueue.details(sessionId).items;
+    if (result.ok) {
+      return {
+        ok: true,
+        changed: result.changed !== false,
+        ...(result.reason ? { reason: result.reason } : {}),
+        queue,
+        items,
+        ...(result.item ? { item: result.item } : {}),
+      };
+    }
+    const reason = result.reason || 'invalid';
+    const error =
+      reason === 'item_not_found'
+        ? 'That queued prompt is no longer waiting (it may have started).'
+        : reason === 'invalid_text'
+          ? 'Queued prompt text cannot be empty.'
+          : reason === 'invalid_direction'
+            ? 'Direction must be "earlier" or "later".'
+            : 'The queued prompt could not be updated.';
+    return { ok: false, reason, error, queue, items };
+  }
+
+  function updateQueueItem({ sessionId, queueId, text } = {}) {
+    if (!sessionStore.get(sessionId)) {
+      return { ok: false, reason: 'session_not_found', error: `Session not found: ${sessionId}`, queue: promptQueue.state(sessionId), items: [] };
+    }
+    if (!queueId) {
+      return { ok: false, reason: 'invalid_queue_id', error: 'queueId is required.', queue: promptQueue.state(sessionId), items: promptQueue.details(sessionId).items };
+    }
+    return queueMutationResult(sessionId, promptQueue.update(sessionId, queueId, text));
+  }
+
+  function moveQueueItem({ sessionId, queueId, direction } = {}) {
+    if (!sessionStore.get(sessionId)) {
+      return { ok: false, reason: 'session_not_found', error: `Session not found: ${sessionId}`, queue: promptQueue.state(sessionId), items: [] };
+    }
+    if (!queueId) {
+      return { ok: false, reason: 'invalid_queue_id', error: 'queueId is required.', queue: promptQueue.state(sessionId), items: promptQueue.details(sessionId).items };
+    }
+    return queueMutationResult(sessionId, promptQueue.move(sessionId, queueId, direction));
+  }
+
+  function removeQueueItem({ sessionId, queueId } = {}) {
+    if (!sessionStore.get(sessionId)) {
+      return { ok: false, reason: 'session_not_found', error: `Session not found: ${sessionId}`, queue: promptQueue.state(sessionId), items: [] };
+    }
+    if (!queueId) {
+      return { ok: false, reason: 'invalid_queue_id', error: 'queueId is required.', queue: promptQueue.state(sessionId), items: promptQueue.details(sessionId).items };
+    }
+    return queueMutationResult(sessionId, promptQueue.remove(sessionId, queueId));
+  }
+
   async function waitForTurn({ sessionId, turnId, waitSec = 45, onProgress } = {}) {
     const turn = activeTurns.get(sessionId);
     if (turn && (!turnId || turn.turnId === turnId)) {
@@ -777,6 +847,10 @@ export function createDelegation(ctx) {
     saveDraft,
     resumeQueue,
     clearQueue,
+    getQueueDetails,
+    updateQueueItem,
+    moveQueueItem,
+    removeQueueItem,
     sendUserPrompt,
     cancelTurn,
     waitOnTurn,

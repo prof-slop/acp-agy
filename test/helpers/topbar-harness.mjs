@@ -43,6 +43,7 @@ export async function mountTopBarHarness(initialProps) {
     stdin: {
       contents: `
         export * from './components/TopBar';
+        export * from './components/RunsInbox';
         export { __setHarness } from 'react';
       `,
       resolveDir: path.resolve('src/ui'),

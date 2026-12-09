@@ -63,6 +63,17 @@ export interface WorkspaceState {
   conversationKnown?: boolean;
 }
 
+/** #151: a named agent/model/effort/mode configuration scoped to one project. */
+export interface WorkspacePreset {
+  name: string;
+  agentId: string;
+  modelId: string | null;
+  modeId: string;
+  effortConfigId?: string | null;
+  effortValue?: string | null;
+  updatedAt?: number;
+}
+
 export interface PrefsState {
   agent: string;
   mode: string;
@@ -70,6 +81,8 @@ export interface PrefsState {
   effortByKey?: Record<string, string>;
   cwd: string | null;
   pinnedCwd: string | null;
+  /** #151: presets keyed by absolute project cwd; global defaults stay untouched. */
+  presetsByCwd?: Record<string, WorkspacePreset[]>;
 }
 
 /** #87: one subscription rate-limit window reported by Claude Code or Codex. */
@@ -100,6 +113,19 @@ export interface SessionUsage {
   rateLimits?: SessionRateLimits | null;
 }
 
+/** #151: compact provenance for a review tab opened from a captured diff. */
+export interface ReviewSourceLink {
+  sourceSessionId: string;
+  sourceTitle?: string | null;
+  snapshotId: string;
+  capturedAt: number;
+  branch?: string | null;
+  files?: number;
+  added?: number;
+  removed?: number;
+  truncated?: boolean;
+}
+
 export interface SessionRecord {
   sessionId: string;
   acpSessionId: string | null;
@@ -112,6 +138,8 @@ export interface SessionRecord {
   effortConfigId?: string | null;
   effortValue?: string | null;
   usage?: SessionUsage | null;
+  /** #151: source session + captured diff snapshot this review tab belongs to. */
+  reviewSource?: ReviewSourceLink | null;
   createdAt: number;
   updatedAt: number;
   source?: 'headless' | string;
@@ -204,6 +232,31 @@ export interface QueueState {
   previews: string[];
 }
 
+/** #151: one waiting prompt shown in the queued-prompt editor (`acp_queue_list`). */
+export interface QueuedPrompt {
+  /** Stable identity; edit/move/remove must target this, never an index. */
+  queueId: string;
+  text: string;
+  files?: string[];
+  source?: string;
+  mode?: string | null;
+  modelId?: string | null;
+  effort?: string | null;
+  queuedAt?: number;
+  editedAt?: number;
+}
+
+/** #151: app-only queue mutation result. `changed:false` is a documented no-op. */
+export interface QueueMutationResult {
+  ok: boolean;
+  changed?: boolean;
+  reason?: string;
+  error?: string;
+  queue: QueueState;
+  items: QueuedPrompt[];
+  item?: QueuedPrompt;
+}
+
 /** #103: one changed or untracked file in a Git-derived session change set. */
 export interface GitChangesetFile {
   path: string;
@@ -224,6 +277,81 @@ export interface GitChangeset {
   totalRemoved: number;
   patch: string;
   truncated: boolean;
+}
+
+/** #151: one recorded test/verification tool call, derived from the task transcript. */
+export interface RunSetVerification {
+  reported: boolean;
+  command: string | null;
+  status: 'passed' | 'failed' | 'running' | 'unknown';
+  at?: number | null;
+}
+
+/** #151: bounded task summary fields reused from the server turn summary. */
+export interface RunSetTaskSummary {
+  filesTouched?: Array<{ path: string; added?: number; removed?: number }>;
+  gitChangeset?: {
+    branch?: string | null;
+    files?: GitChangesetFile[];
+    totalAdded?: number;
+    totalRemoved?: number;
+    filesTruncated?: number;
+  };
+  lastAssistantExcerpt?: string;
+  toolFailures?: { count: number; labels: string[] };
+  pendingPermission?: { id?: string; title?: string; kind?: string; detail?: string; blocked?: string };
+}
+
+/** #151: one isolated task in a parallel Run-Set. */
+export interface RunSetTask {
+  index: number;
+  taskId: string;
+  title: string;
+  sessionId: string | null;
+  turnId: string | null;
+  agent: string;
+  model: string | null;
+  effort?: string | null;
+  mode: string;
+  branch: string | null;
+  worktreePath: string | null;
+  status: string;
+  summary?: RunSetTaskSummary | null;
+  pendingPermission?: { id?: string; title?: string; kind?: string; blocked?: string } | null;
+  error?: string | null;
+  /** #151: null when no test/verification command was recorded (never an implicit pass). */
+  verification?: RunSetVerification | null;
+}
+
+/** #151: read-only Run-Set snapshot for the History inbox/dashboard. */
+export interface RunSetSummary {
+  batchId: string;
+  status: string;
+  terminal: boolean;
+  seq?: number;
+  maxParallel: number;
+  baseRef: string;
+  cwd: string;
+  repoRoot?: string | null;
+  stateFile?: string;
+  createdAt: number;
+  updatedAt: number;
+  callerConversationId?: string | null;
+  tasks: RunSetTask[];
+}
+
+export interface RunSetListPayload {
+  runSets: RunSetSummary[];
+  runs: RunActivity[];
+}
+
+export interface RunActivity {
+  sessionId: string;
+  agentId: string;
+  title: string;
+  status: string;
+  updatedAt: number;
+  permissionTitle?: string;
 }
 
 export interface BootstrapPayload {

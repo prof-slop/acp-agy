@@ -9,6 +9,8 @@ import type {
   EffortConfig,
   GitChangeset,
   QueueState,
+  QueuedPrompt,
+  ReviewSourceLink,
   SessionRecord,
   SessionUsage,
   SlashCommand,
@@ -54,6 +56,14 @@ interface ComposerProps {
   queue?: QueueState | null;
   onClearQueue?: () => void;
   onResumeQueue?: () => void;
+  /** #151: full waiting items for the active tab; null until the editor loads them. */
+  queueItems?: QueuedPrompt[] | null;
+  /** #151: refresh the item list (opening the editor, or after a queue event). */
+  onLoadQueue?: () => void;
+  /** #151: edit by stable queueId; resolves true when the server accepted the change. */
+  onQueueUpdate?: (queueId: string, text: string) => Promise<boolean>;
+  onQueueMove?: (queueId: string, direction: 'earlier' | 'later') => Promise<boolean>;
+  onQueueRemove?: (queueId: string) => Promise<boolean>;
   /** #106: workspace changes drawer props. */
   sessionKey?: string | null;
   canSendToHost?: boolean;
@@ -62,6 +72,7 @@ interface ComposerProps {
   onFetchChangeset?: () => Promise<GitChangeset>;
   onSendToGemini?: (text: string) => void;
   onStageReviewToTab?: (sessionId: string, prompt: string) => void;
+  onStageReviewInNewTab?: (agentId: string, prompt: string, source: ReviewSourceLink) => void;
   onCopyText?: (text: string) => void;
   onOpenFile?: (filePath: string) => void;
 }
@@ -230,6 +241,11 @@ export function Composer({
   queue = null,
   onClearQueue,
   onResumeQueue,
+  queueItems = null,
+  onLoadQueue,
+  onQueueUpdate,
+  onQueueMove,
+  onQueueRemove,
   sessionKey = null,
   canSendToHost = false,
   canOpenFiles = false,
@@ -237,6 +253,7 @@ export function Composer({
   onFetchChangeset,
   onSendToGemini,
   onStageReviewToTab,
+  onStageReviewInNewTab,
   onCopyText,
   onOpenFile,
 }: ComposerProps) {
@@ -310,6 +327,88 @@ export function Composer({
   }, [text, attachedFiles]);
 
   useEffect(() => () => flushDraftSave(), []);
+
+  // #151: inline queued-prompt editor. Edits are local until Save so a
+  // background queue event cannot clobber half-typed text; every mutation
+  // targets the item's stable queueId, never its position.
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [queueEdits, setQueueEdits] = useState<Record<string, string>>({});
+  const [queuePendingId, setQueuePendingId] = useState<string | null>(null);
+  const onLoadQueueRef = useRef(onLoadQueue);
+  onLoadQueueRef.current = onLoadQueue;
+
+  useEffect(() => {
+    setQueueOpen(false);
+    setQueueEdits({});
+    setQueuePendingId(null);
+  }, [sessionId]);
+
+  // Refresh whenever the queue count/paused flag moves while the editor is open
+  // (e.g. the head prompt started); stale ids then resolve to a server no-op.
+  useEffect(() => {
+    if (!queue || queue.count === 0) {
+      setQueueOpen(false);
+      return;
+    }
+    if (queueOpen) onLoadQueueRef.current?.();
+  }, [queueOpen, queue?.count, queue?.paused]);
+
+  // Drop edit buffers for items that left the queue without echoing a reload.
+  useEffect(() => {
+    if (!queueItems) return;
+    setQueueEdits((prev) => {
+      const ids = new Set(queueItems.map((item) => item.queueId));
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const [id, value] of Object.entries(prev)) {
+        if (ids.has(id)) next[id] = value;
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [queueItems]);
+
+  const queueValue = (item: QueuedPrompt) => queueEdits[item.queueId] ?? item.text;
+  const toggleQueueEditor = () => {
+    setQueueOpen((open) => !open);
+  };
+  const saveQueueItem = async (item: QueuedPrompt) => {
+    if (!onQueueUpdate) return;
+    const value = queueValue(item);
+    if (!value.trim() || value === item.text) return;
+    setQueuePendingId(item.queueId);
+    try {
+      const ok = await onQueueUpdate(item.queueId, value);
+      if (ok) {
+        setQueueEdits((prev) => {
+          if (!(item.queueId in prev)) return prev;
+          const next = { ...prev };
+          delete next[item.queueId];
+          return next;
+        });
+      }
+    } finally {
+      setQueuePendingId(null);
+    }
+  };
+  const moveQueueItem = async (item: QueuedPrompt, direction: 'earlier' | 'later') => {
+    if (!onQueueMove) return;
+    setQueuePendingId(item.queueId);
+    try {
+      await onQueueMove(item.queueId, direction);
+    } finally {
+      setQueuePendingId(null);
+    }
+  };
+  const removeQueueItem = async (item: QueuedPrompt) => {
+    if (!onQueueRemove) return;
+    setQueuePendingId(item.queueId);
+    try {
+      await onQueueRemove(item.queueId);
+    } finally {
+      setQueuePendingId(null);
+    }
+  };
 
   const [openMenu, setOpenMenu] = useState<'agent' | 'model' | 'effort' | 'mode' | 'usage' | null>(null);
   const [acKind, setAcKind] = useState<'file' | 'command' | null>(null);
@@ -551,6 +650,15 @@ export function Composer({
             <span className="queue-chip-label">
               {queue.count} queued{queue.paused ? ' · paused' : ''}
             </span>
+            <button
+              type="button"
+              className="queue-chip-btn queue-chip-toggle"
+              aria-expanded={queueOpen}
+              aria-controls="queued-prompt-editor"
+              onClick={toggleQueueEditor}
+            >
+              {queueOpen ? 'Close' : 'Edit'}
+            </button>
             {queue.paused && onResumeQueue && (
               <button type="button" className="queue-chip-btn" onClick={onResumeQueue}>
                 Resume
@@ -562,6 +670,96 @@ export function Composer({
               </button>
             )}
           </div>
+        </div>
+      )}
+      {queue && queue.count > 0 && queueOpen && (
+        <div id="queued-prompt-editor" className="queue-editor" role="region" aria-label="Queued prompts">
+          <div className="queue-editor-head">
+            <span className="queue-editor-heading">Queued prompts</span>
+            <span className="queue-editor-hint">
+              {queue.paused ? 'Paused — Resume to run these' : 'FIFO — runs after the current turn'}
+            </span>
+          </div>
+          {queueItems === null ? (
+            <div className="queue-editor-empty" role="status">
+              Loading queued prompts…
+            </div>
+          ) : queueItems.length === 0 ? (
+            <div className="queue-editor-empty" role="status">
+              Queue is starting; waiting for the list to refresh…
+            </div>
+          ) : (
+            <ul className="queue-editor-list">
+              {queueItems.map((item, index) => {
+                const value = queueValue(item);
+                const pending = queuePendingId === item.queueId;
+                const attachmentCount = item.files?.length || 0;
+                return (
+                  <li key={item.queueId} className="queue-editor-item">
+                    <div className="queue-editor-meta">
+                      <span className="queue-editor-index">#{index + 1}</span>
+                      {item.mode && <span className="queue-editor-badge">{item.mode}</span>}
+                      {item.modelId && <span className="queue-editor-badge">{item.modelId}</span>}
+                      {item.effort && <span className="queue-editor-badge">{item.effort}</span>}
+                      {attachmentCount > 0 && (
+                        <span>
+                          {attachmentCount} attachment{attachmentCount === 1 ? '' : 's'}
+                        </span>
+                      )}
+                      {item.source === 'gemini' && <span className="queue-editor-badge">delegated</span>}
+                    </div>
+                    <textarea
+                      className="queue-editor-input"
+                      rows={2}
+                      aria-label={`Queued prompt ${index + 1} text`}
+                      value={value}
+                      onChange={(e) =>
+                        setQueueEdits((prev) => ({ ...prev, [item.queueId]: e.target.value }))
+                      }
+                    />
+                    <div className="queue-editor-actions">
+                      <button
+                        type="button"
+                        className="queue-chip-btn queue-editor-btn"
+                        aria-label={`Save queued prompt ${index + 1}`}
+                        disabled={pending || !value.trim() || value === item.text}
+                        onClick={() => void saveQueueItem(item)}
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        className="queue-chip-btn queue-editor-btn"
+                        aria-label={`Move queued prompt ${index + 1} earlier`}
+                        disabled={pending || index === 0}
+                        onClick={() => void moveQueueItem(item, 'earlier')}
+                      >
+                        Earlier
+                      </button>
+                      <button
+                        type="button"
+                        className="queue-chip-btn queue-editor-btn"
+                        aria-label={`Move queued prompt ${index + 1} later`}
+                        disabled={pending || index === queueItems.length - 1}
+                        onClick={() => void moveQueueItem(item, 'later')}
+                      >
+                        Later
+                      </button>
+                      <button
+                        type="button"
+                        className="queue-chip-btn queue-editor-btn"
+                        aria-label={`Remove queued prompt ${index + 1}`}
+                        disabled={pending}
+                        onClick={() => void removeQueueItem(item)}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </div>
       )}
       {autocompleteOpen && (
@@ -987,9 +1185,11 @@ export function Composer({
               canSendToHost={canSendToHost}
               canOpenFiles={canOpenFiles}
               siblingSessions={siblingSessions}
+              reviewAgents={agents}
               onFetchChangeset={onFetchChangeset}
               onSendToGemini={onSendToGemini}
               onStageReviewToTab={onStageReviewToTab}
+              onStageReviewInNewTab={onStageReviewInNewTab}
               onCopyText={onCopyText}
               onOpenFile={onOpenFile}
             />
