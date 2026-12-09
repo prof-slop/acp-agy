@@ -275,6 +275,9 @@ test('delegatePrompt returns running after bounded waitSec and waitForTurn finis
     const deltas = polledAll.events.filter((e) => e.type === 'session/delta' && e.payload.kind === 'assistant');
     assert.ok(deltas.length >= 2, 'Expected session/delta events during multi-chunk stream');
     assert.ok(deltas.every((e) => typeof e.payload.delta === 'string' && e.payload.delta.length < 30));
+    // #135: deltas carry the turn's model so the live label matches the final one.
+    assert.ok(final.model, 'the mock turn reports a model');
+    assert.ok(deltas.every((e) => e.payload.modelId === final.model), 'assistant deltas must carry the turn model');
   } finally {
     ctx.cleanup();
   }

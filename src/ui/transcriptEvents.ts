@@ -35,7 +35,7 @@ export function applyTranscriptEvents(
     if (evt.type === 'session/delta' && evt.payload?.id) {
       if (evt.payload.sessionId !== activeSessionId) continue;
       ensureWorkingCopy();
-      const { id, turnId, kind, agentId, delta, durationMs, streaming } = evt.payload;
+      const { id, turnId, kind, agentId, modelId, delta, durationMs, streaming } = evt.payload;
       const idx = indexById!.get(id);
       if (idx !== undefined) {
         const cur = next![idx];
@@ -43,6 +43,7 @@ export function applyTranscriptEvents(
           ...cur,
           text: `${cur.text || ''}${delta || ''}`,
           ...(durationMs !== undefined ? { durationMs } : {}),
+          ...(modelId && !cur.modelId ? { modelId } : {}),
           streaming: Boolean(streaming),
         };
       } else {
@@ -51,6 +52,7 @@ export function applyTranscriptEvents(
           turnId,
           kind,
           agentId,
+          ...(modelId ? { modelId } : {}),
           text: String(delta || ''),
           durationMs,
           streaming: Boolean(streaming),

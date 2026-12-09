@@ -208,3 +208,15 @@ test('sessionEventReducer coalesces batched transcript updates via applyTranscri
     'the batch must be reduced before the transcript is applied',
   );
 });
+
+test('streaming assistant deltas carry the turn model so the label never flips (#135)', async () => {
+  const { applyTranscriptEvents } = await loadTranscriptEventsModule();
+  const events = [
+    { type: 'session/delta', payload: { sessionId: 's1', id: 'a1', turnId: 't1', kind: 'assistant', agentId: 'mock', modelId: 'mock-sonnet', delta: 'chunk-0 ', streaming: true } },
+    { type: 'session/delta', payload: { sessionId: 's1', id: 'a1', turnId: 't1', kind: 'assistant', agentId: 'mock', modelId: 'mock-sonnet', delta: 'chunk-1', streaming: true } },
+  ];
+  const next = applyTranscriptEvents([], events, 's1');
+  assert.equal(next.length, 1);
+  assert.equal(next[0].modelId, 'mock-sonnet', 'a streaming reply knows its model before the turn ends');
+  assert.equal(next[0].text, 'chunk-0 chunk-1');
+});

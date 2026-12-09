@@ -480,6 +480,8 @@ export function createTurnStream({
             text: stream.currentAssistantText,
             streaming: true,
             startedAt: stream.startedAt,
+            // #135: the model is known up front, so the live label matches the final one.
+            ...(stream.modelId ? { modelId: stream.modelId } : {}),
           },
           { flush: false, touchIndex: false },
         );
@@ -489,6 +491,7 @@ export function createTurnStream({
           turnId: stream.turnId,
           kind: 'assistant',
           agentId,
+          ...(stream.modelId ? { modelId: stream.modelId } : {}),
           delta,
           streaming: true,
         });
