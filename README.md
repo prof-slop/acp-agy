@@ -61,7 +61,7 @@ You can run any configured ACP agent from the shell or via Antigravity `run_comm
 
 ### Session lifecycle
 
-Deleting a session from the top bar asks for confirmation and propagates the removal to the ACP agent. When the agent advertises `session/delete` (such as OpenCode or Claude Code), the plugin deletes the session from the agent's store permanently. Otherwise, it falls back to `session/close` if advertised, or removes local history with a warning if neither capability is supported. You can also pass `localOnly: true` to `acp_session_delete` to keep the agent-side session. On server shutdown, the server closes bound ACP sessions via `session/close` before terminating agent processes.
+The **×** on a tab only closes the tab; the session stays in **History** and reopens from there. Deleting a session from **History** asks for confirmation and propagates the removal to the ACP agent. When the agent advertises `session/delete` (such as OpenCode or Claude Code), the plugin deletes the session from the agent's store permanently. Otherwise, it falls back to `session/close` if advertised, or removes local history with a warning if neither capability is supported. You can also pass `localOnly: true` to `acp_session_delete` to keep the agent-side session. On server shutdown, the server closes bound ACP sessions via `session/close` before terminating agent processes.
 
 ## Prerequisites
 
