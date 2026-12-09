@@ -432,6 +432,11 @@ button:disabled {
   flex: 1;
 }
 
+/* #138: center the fallback dot in the 1em + 0.45em provider-icon slot so labels align. */
+.composer-popover .popover-item-main > .dot {
+  margin: 0 calc(0.95em - 3px) 0 calc(0.5em - 3px);
+}
+
 .popover-item-title-row {
   display: inline-flex;
   align-items: center;
