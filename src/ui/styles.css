@@ -1368,12 +1368,14 @@ button:disabled {
   align-items: center;
   gap: 2px;
   opacity: 0;
+  pointer-events: none; /* #147: hidden chips must not swallow clicks on the row below */
   transition: opacity 0.12s ease;
 }
 
 .assistant-block:hover .hover-actions,
 .assistant-block:focus-within .hover-actions {
   opacity: 1;
+  pointer-events: auto;
 }
 
 /* #110/#146: the chips (4px offset + 22px tall) overlay the gap below a reply. When another
@@ -1385,6 +1387,33 @@ button:disabled {
 }
 .assistant-block:has(.hover-actions):has(+ .user-row) {
   margin-bottom: 12px;
+}
+
+/* #147: your prompts get the same hover row (time since sent + Copy) under the bubble.
+   Same 4px offset + 22px chips as a reply, so the row that follows reserves the same room. */
+.user-row { position: relative; }
+.user-row:hover .hover-actions,
+.user-row:focus-within .hover-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.user-row:has(.hover-actions):has(+ *) {
+  margin-bottom: 24px;
+}
+/* A thought row's text sits 14px down its 32px hit area, so the chips can use that blank
+   top: 7px gap + 10px + 14px = 31px to the text, clearing the 26px chips by 5px. */
+.user-row:has(.hover-actions):has(+ .thought-card) {
+  margin-bottom: 10px;
+}
+
+.action-time {
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 22px;
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: default;
 }
 
 /* #146: quiet, borderless buttons in the same family as the composer pills. */

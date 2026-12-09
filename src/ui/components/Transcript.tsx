@@ -3,7 +3,7 @@ import type { StarterChip } from '../starterChips';
 import { friendlyTurnError } from '../agentErrors';
 import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
 import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS, moreLines } from '../truncate';
-import { clampToolTitle, toolDisplayTitle, formatToolDuration, isToolRunning, liveTurnAttribution, normalizeToolKind, sessionMetaLabel, splitToolTitle, toolGroupSummary, thoughtPreview, toolKindGlyph, turnAttribution } from '../toolFormat';
+import { clampToolTitle, toolDisplayTitle, formatTimeAgo, formatToolDuration, isToolRunning, liveTurnAttribution, normalizeToolKind, sessionMetaLabel, splitToolTitle, toolGroupSummary, thoughtPreview, toolKindGlyph, turnAttribution } from '../toolFormat';
 import type { AgentModel, GitChangeset, PlanEntry, SessionRecord, TranscriptItem } from '../types';
 
 interface TranscriptProps {
@@ -322,9 +322,13 @@ export const ToolGroupBlock = memo(function ToolGroupBlock({
   );
 });
 
-const UserRow = memo(function UserRow({ item }: { item: TranscriptItem }) {
+const UserRow = memo(function UserRow({ item, onCopyText }: { item: TranscriptItem; onCopyText: (text: string) => void }) {
+  // #147: "time since prompt" is only seen on hover, so refresh it then instead of ticking a timer per row.
+  const [now, setNow] = useState(() => Date.now());
+  const refresh = () => setNow(Date.now());
+  const sentAt = typeof item.ts === 'number' ? new Date(item.ts) : null;
   return (
-    <div className="user-row">
+    <div className="user-row" onMouseEnter={refresh} onFocus={refresh}>
       <div className="user-bubble">
         {item.source === 'gemini' && <div className="delegated-pill">✦ Delegated by Gemini</div>}
         <div>{item.text}</div>
@@ -336,6 +340,19 @@ const UserRow = memo(function UserRow({ item }: { item: TranscriptItem }) {
           </div>
         )}
       </div>
+      {item.text && (
+        <div className="hover-actions hover-actions--user">
+          {sentAt && (
+            <time className="action-time" dateTime={sentAt.toISOString()} title={sentAt.toLocaleString()}>
+              {formatTimeAgo(sentAt.getTime(), now)}
+            </time>
+          )}
+          <button type="button" className="action-chip" onClick={() => onCopyText(item.text || '')}>
+            <ActionIcon d={COPY_ICON} />
+            Copy
+          </button>
+        </div>
+      )}
     </div>
   );
 });
@@ -700,7 +717,7 @@ const AssistantRow = memo(function AssistantRow({
             </button>
           )}
           <button type="button" className="action-chip" onClick={() => onCopyText(item.text || '')}>
-            <ActionIcon d="M6 6h6.5v6.5H6zM10 6V3.5H3.5V10H6" />
+            <ActionIcon d={COPY_ICON} />
             Copy
           </button>
         </div>
@@ -708,6 +725,8 @@ const AssistantRow = memo(function AssistantRow({
     </div>
   );
 });
+
+const COPY_ICON = 'M6 6h6.5v6.5H6zM10 6V3.5H3.5V10H6';
 
 /** #146: one stroke weight for every reply action so the icons read as a set. */
 function ActionIcon({ d }: { d: string }) {
@@ -1104,7 +1123,7 @@ export function Transcript({
           }
 
           const item = block.item;
-          if (item.kind === 'user') return <UserRow key={item.id} item={item} />;
+          if (item.kind === 'user') return <UserRow key={item.id} item={item} onCopyText={onCopyText} />;
           if (item.kind === 'thought') return <ThoughtRow key={item.id} item={item} />;
           if (item.kind === 'plan') return <PlanRow key={item.id} item={item} />;
           if (item.kind === 'permission') return <PermissionRecordRow key={item.id} item={item} />;

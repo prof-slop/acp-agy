@@ -30,5 +30,5 @@ test('reply actions are quiet borderless buttons with one icon set (#146)', () =
   assert.match(chip, /background:\s*transparent/);
   assert.match(chip, /height:\s*22px/);
   assert.doesNotMatch(transcriptSrc, /↗ Send to Gemini|\+ Attach/, 'text glyphs replaced by icons');
-  assert.equal((transcriptSrc.match(/<ActionIcon d=/g) || []).length, 3, 'send, attach and copy each get an icon');
+  assert.ok((transcriptSrc.match(/<ActionIcon d=/g) || []).length >= 3, 'send, attach and copy each get an icon');
 });
