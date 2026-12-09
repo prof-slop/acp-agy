@@ -1166,7 +1166,9 @@ export function App() {
       const preset: WorkspacePreset = {
         name: trimmed,
         agentId: selectedAgentId,
-        modelId: selectedModelId,
+        // #152: capture the model the composer is displaying (its first
+        // model when nothing was explicitly picked), not just the selection.
+        modelId: selectedModelId || composerModels[0]?.id || null,
         modeId: showingDraft && draftTab ? draftTab.modeId : prefs.mode,
         effortConfigId: composerEffort?.configId ?? null,
         effortValue: composerEffort?.currentValue ?? null,

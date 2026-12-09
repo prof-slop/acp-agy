@@ -139,7 +139,7 @@ export function RunsInbox({
       })}
       {visibleRunSets.length === 0 && visibleRuns.length === 0 && (
         <div className="popover-heading runs-empty">
-          {needle ? 'No matching runs' : 'No runs in this workspace yet'}
+          {needle ? 'No matching runs' : 'No background runs in this workspace yet'}
         </div>
       )}
       {visibleRunSets.map((runSet) => {

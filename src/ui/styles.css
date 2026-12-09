@@ -3154,8 +3154,37 @@ button:disabled {
   flex: 0 0 auto;
 }
 
+/* #152: at pane widths where title + meta + button cannot share one line,
+   the meta drops to its own full-width row instead of truncating the
+   branch/counts/snapshot provenance. */
+@media (max-width: 640px) {
+  .review-link-text {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+  .review-link-title {
+    flex: 1 1 auto;
+    max-width: none;
+  }
+  .review-link-meta {
+    flex-basis: 100%;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+}
+
 .preset-row .popover-item-hit {
   min-width: 0;
+}
+
+/* #152: preset meta wraps instead of truncating at narrow widths, so the
+   captured agent/model/effort/mode stay readable in the workspace menu. */
+.preset-row .preset-sub {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  max-width: none;
 }
 
 .preset-unavailable .popover-item-title,

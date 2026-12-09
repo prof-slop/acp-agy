@@ -402,3 +402,29 @@ test('Run-Set status grouping does not treat unreported verification as a pass (
   assert.deepEqual(helpers.countRunTasks([runSet]), { needs_approval: 1, running: 1, finished: 2 });
   assert.equal(helpers.runSetStatusLabel({ status: 'needs_permission', tasks: runSet.tasks }), 'Needs approval');
 });
+
+test('standalone runs for open sessions dedupe against Open tabs, keeping Needs approval (#152)', async () => {
+  const helpers = await loadRunSetHelpers();
+  assert.equal(typeof helpers.dedupeRunsForOpenTabs, 'function');
+  const runs = [
+    { sessionId: 's-open-running', status: 'running' },
+    { sessionId: 's-open-blocked', status: 'needs_permission', permissionTitle: 'Run shell command' },
+    { sessionId: 's-open-done', status: 'completed' },
+    { sessionId: 's-background-running', status: 'running' },
+    { sessionId: 's-background-done', status: 'finished' },
+  ];
+  const open = new Set(['s-open-running', 's-open-blocked', 's-open-done']);
+  assert.deepEqual(
+    helpers.dedupeRunsForOpenTabs(runs, open).map((r) => r.sessionId),
+    ['s-open-blocked', 's-background-running', 's-background-done'],
+  );
+  // Array input and null runs are accepted; pendingPermission counts as approval too.
+  assert.deepEqual(
+    helpers.dedupeRunsForOpenTabs(
+      [{ sessionId: 's-open-running', status: 'running', pendingPermission: { id: 'p1' } }],
+      ['s-open-running'],
+    ).map((r) => r.sessionId),
+    ['s-open-running'],
+  );
+  assert.deepEqual(helpers.dedupeRunsForOpenTabs(null, open), []);
+});

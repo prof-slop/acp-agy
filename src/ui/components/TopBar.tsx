@@ -4,6 +4,7 @@ import { isDraftSessionId } from '../draftTab';
 import { sessionMetaLabel } from '../toolFormat';
 import { splitChipName } from '../truncate';
 import { RunsInbox } from './RunsInbox';
+import { dedupeRunsForOpenTabs } from '../runSets';
 import type { AgentDescriptor, BackgroundRun, RunActivity, RunSetSummary, SessionRecord, TabAttention, WorkspacePreset, WorkspaceState } from '../types';
 
 /** #100: quiet monochrome glyphs for unseen outcomes on inactive tabs. */
@@ -603,6 +604,9 @@ export function TopBar({
   const openHistoryTabs = openMenu === 'sessions'
     ? visibleTabs.filter((s) => historyMatches(s, openTabTitle(s)))
     : [];
+  // #152: standalone Runs activity for an open session duplicates its Open
+  // tabs row in this same popover — hide it there (Needs approval stays).
+  const dedupedRuns = dedupeRunsForOpenTabs(runs, visibleTabs.map((s) => s.sessionId));
   const savedHistorySessions = openMenu === 'sessions'
     ? sessions.filter((s) => historyMatches(s, meaningfulTabTitle(s) || formatTabLabel(s, sessions)))
     : [];
@@ -1128,7 +1132,7 @@ export function TopBar({
               />
               <RunsInbox
                 runSets={runSets}
-                runs={runs}
+                runs={dedupedRuns}
                 query={historyQuery}
                 workspaceName={wsName}
                 expandedId={expandedRunSetId}
@@ -1366,9 +1370,14 @@ export function TopBar({
                   {presets.map((p) => {
                     const agent = agents.find((a) => a.id === p.agentId);
                     const unavailable = Boolean(agent && agent.status !== 'available') || (agents.length > 0 && !agent);
+                    // #152: show the model's display name when the agent's
+                    // capabilities are known; fall back to the id tail.
+                    const presetModel = p.modelId
+                      ? agent?.capabilities?.models?.find((m) => m.id === p.modelId)
+                      : undefined;
                     const label = [
                       agent?.name || p.agentId,
-                      p.modelId ? p.modelId.split('/').pop() : null,
+                      presetModel?.name || (p.modelId ? p.modelId.split('/').pop() : null),
                       p.effortValue || null,
                       p.modeId,
                     ]
@@ -1389,7 +1398,7 @@ export function TopBar({
                         >
                           <span className="popover-item-text">
                             <span className="popover-item-title">{p.name}</span>
-                            <span className="popover-item-sub">{unavailable ? `${label} · unavailable` : label}</span>
+                            <span className="popover-item-sub preset-sub">{unavailable ? `${label} · unavailable` : label}</span>
                           </span>
                         </button>
                         {onDeletePreset && (

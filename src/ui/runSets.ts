@@ -1,7 +1,7 @@
 // #151: pure helpers for the workspace-scoped Runs inbox and Run-Set dashboard.
 // The server owns scoping and execution; these helpers only classify the bounded
 // snapshots it returns and phrase recorded evidence without inventing a pass.
-import type { RunSetSummary, RunSetTask, RunSetVerification } from './types';
+import type { RunActivity, RunSetSummary, RunSetTask, RunSetVerification } from './types';
 
 export type RunBucket = 'needs_approval' | 'running' | 'finished';
 
@@ -47,6 +47,23 @@ export function countRunTasks(
     for (const task of runSet.tasks || []) counts[runTaskBucket(task)] += 1;
   }
   return counts;
+}
+
+/**
+ * #152: standalone activity runs for sessions that already have an Open tabs
+ * row would list the same session twice in the History popover. Drop those
+ * duplicates, but keep Needs approval items (their count is the alert) in
+ * both the list and the summary counts the inbox derives from it. Run-Set
+ * dashboards are unaffected — this only filters standalone run activity.
+ */
+export function dedupeRunsForOpenTabs(
+  runs: RunActivity[] | null | undefined,
+  openSessionIds: Iterable<string> | null | undefined,
+): RunActivity[] {
+  const open = openSessionIds instanceof Set ? openSessionIds : new Set(openSessionIds || []);
+  return (runs || []).filter(
+    (run) => runTaskBucket(run) === 'needs_approval' || !open.has(run.sessionId),
+  );
 }
 
 export function taskStatusLabel(task: Pick<RunSetTask, 'status' | 'pendingPermission'>): string {

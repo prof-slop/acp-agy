@@ -551,6 +551,44 @@ test('saving the current draft configuration persists a named project preset (#1
   }
 });
 
+test('saving a preset without an explicit model pick captures the displayed model (#152)', async () => {
+  const saved = [];
+  const app = await mountApp(
+    async ({ name, args }) => {
+      if (name === 'acp_agent_probe') return { agentId: args.agentId, status: 'available', ...CAPS };
+      if (name === 'acp_workspace_presets') {
+        saved.push(args.preset);
+        return { cwd: args.cwd, presets: [args.preset] };
+      }
+      if (name === 'acp_poll') return new Promise(() => {});
+      return {};
+    },
+    appFixture({ prefs: { modelsByAgent: {} }, source: { modelId: null } }),
+  );
+  try {
+    await app.getComponentProps('TopBar').onNewSession();
+    app.render();
+    const ok = await app.getComponentProps('TopBar').onSavePreset('Default model');
+    app.render();
+    await flushMicrotasks();
+    assert.equal(ok, true);
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].modelId, 'mock-a', 'the composer displays the first model, so the preset must capture it');
+  } finally {
+    app.unmount();
+  }
+});
+
+test('preset rows and the review link bar keep their meta readable at narrow widths (#152)', () => {
+  const topbar = readFileSync(path.resolve('src/ui/components/TopBar.tsx'), 'utf8');
+  const styles = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+  assert.match(topbar, /presetModel\?\.name/, 'preset meta resolves the model display name');
+  assert.match(topbar, /popover-item-sub preset-sub/, 'preset meta uses the wrapping sub class');
+  assert.match(styles, /\.preset-row \.preset-sub \{[^}]*white-space: normal/s, 'preset meta wraps instead of truncating');
+  assert.match(styles, /@media \(max-width: 640px\) \{\s*\.review-link-text \{\s*flex-wrap: wrap;/s, 'review meta wraps below the title at narrow pane widths');
+  assert.match(styles, /\.review-link-meta \{\s*flex-basis: 100%;/s, 'review meta gets its own row when wrapped');
+});
+
 test('server presets are project-scoped, sanitized, capped, and leave global defaults alone (#151)', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-presets-'));
   const projectA = path.join(dir, 'project-a');
