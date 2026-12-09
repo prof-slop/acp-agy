@@ -4,7 +4,7 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "description": "Antigravity-native multi-agent ACP side-pane and sidebar plugin with turn recovery, keyboard file selection, and IME-aware composition. Supports Claude Code, Codex, OpenCode, Antigravity (agy), and custom ACP agents.",
+  "description": "Antigravity-native multi-agent ACP side-pane and sidebar plugin with turn recovery, keyboard file selection, IME-aware composition, and compact tool activity summaries. Supports Claude Code, Codex, OpenCode, Antigravity (agy), and custom ACP agents.",
   "bin": {
     "acp-run": "scripts/acp-run.mjs"
   },

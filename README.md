@@ -10,6 +10,10 @@ It runs local OAuth and subscription-backed coding agents alongside Antigravity'
 
 The pane uses a single-line top bar and a floating bottom composer with inline Agent, Model, and Mode pills, `@file` mentions, and `/` slash commands. Assistant turns show collapsible `Thought for Xs` rows, grouped tool and step cards with expandable output and colorized unified diffs, and clickable file chips that open in Antigravity's file viewer. Light and dark themes come from Antigravity's host CSS tokens.
 
+At pane widths up to 440 px, Agent and Model share a dedicated composer row, and the workspace chip leaves more room for the active tab. Pending reads share a count until file targets arrive. Expand a tool group to inspect paths, line ranges, durations, and output. Search summaries include the query or location and a match count when reported.
+
+Open tool groups and thought previews keep their height when an answer starts streaming. **Jump to latest** appears below the transcript when you scroll back. Wide tables have left and right column controls and keep their headers visible while you scroll within the table.
+
 In panes 400 px wide or narrower, Agent and Model share a dedicated composer row. Hover over or focus the clock icon to reveal **History** in the narrowest panes. In the `@` file picker, use the arrow keys to browse named file and directory options and press Enter to attach the active file. Escape dismisses the picker even while files are loading. With suggestions open, Shift+Enter inserts a newline and Shift+Tab moves focus backward. When using an input method, Enter confirms the text being composed without sending the draft.
 
 **Stop** shows **Stopping…** while cancellation settles. The transcript keeps any partial reply and marks the turn **Stopped**. If the connection drops, **Restart agent** checks that the agent is ready and keeps the failed turn in history. **Retry** resends the last prompt with its attachments.
