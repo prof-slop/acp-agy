@@ -6,6 +6,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 
 ### Fixed
 
+- Polished the experimental workflow surfaces after live dogfood QA: History no longer lists an open session under both Runs and Open tabs (Needs approval items and Run-Set dashboards still surface; the empty state now reads as background runs), the second-opinion review link bar wraps its branch/files/counts/snapshot meta onto its own row at narrow widths instead of truncating, and workspace preset rows show the captured model (display name when known) with wrapping meta — saving a preset without an explicit model pick now captures the model the composer displays. [#152](https://github.com/prof-slop/acp-agy/issues/152) (`ecbee83`)
 - Keep the selected tab and its close button visible at 360 px. Distinguish similar titles, expose full titles to screen readers, and find tabs in History's searchable **Open tabs** section. The strip has one Tab stop, and Delete closes the focused tab and moves to its neighbor in the displayed order. [#150](https://github.com/prof-slop/acp-agy/issues/150)
 - Keep transcript actions visible while the pointer crosses the gap below a prompt or reply, so you can reach `Copy`. [#148](https://github.com/prof-slop/acp-agy/issues/148)
 
