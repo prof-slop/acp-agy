@@ -2186,7 +2186,7 @@ button:disabled {
 .composer-agent-model > .ctrl-pill--shrink-first { min-width: 0; }
 .ctrl-pill--shrink-first { flex: 0 3 auto; }
 .ctrl-pill--shrink .ctrl-pill-label { min-width: 2.5em; }
-.ctrl-pill--shrink-first .ctrl-pill-label { min-width: 1.5em; }
+.ctrl-pill--shrink-first .ctrl-pill-label { min-width: 3.5em; } /* #145: never crushed to "S…" */
 .ctrl-pill.ctrl-pill--quiet { padding-inline: 5px; }
 .composer-bar > .send-btn { flex: 0 0 auto; }
 
@@ -2438,11 +2438,28 @@ button:disabled {
   color: var(--fg-3);
 }
 
-@media (max-width: 440px) {
+/* #145: quiet pill chevrons (model, effort, mode) appear only on hover, keyboard focus, or while open. */
+.ctrl-pill--quiet .chevron { display: none; }
+.ctrl-pill--quiet:hover .chevron,
+.ctrl-pill--quiet:focus-visible .chevron,
+.ctrl-pill--quiet[aria-expanded='true'] .chevron { display: inline; }
+
+/* #145: when space is tight, agents we ship an icon for collapse to that icon; the name stays in
+   the tooltip and aria-label. Custom agents without an icon keep their name. */
+@media (max-width: 520px) {
+  .ctrl-pill--has-icon .ctrl-pill-label,
+  .ctrl-pill--has-icon .chevron { display: none; }
+  .ctrl-pill--has-icon:is(:hover, :focus-visible, [aria-expanded='true']) .chevron { display: inline; }
+  .ctrl-pill.ctrl-pill--has-icon { padding-inline: 6px; }
+  .ctrl-pill--has-icon .agent-icon { margin-right: 0; }
+}
+
+/* #145: the bar stays on one row above 400px. Only at <=400px may it wrap: effort/mode move to a
+   second row before the model name is cut, and ± / send sit on the bottom row. */
+@media (max-width: 400px) {
   .composer-bar { align-items: flex-end; }
-  .composer-pills { flex-wrap: wrap; }
-  .composer-agent-model { display: flex; flex: 1 0 100%; gap: 4px; min-width: 0; }
-  .composer-agent-model > .ctrl-pill--shrink { flex-shrink: 1; max-width: 50%; }
+  .composer-pills { flex-wrap: wrap; row-gap: 4px; }
+  .composer-agent-model > .ctrl-pill--shrink-first { flex: 0 1 auto; }
   .composer-pills > .ctrl-pill.ctrl-pill--quiet { padding-inline: 3px; }
 }
 

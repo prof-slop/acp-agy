@@ -890,7 +890,7 @@ export function Composer({
               {/* Agent Picker */}
               <button
                 type="button"
-                className="ctrl-pill ctrl-pill--shrink"
+                className={`ctrl-pill ctrl-pill--shrink${activeAgent && hasAgentIcon(activeAgent.id) ? ' ctrl-pill--has-icon' : ''}`}
                 title={activeAgent?.name || 'Agent'}
                 aria-label={`Agent: ${activeAgent?.name || 'Agent'}`}
                 {...agentMenu.triggerProps}

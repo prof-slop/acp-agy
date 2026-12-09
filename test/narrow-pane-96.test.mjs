@@ -61,11 +61,10 @@ test('hidden hover actions no longer reserve a blank row between turns (#96)', (
   assert.ok(actions, '.hover-actions must be absolutely positioned so it takes no layout space');
 });
 
-test('narrow panes give agent and model their own row (#129)', () => {
-  const m = css.match(/@media \(max-width: 440px\)\s*\{(\s*\.composer-bar[\s\S]*?)\n\}/);
-  assert.ok(m, 'expected a ≤440px media block');
+test('narrow panes may wrap the composer bar, but only at <=400px (#129, superseded by #145)', () => {
+  const m = css.match(/@media \(max-width: 400px\)\s*\{(\s*\.composer-bar[\s\S]*?)\n\}/);
+  assert.ok(m, 'expected a ≤400px media block');
   assert.match(m[1], /\.composer-pills\s*\{[^}]*flex-wrap:\s*wrap/);
-  assert.match(m[1], /\.composer-agent-model\s*\{[^}]*flex:\s*1 0 100%/);
 });
 
 test('ToolTitle clamps non-path titles and long path prefixes with clampToolTitle (#96)', () => {
