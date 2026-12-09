@@ -2285,6 +2285,45 @@ test('delegatePrompt stageOnly stages into a busy session without starting a tur
   }
 });
 
+test('sendUserPrompt queues a pane prompt on a busy session and drains it with its files (#133)', async () => {
+  const ctx = makeTestEnv();
+  try {
+    mkdirSync(ctx.repoA, { recursive: true });
+    writeFileSync(path.join(ctx.repoA, 'notes.md'), '# notes\n');
+    const { session } = await ctx.hub.createSession({ agentId: 'mock-a', cwd: ctx.repoA, focus: true });
+    await ctx.hub.sendUserPrompt({ sessionId: session.sessionId, text: '[slow:1200]' });
+
+    const queued = await ctx.hub.sendUserPrompt({
+      sessionId: session.sessionId,
+      text: 'pane follow-up',
+      files: ['notes.md'],
+    });
+    assert.equal(queued.sessionId, session.sessionId);
+    assert.equal(queued.queued, true, 'a busy pane send must queue instead of throwing');
+    assert.equal(queued.queuePosition, 1);
+    assert.equal(queued.turnId, undefined, 'a queued send has not started a turn yet');
+
+    const deadline = Date.now() + 10_000;
+    let completed = 0;
+    while (Date.now() < deadline) {
+      const p = await ctx.hub.poll({ afterSeq: 0, timeoutMs: 60, viewId: 'pane-drain' });
+      completed = p.events.filter((e) => e.type === 'turn/completed').length;
+      if (completed >= 2) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(completed, 2, 'the queued pane prompt must run after the active turn');
+
+    const items = ctx.sessionStore.readTranscript(session.sessionId);
+    assert.ok(items.some((i) => i.kind === 'user' && i.text === 'pane follow-up'), 'queued prompt appears as a user turn');
+    assert.ok(
+      items.some((i) => i.kind === 'assistant' && /\[file:[^\]]*notes\.md\]/.test(i.text || '')),
+      'the attached file must travel with the queued prompt',
+    );
+  } finally {
+    ctx.cleanup();
+  }
+});
+
 test('delegatePrompt queueIfBusy queues on a busy session and auto-drains it after the active turn (#66)', async () => {
   const ctx = makeTestEnv();
   try {

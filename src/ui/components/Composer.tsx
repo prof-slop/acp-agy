@@ -461,7 +461,8 @@ export function Composer({
 
   const submit = () => {
     const trimmed = text.trim();
-    if (!trimmed || isStreaming) return;
+    // #133: while a turn runs, the server queues this prompt and runs it next.
+    if (!trimmed) return;
     onSend(trimmed, attachedFiles);
     setText('');
     setAttachedFiles([]);
@@ -620,7 +621,9 @@ export function Composer({
           rows={1}
           value={text}
           placeholder={
-            hasMessages
+            isStreaming
+              ? 'Queue a follow-up…'
+              : hasMessages
               ? `Reply to ${activeAgent?.name || 'ACP'}…`
               : `Ask ${activeAgent?.name || 'ACP'}… @ for files, / for commands`
           }

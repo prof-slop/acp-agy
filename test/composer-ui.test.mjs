@@ -947,3 +947,38 @@ test('Escape dismisses an in-flight file lookup and preserves the draft (#130)',
     h.cleanup();
   }
 });
+
+test('Enter while a turn is running queues the prompt instead of dropping it (#133)', async () => {
+  const sent = [];
+  const h = await mountComposerHarness({
+    agents: [{ id: 'claude', name: 'Claude Code', status: 'available' }],
+    selectedAgentId: 'claude',
+    models: [],
+    selectedModelId: null,
+    modes: [],
+    selectedMode: 'ask',
+    commands: [],
+    isStreaming: true,
+    hasMessages: true,
+    onSend: (text, files) => sent.push({ text, files }),
+    onStop: () => {},
+    onSelectAgent: () => {},
+    onSelectModel: () => {},
+    onSelectMode: () => {},
+    onSearchFiles: async () => [],
+  });
+  try {
+    let textarea = h.findOne((n) => n.type === 'textarea');
+    assert.match(textarea.props.placeholder, /queue/i, 'placeholder tells the user a follow-up will queue');
+    textarea.props.onChange({ target: { value: 'next step please' } });
+    h.render();
+    textarea = h.findOne((n) => n.type === 'textarea');
+    textarea.props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} });
+    h.render();
+    assert.deepEqual(sent, [{ text: 'next step please', files: [] }]);
+    assert.equal(h.findOne((n) => n.type === 'textarea').props.value, '', 'composer clears after queuing');
+    assert.ok(h.findOne((n) => n.props?.['aria-label'] === 'Stop'), 'Stop stays available while streaming');
+  } finally {
+    h.cleanup?.();
+  }
+});

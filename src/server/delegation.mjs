@@ -278,6 +278,7 @@ export function createDelegation(ctx) {
                 startTurn({
                   session: fresh,
                   text: next.text,
+                  files: next.files || [],
                   source: next.source,
                   mode: next.mode,
                   modelId: next.modelId,
@@ -342,6 +343,19 @@ export function createDelegation(ctx) {
     // #66: sending a real prompt consumes any staged composer draft for that session.
     draftStore.deleteDraft(session.sessionId);
 
+    // #133: a pane send on a busy tab queues (with its files) and drains after the turn.
+    if (activeTurns.has(session.sessionId)) {
+      const queued = queuePromptForSession(session, {
+        text: cleaned,
+        files,
+        source: 'user',
+        mode: mode || prefsStore.load().mode,
+        modelId: modelId || session.modelId,
+      });
+      if (queued.status === 'error') throw new Error(queued.error);
+      return { sessionId: session.sessionId, queued: true, queueId: queued.queueId, queuePosition: queued.queuePosition };
+    }
+
     const turn = startTurn({
       session,
       text: cleaned,
@@ -400,7 +414,7 @@ export function createDelegation(ctx) {
     }
   }
 
-  function queuePromptForSession(session, { text, source = 'gemini', mode, modelId, effort = null }) {
+  function queuePromptForSession(session, { text, files = [], source = 'gemini', mode, modelId, effort = null }) {
     const length = promptQueue.length(session.sessionId);
     if (length >= MAX_QUEUED_PROMPTS) {
       return {
@@ -415,6 +429,7 @@ export function createDelegation(ctx) {
     const position = promptQueue.push(session.sessionId, {
       queueId,
       text,
+      ...(files.length ? { files } : {}),
       source,
       mode,
       modelId,
@@ -659,6 +674,7 @@ export function createDelegation(ctx) {
         startTurn({
           session: sessionStore.get(sessionId),
           text: next.text,
+          files: next.files || [],
           source: next.source,
           mode: next.mode,
           modelId: next.modelId,
