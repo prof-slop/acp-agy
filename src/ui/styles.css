@@ -1575,6 +1575,12 @@ button:disabled {
   position: relative;
 }
 
+/* #139: share the transcript's centered reading column in wide/Global views. */
+.composer-wrap > * {
+  max-width: 760px;
+  margin-inline: auto;
+}
+
 .composer-card {
   background: var(--bg-2);
   border: 1px solid var(--border-card);
