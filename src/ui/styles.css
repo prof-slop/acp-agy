@@ -2680,8 +2680,9 @@ button:disabled {
   margin-bottom: 6px;
 }
 
+/* #132: not positioned, so the drawer anchors to .composer-card instead of the ± button
+   (which sits beside Send and would push a right-aligned drawer off the left edge). */
 .changes-drawer-anchor {
-  position: relative;
   margin-left: auto;
 }
 
@@ -2723,9 +2724,9 @@ button:disabled {
 
 .changes-drawer {
   position: absolute;
-  right: 0;
+  right: -1px;
   bottom: calc(100% + 8px);
-  width: min(380px, calc(100vw - 24px));
+  width: min(380px, calc(100% + 2px));
   max-height: min(420px, 60vh);
   display: flex;
   flex-direction: column;
