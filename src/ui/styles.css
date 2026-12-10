@@ -1986,7 +1986,7 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 10px; /* #175: the ±/send cluster clears the selector group */
 }
 
 .composer-pills {
@@ -2617,11 +2617,13 @@ button:disabled {
 .tool-item.failed > .tool-summary { background: var(--danger-bg); }
 .tool-item.failed .tool-path-base { color: var(--danger); }
 
-/* #49 single-row composer: pills never wrap at 360px; Model, then Agent, truncate first */
+/* #49 single-row composer: pills never wrap at 360px; Model, then Agent, truncate first.
+   #175: roomier than the original squeeze — 6px between pills, 8px quiet-pill
+   padding — while staying on one row above 400px (#145). */
 .composer-pills {
   flex: 1 1 auto;
   flex-wrap: nowrap;
-  gap: 3px;
+  gap: 6px;
   min-width: 0;
 }
 .composer-pills > .ctrl-pill { flex: 0 0 auto; gap: 3px; }
@@ -2631,7 +2633,7 @@ button:disabled {
 .ctrl-pill--shrink-first { flex: 0 3 auto; }
 .ctrl-pill--shrink .ctrl-pill-label { min-width: 2.5em; }
 .ctrl-pill--shrink-first .ctrl-pill-label { min-width: 3.5em; } /* #145: never crushed to "S…" */
-.ctrl-pill.ctrl-pill--quiet { padding-inline: 5px; }
+.ctrl-pill.ctrl-pill--quiet { padding-inline: 8px; }
 .composer-bar > .send-btn { flex: 0 0 auto; }
 
 /* #53 selected-row checkmarks: keep the ✓ in a non-shrinking right slot */
@@ -2906,11 +2908,11 @@ button:disabled {
    second row before the model name is cut, and ± / send sit on the bottom row. */
 @media (max-width: 400px) {
   .composer-bar { align-items: flex-end; }
-  .composer-pills { flex-wrap: wrap; row-gap: 4px; }
+  .composer-pills { flex-wrap: wrap; row-gap: 6px; }
   /* #174: Agent+Model keep row one; Effort+Mode share row two instead of orphaning Mode. */
   .composer-agent-model { display: flex; flex-basis: 100%; }
   .composer-agent-model > .ctrl-pill--shrink-first { flex: 0 1 auto; }
-  .composer-pills > .ctrl-pill.ctrl-pill--quiet { padding-inline: 3px; }
+  .composer-pills > .ctrl-pill.ctrl-pill--quiet { padding-inline: 5px; }
 }
 
 /* #99: compact queued-prompts chip; monochrome tokens only, no motion, wraps at 360px. */

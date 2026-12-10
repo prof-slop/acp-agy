@@ -88,6 +88,24 @@ test('above 400px the bar stays on one row; only ≤400px may wrap (#145)', () =
   }
 });
 
+test('selector row has breathing room (#175)', () => {
+  const base = css.slice(css.indexOf('/* #49 single-row composer'));
+  assert.match(base, /\.composer-pills\s*\{[^}]*gap:\s*6px/, 'pills sit 6px apart, not the #49 3px squeeze');
+  assert.match(
+    base,
+    /\.ctrl-pill\.ctrl-pill--quiet\s*\{[^}]*padding-inline:\s*8px/,
+    'quiet pills pad like regular pills',
+  );
+  assert.match(css, /\.composer-bar\s*\{[^}]*gap:\s*10px/, 'the ±/send cluster clears the selector group');
+  const narrow = mediaBlocks('max-width: 400px').join('\n');
+  assert.match(narrow, /\.composer-pills\s*\{[^}]*row-gap:\s*6px/, 'wrapped rows also breathe');
+  assert.match(
+    narrow,
+    /\.ctrl-pill\.ctrl-pill--quiet\s*\{[^}]*padding-inline:\s*5px/,
+    '≤400px quiet pills keep a minimum pad',
+  );
+});
+
 test('when space is tight, known agents collapse to their icon (#145)', () => {
   const tight = mediaBlocks('max-width: 520px').join('\n');
   assert.match(tight, /\.ctrl-pill--has-icon\s+\.ctrl-pill-label[^{]*\{[^}]*display:\s*none/);
