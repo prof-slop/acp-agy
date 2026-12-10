@@ -10,6 +10,8 @@ It runs local OAuth and subscription-backed coding agents alongside Antigravity'
 
 The pane uses a single-line top bar and a floating bottom composer with inline Agent, Model, and Mode pills, `@file` mentions, and `/` slash commands. Assistant turns show collapsible `Thought for Xs` rows, grouped tool and step cards with expandable output and colorized unified diffs, and clickable file chips that open in Antigravity's file viewer. Light and dark themes come from Antigravity's host CSS tokens.
 
+On the Global surface, messages, tool calls, widgets, and the composer share a centered column up to 1,120 px wide. The column contracts to fit the available space in narrow panes.
+
 The composer bar stays on one row at pane widths above 400 px: at 520 px and below, Claude Code, Codex, OpenCode, and Antigravity collapse to their icon (the name stays in the tooltip), and the model, effort, and mode pills show their ▾ only on hover. At 400 px and below, effort and mode move to a second row before the model name is cut. At pane widths up to 440 px, the workspace chip leaves more room for the active tab. Pending reads share a count until file targets arrive. Expand a tool group to inspect paths, line ranges, durations, and output. Search summaries include the query or location and a match count when reported.
 
 Open tool groups and thought previews keep their height when an answer starts streaming. **Jump to latest** appears below the transcript when you scroll back. Wide tables have left and right column controls and keep their headers visible while you scroll within the table.
