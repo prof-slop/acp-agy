@@ -1,5 +1,6 @@
 :root {
   color-scheme: light dark;
+  --conversation-max-width: 1120px;
   --bg: var(--color-background-primary, light-dark(#ffffff, #141518));
   --bg-2: var(--color-background-secondary, light-dark(#f6f7f9, #1b1d22));
   --bg-3: var(--color-background-tertiary, light-dark(rgba(15, 23, 42, 0.06), rgba(255, 255, 255, 0.06)));
@@ -744,6 +745,11 @@ button:disabled {
   scrollbar-color: color-mix(in srgb, var(--fg) 18%, transparent) transparent;
 }
 
+/* Keep the wide column centered when the transcript gains a scrollbar. */
+@media (min-width: 1180px) {
+  .transcript { scrollbar-gutter: stable both-edges; }
+}
+
 .transcript::-webkit-scrollbar {
   width: 5px;
 }
@@ -766,7 +772,7 @@ button:disabled {
 .transcript > * {
   flex-shrink: 0;
   width: 100%;
-  max-width: 760px;
+  max-width: var(--conversation-max-width);
   margin-inline: auto;
 }
 
@@ -1747,7 +1753,7 @@ button:disabled {
 
 /* #139: share the transcript's centered reading column in wide/Global views. */
 .composer-wrap > * {
-  max-width: 760px;
+  max-width: var(--conversation-max-width);
   margin-inline: auto;
 }
 

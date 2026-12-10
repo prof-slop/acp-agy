@@ -187,7 +187,7 @@ test('#79 caps transcript reading width without shrinking the scroll viewport', 
   const child = css.match(/\.transcript > \* \{[^}]*\}/)?.[0] || '';
   assert.match(child, /flex-shrink:\s*0/);
   assert.match(child, /width:\s*100%/);
-  assert.match(child, /max-width:\s*760px/);
+  assert.match(child, /max-width:\s*var\(--conversation-max-width\)/);
   assert.match(child, /margin-inline:\s*auto/);
 });
 
