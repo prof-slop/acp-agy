@@ -29,6 +29,47 @@ function flattenConfigSelectOptions(options) {
 
 const EFFORT_OPTION_IDS = new Set(['thought_level', 'reasoning_effort', 'effort']);
 
+/**
+ * #171: visible model name with any "Provider / " prefix stripped, normalized for
+ * comparison. Agents such as OpenCode advertise the same model under several
+ * providers ("OpenCode API / Muse Ember 1.1 Free", "OpenCode Go / Muse Ember 1.1
+ * Free"); those names collide once the provider prefix is dropped.
+ */
+export function strippedModelName(name) {
+  const raw = typeof name === 'string' ? name.trim() : '';
+  const i = raw.indexOf(' / ');
+  return (i > 0 ? raw.slice(i + 3) : raw).trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function modelIdSuffix(id) {
+  const raw = typeof id === 'string' ? id.trim() : '';
+  const i = raw.indexOf('/');
+  return i > 0 && i < raw.length - 1 ? raw.slice(i + 1) : raw;
+}
+
+/**
+ * #171: drop later models whose stripped visible name duplicates an earlier one,
+ * keeping the first advertised entry. `aliasByRemovedId` maps each removed model
+ * ID to the kept entry so a current/requested alias can be canonicalized.
+ */
+function dedupeModels(models = []) {
+  const keptByName = new Map();
+  const aliasByRemovedId = new Map();
+  const out = [];
+  for (const m of Array.isArray(models) ? models : []) {
+    if (!m || typeof m !== 'object') continue;
+    const key = strippedModelName(m.name || m.id);
+    const kept = key ? keptByName.get(key) : null;
+    if (kept) {
+      if (m.id && kept.id && m.id !== kept.id) aliasByRemovedId.set(String(m.id), String(kept.id));
+      continue;
+    }
+    if (key) keptByName.set(key, m);
+    out.push(m);
+  }
+  return { models: out, aliasByRemovedId };
+}
+
 export function extractEffortOption(configOptions = []) {
   if (!Array.isArray(configOptions)) return null;
   const opt =
@@ -64,13 +105,19 @@ export function extractSessionMeta(res = {}) {
   // (which goes through `session/set_config_option`) rejects.
   const configModels = flattenConfigSelectOptions(modelConfig?.options);
   const useConfigModels = configModels.length > 0;
-  const models = useConfigModels
+  const advertisedModels = useConfigModels
     ? configModels
     : rawModels.map((m) => ({ id: m.modelId || m.id, name: m.name || m.modelId || m.id, description: m.description || '' }));
+  // #171: collapse same-visible-name models advertised under multiple providers.
+  const { models, aliasByRemovedId } = dedupeModels(advertisedModels);
   const configModelId = modelConfig?.currentValue != null && modelConfig.currentValue !== '' ? String(modelConfig.currentValue) : null;
-  const currentModelId = useConfigModels
+  const advertisedCurrentId = useConfigModels
     ? configModelId || res?.models?.currentModelId || null
     : res?.models?.currentModelId || configModelId;
+  // Canonicalize a current model that pointed at a deduped-away alias.
+  const currentModelId = advertisedCurrentId
+    ? aliasByRemovedId.get(advertisedCurrentId) || normalizeModelSelection(advertisedCurrentId, null, models).model
+    : null;
 
   return {
     currentModeId: res?.modes?.currentModeId || (modeConfig?.currentValue ? String(modeConfig.currentValue) : null),
@@ -100,17 +147,36 @@ export function splitModelEffortSpec(spec) {
  * #128: normalize a requested model (and optional explicit effort) against the agent's
  * advertised models. A legacy `<model>[<effort>]` spec is split only when the full string
  * is not advertised but its bare `<model>` is; an explicit `effort` always wins over the
- * bracketed suffix. Returns `{ model, effort, normalized }`.
+ * bracketed suffix. #171: a deduped-away provider/model alias also remaps to the kept
+ * entry. Returns `{ model, effort, normalized }`.
  */
 export function normalizeModelSelection(modelId, effort = null, models = []) {
   const explicitEffort = typeof effort === 'string' && effort.trim() ? effort.trim() : null;
   const raw = typeof modelId === 'string' && modelId.trim() ? modelId.trim() : null;
   if (!raw) return { model: null, effort: explicitEffort, normalized: false };
-  const ids = Array.isArray(models) ? models.map((m) => m?.id).filter(Boolean) : [];
+  const list = (Array.isArray(models) ? models : []).filter((m) => m && m.id);
+  const ids = list.map((m) => String(m.id));
   if (ids.includes(raw)) return { model: raw, effort: explicitEffort, normalized: false };
+  // #171: a deduped-away provider/model alias (same ID suffix or same stripped
+  // visible name as exactly one kept model) remaps to that kept entry, so saved
+  // sessions and explicit choices naming the removed provider still resolve.
+  const findAlias = (candidate) => {
+    const suffix = modelIdSuffix(candidate);
+    const bySuffix = suffix ? list.filter((m) => modelIdSuffix(String(m.id)) === suffix) : [];
+    if (bySuffix.length === 1) return String(bySuffix[0].id);
+    const key = strippedModelName(candidate);
+    const byName = key ? list.filter((m) => strippedModelName(m.name || m.id) === key) : [];
+    return byName.length === 1 ? String(byName[0].id) : null;
+  };
+  const alias = findAlias(raw);
+  if (alias) return { model: alias, effort: explicitEffort, normalized: true };
   const split = splitModelEffortSpec(raw);
-  if (split.effort && split.model && ids.includes(split.model)) {
-    return { model: split.model, effort: explicitEffort || split.effort, normalized: true };
+  if (split.effort && split.model) {
+    if (ids.includes(split.model)) {
+      return { model: split.model, effort: explicitEffort || split.effort, normalized: true };
+    }
+    const splitAlias = findAlias(split.model);
+    if (splitAlias) return { model: splitAlias, effort: explicitEffort || split.effort, normalized: true };
   }
   return { model: raw, effort: explicitEffort, normalized: false };
 }
