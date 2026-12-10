@@ -6,6 +6,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 
 ### Fixed
 
+- Stopped the flood of "Thought for 1s" cards from models that think in short bursts between tool calls, such as DeepSeek through opencode. One-line thoughts now show as a quiet line, an update to a tool already on screen no longer splits the thought below it, and longer thoughts fold away together once the turn ends instead of staying open. The mock agent's new `[bursts:N]` trigger reproduces the pattern in dogfood. [#164](https://github.com/prof-slop/acp-agy/issues/164) (`71e54e8`)
 - Deleting a session now also deletes its Generative UI widgets. Before, they stayed in `<dataDir>/widgets/` and could still be opened by id until the 100-widget limit pushed them out. Widget cleanup is best-effort and never blocks the session delete. [#163](https://github.com/prof-slop/acp-agy/issues/163) (`b11ea03`)
 - Expanded the widget authoring guidance for intrinsic sizing, final tool calls, safe JSXGraph and KaTeX usage, and in-place chart updates. [#161](https://github.com/prof-slop/acp-agy/issues/161)
 - Recovered collapsed percentage-height plots, let inline frames shrink after width changes, and kept benign ResizeObserver notices out of the widget error banner. [#160](https://github.com/prof-slop/acp-agy/issues/160)
