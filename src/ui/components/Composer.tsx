@@ -75,6 +75,10 @@ interface ComposerProps {
   onStageReviewInNewTab?: (agentId: string, prompt: string, source: ReviewSourceLink) => void;
   onCopyText?: (text: string) => void;
   onOpenFile?: (filePath: string) => void;
+  /** #157: replaceable per-tab widget context; renders one chip in .composer-chips only (never in .composer-pills). */
+  widgetContext?: string | null;
+  /** #157: dismiss the widget context chip (clears the tab's context slot in App). */
+  onClearWidgetContext?: () => void;
 }
 
 const DRAFT_SAVE_DELAY_MS = 400;
@@ -256,6 +260,8 @@ export function Composer({
   onStageReviewInNewTab,
   onCopyText,
   onOpenFile,
+  widgetContext = null,
+  onClearWidgetContext,
 }: ComposerProps) {
   // #99: drafts live per tab so switching tabs never carries half-written text into another agent.
   const draftsRef = useRef<Record<string, ComposerDraft> | null>(null);
@@ -641,6 +647,9 @@ export function Composer({
         ? 'mode-plan'
         : '';
   const usageMeter = buildUsageMeter(usage, selectedAgentId);
+  // #157: one-line preview for the widget context chip; the full text lives in the title.
+  const widgetContextPreview =
+    widgetContext && widgetContext.length > 60 ? `${widgetContext.slice(0, 60)}…` : widgetContext;
 
   return (
     <div className="composer-wrap" ref={wrapRef}>
@@ -792,7 +801,7 @@ export function Composer({
       )}
 
       <div className="composer-card">
-        {attachedFiles.length > 0 && (
+        {(attachedFiles.length > 0 || Boolean(widgetContext)) && (
           <div className="composer-chips">
             {attachedFiles.map((fp) => (
               <span key={fp} className="attached-chip">
@@ -806,6 +815,19 @@ export function Composer({
                 </button>
               </span>
             ))}
+            {widgetContext && (
+              <span className="widget-context-chip" title={widgetContext}>
+                <span className="widget-context-chip-label">Widget context</span>
+                <span className="widget-context-chip-text">{widgetContextPreview}</span>
+                <button
+                  type="button"
+                  aria-label="Remove widget context"
+                  onClick={() => onClearWidgetContext?.()}
+                >
+                  ×
+                </button>
+              </span>
+            )}
           </div>
         )}
 

@@ -248,7 +248,8 @@ test('App optimistically updates selectedAgentId, clears stale models while prob
     let composer = app.getComposerProps();
     assert.equal(composer.selectedAgentId, 'mock');
     assert.deepEqual(composer.models.map((m) => m.id), ['mock-sonnet', 'mock-opus']);
-    assert.deepEqual(composer.commands.map((c) => c.name), ['mock-cmd']);
+    // #157: agent commands plus the local /widgets + /genui autocomplete entries.
+    assert.deepEqual(composer.commands.map((c) => c.name), ['mock-cmd', 'widgets', 'genui']);
     assert.equal(composer.selectedModelId, 'mock-opus');
 
     // Start slow switch from mock -> claude (not yet probed)
@@ -258,7 +259,7 @@ test('App optimistically updates selectedAgentId, clears stale models while prob
     composer = app.getComposerProps();
     assert.equal(composer.selectedAgentId, 'claude', 'selectedAgentId must optimistically switch to claude');
     assert.deepEqual(composer.models, [], 'stale mock models must be cleared while claude probes');
-    assert.deepEqual(composer.commands, [], 'stale mock commands must be cleared while claude probes');
+    assert.deepEqual(composer.commands.map((c) => c.name), ['widgets', 'genui'], 'stale mock commands must be cleared while claude probes (local widget commands remain)');
     assert.equal(composer.selectedModelId, 'claude-sonnet', 'selectedModelId must not retain mock-opus');
     assert.ok(probeDeferred.claude, 'probeAgentCaps must be kicked off promptly on switch');
 
@@ -278,7 +279,7 @@ test('App optimistically updates selectedAgentId, clears stale models while prob
     composer = app.getComposerProps();
     assert.equal(composer.selectedAgentId, 'claude');
     assert.deepEqual(composer.models.map((m) => m.id), ['claude-sonnet']);
-    assert.deepEqual(composer.commands.map((c) => c.name), ['compact']);
+    assert.deepEqual(composer.commands.map((c) => c.name), ['compact', 'widgets', 'genui']);
 
     // Rapid switch to codex (which already has cached models) while claude is still a draft
     const switchToCodex = composer.onSelectAgent('codex');
@@ -287,7 +288,7 @@ test('App optimistically updates selectedAgentId, clears stale models while prob
     composer = app.getComposerProps();
     assert.equal(composer.selectedAgentId, 'codex');
     assert.deepEqual(composer.models.map((m) => m.id), ['gpt-5-codex'], 'cached models for newly selected agent are preserved');
-    assert.deepEqual(composer.commands.map((c) => c.name), ['codex-cmd']);
+    assert.deepEqual(composer.commands.map((c) => c.name), ['codex-cmd', 'widgets', 'genui']);
 
     await switchToCodex;
     await switchToClaude;

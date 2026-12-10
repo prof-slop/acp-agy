@@ -30,11 +30,13 @@ import type {
   RunSetListPayload,
   ReviewSourceLink,
   SessionRecord,
+  SlashCommand,
   TabAttention,
   TranscriptItem,
   WorkspacePreset,
   WorkspaceState,
 } from './types';
+import { LOCAL_WIDGET_COMMANDS, formatPromptWithWidgetContext, parseLocalWidgetCommand } from './widgetCommands';
 import { ReviewLinkBar } from './components/ReviewLinkBar';
 import { WidgetOverlay, parseWidgetBridgeMessage } from './components/WidgetRow';
 
@@ -959,10 +961,65 @@ export function App() {
     }
   };
 
+  // #157: clear one tab's widget context slot (chip dismiss, or after send consumes it).
+  const clearWidgetContextForSession = useCallback((sessionId: string) => {
+    setWidgetContextBySession((prev) => {
+      if (!(sessionId in prev)) return prev;
+      const next = { ...prev };
+      delete next[sessionId];
+      return next;
+    });
+  }, []);
+
+  const handleClearWidgetContext = useCallback(() => {
+    const sid = activeSessionRef.current?.sessionId;
+    if (sid) clearWidgetContextForSession(sid);
+  }, [clearWidgetContextForSession]);
+
+  // #157: persist the per-workspace Generative UI widgets opt-in via the app-only
+  // tool; always toast the server notice (or the enabled/disabled state).
+  const applyWorkspaceWidgetsEnabled = async (enabled: boolean, cwd: string) => {
+    try {
+      const res = await callTool<any>('acp_workspace_widgets', {
+        cwd,
+        enabled,
+        sessionId: activeSessionRef.current?.sessionId,
+      });
+      if (res?.prefs) setPrefs(res.prefs);
+      showToast(
+        res?.notice ||
+          `Generative UI widgets ${res?.enabled ?? enabled ? 'enabled' : 'disabled'} for ${res?.cwd || cwd}`,
+      );
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to update Generative UI widgets');
+    }
+  };
+
   const handleSend = async (text: string, files: string[]) => {
     setErrorBanner(null);
+    // #157: /widgets and /genui are local commands — handle them here and never
+    // forward them to the agent as prompts.
+    const localWidgetCommand = parseLocalWidgetCommand(text);
+    if (localWidgetCommand) {
+      if (localWidgetCommand.action === 'status') {
+        const enabled = prefs.widgetsEnabledByCwd?.[effectiveCwd] === true;
+        showToast(`Generative UI widgets ${enabled ? 'enabled' : 'disabled'} for ${effectiveCwd}`);
+      } else {
+        const enabled =
+          localWidgetCommand.action === 'toggle'
+            ? !(prefs.widgetsEnabledByCwd?.[effectiveCwd] === true)
+            : localWidgetCommand.action === 'on';
+        await applyWorkspaceWidgetsEnabled(enabled, effectiveCwd);
+      }
+      return;
+    }
     try {
       let target: SessionRecord | null = activeSession;
+      // #157: the active tab's widget context rides along on this prompt only;
+      // the typed text itself stays untouched in the composer until send.
+      const contextSessionId = target?.sessionId || null;
+      const widgetContext = contextSessionId ? widgetContextBySession[contextSessionId] : null;
+      const outgoingText = formatPromptWithWidgetContext(text, widgetContext);
       if (showingDraft && draftTab) {
         // #115: first prompt on a draft tab — create the real session and swap it in
         // for the draft in one step, so the tab never flickers.
@@ -991,12 +1048,14 @@ export function App() {
       }
       const res = await callTool<any>('acp_prompt_send', {
         sessionId: target?.sessionId,
-        text,
+        text: outgoingText,
         files,
         agentId: target?.agentId || selectedAgentId || prefs.agent,
         cwd: effectiveCwd,
         mode: target?.modeId || prefs.mode,
       });
+      // #157: the context was consumed by this send — clear the tab's slot.
+      if (contextSessionId && widgetContext) clearWidgetContextForSession(contextSessionId);
       setEphemeralAgent(null);
       if (!target || target.sessionId !== res.sessionId) {
         // #92: suppress the new session's background run until the tab is open.
@@ -1720,6 +1779,13 @@ export function App() {
       ? sessionEffortMap[activeSession.sessionId]
       : resolvedFallbackEffort;
   const starterChips = buildStarterChips(composerCommands);
+  // #157: local /widgets + /genui join only the Composer `/` autocomplete
+  // (deduplicated against agent commands); starter chips stay agent-only above.
+  const composerCommandsWithWidgets: SlashCommand[] = [...composerCommands];
+  for (const cmd of LOCAL_WIDGET_COMMANDS) {
+    if (!composerCommandsWithWidgets.some((c) => c.name === cmd.name)) composerCommandsWithWidgets.push(cmd);
+  }
+  const workspaceWidgetsEnabled = prefs.widgetsEnabledByCwd?.[workspace.cwd] === true;
   // #79: server-side turn start keeps the live elapsed timer accurate across polls/reloads.
   const activeTurnStartedAt = activeRun?.startedAt ?? null;
   // #79: three most recently updated sessions for the empty tab (sessions are already sorted by updatedAt).
@@ -1791,6 +1857,8 @@ export function App() {
         onApplyPreset={handleApplyWorkspacePreset}
         onSavePreset={handleSaveWorkspacePreset}
         onDeletePreset={handleDeleteWorkspacePreset}
+        widgetsEnabled={workspaceWidgetsEnabled}
+        onToggleWidgets={(enabled) => void applyWorkspaceWidgetsEnabled(enabled, workspace.cwd)}
       />
 
       <StatusStrip
@@ -1890,7 +1958,7 @@ export function App() {
         effort={composerEffort}
         modes={composerModes}
         selectedMode={showingDraft ? draftTab!.modeId : prefs.mode}
-        commands={composerCommands}
+        commands={composerCommandsWithWidgets}
         isStreaming={isStreaming}
         onSend={handleSend}
         onStop={handleStop}
@@ -1925,6 +1993,8 @@ export function App() {
         onStageReviewInNewTab={handleStageReviewInNewTab}
         onCopyText={handleCopyText}
         onOpenFile={handleOpenFile}
+        widgetContext={activeSession?.sessionId ? widgetContextBySession[activeSession.sessionId] || null : null}
+        onClearWidgetContext={handleClearWidgetContext}
       />
 
       {expandedWidget && (

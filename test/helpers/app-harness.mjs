@@ -67,7 +67,8 @@ export async function mountAppHarness(callServerToolImpl, { realComponents = [] 
             export function useCallback(fn, deps) { return H.useCallback(fn, deps); }
             export function useMemo(fn, deps) { return H.useMemo(fn, deps); }
             export function useEffect(fn, deps) { return H.useEffect(fn, deps); }
-            export default { useRef, useState, useCallback, useMemo, useEffect };
+            export function memo(fn) { return fn; }
+            export default { memo, useRef, useState, useCallback, useMemo, useEffect };
           `,
         };
       });

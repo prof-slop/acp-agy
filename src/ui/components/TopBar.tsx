@@ -54,6 +54,10 @@ interface TopBarProps {
   onApplyPreset?: (preset: WorkspacePreset) => void;
   onSavePreset?: (name: string) => Promise<boolean> | boolean | void;
   onDeletePreset?: (name: string) => void;
+  /** #157: Generative UI widgets opt-in for the current workspace (shown only in the Workspace menu). */
+  widgetsEnabled?: boolean;
+  /** #157: toggle Generative UI widgets for the current workspace. */
+  onToggleWidgets?: (enabled: boolean) => void;
 }
 
 function basename(p: string): string {
@@ -488,6 +492,8 @@ export function TopBar({
   onApplyPreset,
   onSavePreset,
   onDeletePreset,
+  widgetsEnabled = false,
+  onToggleWidgets,
 }: TopBarProps) {
   const [openMenu, setOpenMenu] = useState<'sessions' | 'workspace' | null>(null);
   const [historyQuery, setHistoryQuery] = useState('');
@@ -1446,6 +1452,23 @@ export function TopBar({
                   </button>
                 )}
               </div>
+
+              {onToggleWidgets && (
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={Boolean(widgetsEnabled)}
+                  data-nav-item
+                  className="popover-item"
+                  onClick={() => {
+                    onToggleWidgets(!widgetsEnabled);
+                    closeWorkspaceAfterSelect();
+                  }}
+                >
+                  <span className="popover-item-title">Generative UI widgets</span>
+                  <span className="popover-item-sub">{widgetsEnabled ? 'On' : 'Off'}</span>
+                </button>
+              )}
 
               {workspace.recentWorkspaces.length > 1 && (
                 <>

@@ -1785,6 +1785,40 @@ button:disabled {
   color: var(--fg);
 }
 
+.widget-context-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--bg-3);
+  color: var(--fg-2);
+}
+
+.widget-context-chip-label {
+  color: var(--fg);
+  white-space: nowrap;
+}
+
+.widget-context-chip-text {
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.widget-context-chip button {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 12px;
+  line-height: 1;
+}
+
 .composer-input {
   width: 100%;
   min-height: 24px;

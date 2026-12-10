@@ -91,7 +91,7 @@ test('popovers keep focus inside on open and return it to the trigger on selecti
 
   const top = read('src/ui/components/TopBar.tsx');
   assert.match(top, /const closeWorkspaceAfterSelect = \(\) => \{\s*workspaceMenu\.triggerRef\.current\?\.focus\(\);\s*setOpenMenu\(null\);/);
-  assert.equal(top.match(/closeWorkspaceAfterSelect\(\);/g)?.length, 5, 'Enter, Pin, Follow, recent and preset entries');
+  assert.equal(top.match(/closeWorkspaceAfterSelect\(\);/g)?.length, 6, 'Enter, Pin, Follow, widgets toggle, recent and preset entries');
   // Without preventDefault, Enter's default action would click the newly focused trigger and reopen.
   assert.match(top, /e\.key === 'Enter' && manualPath\.trim\(\)\) \{\s*e\.preventDefault\(\);/);
 });
