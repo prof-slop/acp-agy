@@ -522,7 +522,7 @@ test('#169 viewer uses host theme tokens and shows an escaped loading title befo
   assert.match(css, /--placeholder: var\(--color-text-tertiary,/);
   assert.match(css, /--chart-6: #6366f1;/);
   assert.match(css, /html, body\s*\{[^}]*font-size: 14px;/);
-  assert.match(css, /#widget-root\s*\{[^}]*padding: 0;/);
+  assert.match(css, /#widget-root\s*\{[^}]*padding: 8px;/, "the bordered card needs inner padding");
   assert.doesNotMatch(css, /(--[\w-]+)\s*:[^;{}]*var\(\s*\1\s*[,)]/);
   assert.match(viewer, /<div id="acp-widget-loading"[^>]*>Preparing &lt;b&gt;Forecast&lt;\/b&gt;…<\/div>\s*<main id="widget-root">/);
   assert.ok(!viewer.includes(title));

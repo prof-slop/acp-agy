@@ -1732,21 +1732,6 @@ button:disabled {
   color: var(--fg);
 }
 
-.widget-card .widget-head-btn {
-  opacity: 0;
-}
-
-.widget-card:hover .widget-head-btn,
-.widget-card:focus-within .widget-head-btn {
-  opacity: 1;
-}
-
-@media (hover: none) {
-  .widget-card .widget-head-btn {
-    opacity: 1;
-  }
-}
-
 .widget-frame-wrap {
   background: var(--bg);
 }

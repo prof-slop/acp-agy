@@ -428,9 +428,10 @@ test('#169 inline widgets join only an adjacent work run in their turn', () => {
   assert.doesNotMatch(render([user, tool, { ...widget, turnId: 't2' }]), /work-step is-widget/);
 });
 
-test('#169 inline widget actions appear on hover, keyboard focus and touch', () => {
+test('#169 inline widget actions stay visible but quiet', () => {
+  // Pointing at the widget means pointing into its iframe, which never puts
+  // :hover on the card, so hover-only actions would be hard to find.
   const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
-  assert.match(css, /\.widget-card \.widget-head-btn \{[^}]*opacity: 0;/);
-  assert.match(css, /\.widget-card:hover \.widget-head-btn,\s*\.widget-card:focus-within \.widget-head-btn \{[^}]*opacity: 1;/);
-  assert.match(css, /@media \(hover: none\) \{\s*\.widget-card \.widget-head-btn \{[^}]*opacity: 1;/);
+  assert.doesNotMatch(css, /\.widget-head-btn \{[^}]*opacity: 0/);
+  assert.match(css, /\.widget-head-btn \{[^}]*color: var\(--fg-3\);[^}]*background: transparent;[^}]*border: 0;/);
 });

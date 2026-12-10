@@ -595,7 +595,7 @@ html, body {
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
 }
-#widget-root { padding: 0; box-sizing: border-box; min-height: 160px; }
+#widget-root { padding: 8px; box-sizing: border-box; min-height: 160px; }
 html[data-mode="expanded"] #widget-root { min-height: 100vh; }
 #acp-widget-loading {
   padding: 10px 2px;
