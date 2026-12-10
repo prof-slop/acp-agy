@@ -499,3 +499,25 @@ export function formatTimeAgo(ts: number, now = Date.now()): string {
   if (sec < 7 * 86400) return `${Math.floor(sec / 86400)}d ago`;
   return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
+
+export function runStatus(items: readonly TranscriptItem[], isStreaming: boolean) {
+  if (!isStreaming) return null;
+
+  let steps = 0;
+  let runningTool: TranscriptItem | undefined;
+  let lastWork: TranscriptItem | undefined;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.kind === 'user') break;
+    if (item.kind === 'tool') {
+      steps++;
+      if (!runningTool && isToolRunning(item.status)) runningTool = item;
+    }
+    if (item.kind === 'tool' || item.kind === 'thought' || item.kind === 'permission') {
+      lastWork ??= item;
+    }
+  }
+  const step = runningTool ? toolDisplayTitle(runningTool)
+    : lastWork?.kind === 'thought' && lastWork.streaming ? 'Thinking' : 'Writing reply';
+  return { step, steps };
+}

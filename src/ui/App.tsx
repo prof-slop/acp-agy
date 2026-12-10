@@ -6,6 +6,7 @@ import { TopBar, selectVisibleTabs, type TabCloseOptions } from './components/To
 import { StatusStrip } from './components/StatusStrip';
 import { Transcript } from './components/Transcript';
 import { PermissionBanner } from './components/PermissionBanner';
+import { runStatus } from './toolFormat';
 import { Composer } from './components/Composer';
 import { draftCreateArgs, draftEffort, draftWithAgent, isDraftSessionId, newDraftTab } from './draftTab';
 import { reduceEventBatch } from './sessionEventReducer';
@@ -92,6 +93,30 @@ function widgetUriToFilePath(uri: string): string {
     return trimmed.replace(/^file:\/\//i, '');
   }
   return trimmed;
+}
+
+function RunStrip({ step, steps, startedAt }: { step: string; steps: number; startedAt: number }) {
+  const elapsed = () => Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  const [seconds, setSeconds] = useState(elapsed);
+  useEffect(() => {
+    const timer = window.setInterval(() => setSeconds(elapsed()), 1000);
+    return () => window.clearInterval(timer);
+  }, [startedAt]);
+
+  function scrollToWork() {
+    const running = document.querySelectorAll('.work-step.is-running');
+    const targets = running.length ? running : document.querySelectorAll('.work-run');
+    targets[targets.length - 1]?.scrollIntoView({ block: 'nearest' });
+  }
+
+  return (
+    <button type="button" className="run-strip" onClick={scrollToWork}>
+      <span className="dot" aria-hidden="true" />
+      <span className="run-strip-step">{step}</span>
+      <span>· {steps} {steps === 1 ? 'step' : 'steps'}</span>
+      <span>· {seconds}s</span>
+    </button>
+  );
 }
 
 export function App() {
@@ -265,6 +290,7 @@ export function App() {
 
   const activeRun = backgroundRuns.find((r) => r.sessionId === activeSession?.sessionId);
   const isStreaming = Boolean(activeRun);
+  const status = runStatus(transcript, isStreaming);
   const isStopping = Boolean(activeRun && stoppingTurns.includes(activeRun.turnId));
 
   useEffect(() => {
@@ -1982,6 +2008,7 @@ export function App() {
         />
       )}
 
+      {status && activeRun && <RunStrip key={activeRun.turnId} {...status} startedAt={activeRun.startedAt} />}
       <Composer
         agents={agents}
         selectedAgentId={selectedAgentId}
