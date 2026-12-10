@@ -36,6 +36,8 @@ For interactive diagrams, plots, and simulations, enable **Generative UI widgets
 
 OpenCode uses a dedicated agent process for each session with widgets enabled. Turning widgets off stops new widget calls in that workspace, and saved cards remain visible in their transcripts.
 
+Inline widget frames grow and shrink as their content reflows. The viewer can use the widget’s initial height hint to recover a percentage-height plot that starts at zero height.
+
 ### Workspace sync
 
 A `hooks.json` configuration (`SessionStart` and `PreInvocation`) tracks the active Antigravity conversation's working directory in `${PLUGIN_DATA}/active-workspace.json` and ignores subagent invocations and ephemeral agent worktrees. Antigravity tags pane calls with `_meta["antigravity.google/conversation_id"]`, and the hook keeps a per-conversation map for the last 200 conversations so each conversation's pane follows its own project and a turn in one conversation never moves another.

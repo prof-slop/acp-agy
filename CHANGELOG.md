@@ -6,6 +6,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 
 ### Fixed
 
+- Recovered collapsed percentage-height plots, let inline frames shrink after width changes, and kept benign ResizeObserver notices out of the widget error banner. [#160](https://github.com/prof-slop/acp-agy/issues/160)
 - Kept OpenCode widgets in the session that created them. OpenCode uses a dedicated process per widget session, and the host rejects new widget calls for disabled or deleted sessions. [#159](https://github.com/prof-slop/acp-agy/issues/159)
 - Widened the shared Global column from 760 px to 1,120 px for messages, tool calls, widgets, and the composer. The column stays aligned as the transcript scrolls and fits narrow panes. [#162](https://github.com/prof-slop/acp-agy/issues/162)
 - Listed each session once in History: open sessions appear under Open tabs (or Runs when they need approval) instead of repeating under Sessions, with the rich row (status dot, bg badge, agent/model meta, relative time, resume copy, two-step delete) now on the Open tabs row and empty section headings hidden. [#153](https://github.com/prof-slop/acp-agy/issues/153) (`9714a72`)
