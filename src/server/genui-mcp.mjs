@@ -11,15 +11,18 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { ALLOWED_LIBRARIES } from './widget-store.mjs';
 
-// Concise (~180-token) authoring guardrails. Coding sessions only pay for this
+// Concise authoring guardrails. Coding sessions only pay for this
 // when widgets are enabled, because the server is only injected then.
 export const GENUI_INSTRUCTIONS = [
-  'Use render_widget to show an inline interactive widget in the ACP transcript and open_dashboard to (re)open a widget in the expanded pane.',
-  'Pass fragment HTML (not a full document). Request libraries by preset key only — jsxgraph, plotly, three, chartjs, jstat, mermaid, d3, katex, tailwind — the host preloads pinned CDN scripts/styles; do not add your own CDN tags.',
-  'Strict CSP: no eval and no new Function (JSXGraph: use a parametric curve, never functiongraph), no fetch(), XHR or WebSockets, no workers, and no nested iframes.',
-  'Keep inline widgets <= 430px tall (height is clamped 120-780) and fluid-width responsive.',
-  'Theme with CSS variables (--background, --card, --foreground, --primary, --chart-1..6) and listen for the themechange event.',
-  'Call window.askAgent(prompt) to ask the agent a follow-up and window.updateModelContext(text) to share widget state with the next prompt. Set window.__GENUI_CLEANUP__ to release timers, listeners, and WebGL resources.',
+  'Use render_widget inline and open_dashboard for expanded or reopened widgets.',
+  'Pass an HTML fragment and request preset libraries only: jsxgraph, plotly, three, chartjs, jstat, mermaid, d3, katex, tailwind. The host loads their assets.',
+  'For inline widgets, set a meaningful height hint (<= 430px), use fluid-width/flush layout, and avoid nested scrollers. Never use height:100%, 100vh, or h-screen on a top-level inline container. Use open_dashboard for tall or multi-tab views.',
+  'Call render_widget last, then write concise explanatory prose directly.',
+  'Strict CSP: no eval, new Function, fetch(), XHR, WebSockets, workers, nested iframes, or JessieCode strings. Use function/array parents for JSXGraph curves (avoid functiongraph), [x,y] for points, and existing points for arrow endpoints.',
+  'For math, never leave raw $...$ in HTML. Render KaTeX with throwOnError:true inside try/catch and provide a semantic HTML fallback.',
+  'For interactive updates, coalesce input with requestAnimationFrame and mutate existing charts/points in place; do not recreate charts while dragging.',
+  'Use semantic theme variables (--background, --card, --foreground, --primary, --chart-1..6) and listen for themechange when drawing to canvas.',
+  'Call window.askAgent(prompt) for a follow-up and window.updateModelContext(text) to share widget state. Set window.__GENUI_CLEANUP__ to release timers, listeners, and WebGL resources. Pass savePath only when the user explicitly requests a standalone HTML copy or snapshot.',
 ].join(' ');
 
 const LIBRARY_ENUM = [...ALLOWED_LIBRARIES];
@@ -83,8 +86,8 @@ const WIDGET_PROPERTIES = {
     items: { type: 'string', enum: LIBRARY_ENUM },
     description: 'Optional pinned CDN library presets to preload.',
   },
-  height: { type: 'number', description: 'Optional widget height in px (clamped 120-780; keep inline widgets <= 430px).' },
-  savePath: { type: 'string', description: 'Optional .html path inside the workspace to also write a standalone runnable copy.' },
+  height: { type: 'number', description: 'Initial height hint in px; set to fit content and keep render_widget at or below 430px.' },
+  savePath: { type: 'string', description: 'Optional workspace .html copy; set only when the user explicitly requests a standalone file or visual snapshot.' },
 };
 
 export function createGenuiServer() {
@@ -99,7 +102,7 @@ export function createGenuiServer() {
         name: 'render_widget',
         title: 'Render Widget',
         description:
-          'Render an interactive HTML widget inline in the ACP transcript. Keep inline widgets <= 430px tall; no eval, no fetch(), and no custom CDN tags — request libraries by preset key.',
+          'Render a fluid, interactive HTML fragment inline (<= 430px; height is an initial hint). Never set top-level height:100%, 100vh, or h-screen; avoid nested scrollers. Use preset libraries only. Follow strict CSP and safe math/graph rules. Make this the final tool call, then explain the result in prose.',
         inputSchema: {
           type: 'object',
           properties: WIDGET_PROPERTIES,
@@ -110,7 +113,7 @@ export function createGenuiServer() {
         name: 'open_dashboard',
         title: 'Open Dashboard',
         description:
-          'Open or reopen a widget in the expanded full-pane dashboard. Omit html to reopen by id, or omit both id and html to reopen the latest widget in this session.',
+          'Open or reopen a tall or multi-tab widget in the expanded full-pane dashboard. Omit html to reopen by id, or omit both id and html to reopen the latest widget in this session. Use preset libraries and the same strict CSP and safe math/graph authoring rules as render_widget.',
         inputSchema: {
           type: 'object',
           properties: WIDGET_PROPERTIES,
