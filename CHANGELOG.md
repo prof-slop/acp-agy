@@ -6,6 +6,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 
 ### Fixed
 
+- Deleting a session now also deletes its Generative UI widgets. Before, they stayed in `<dataDir>/widgets/` and could still be opened by id until the 100-widget limit pushed them out. Widget cleanup is best-effort and never blocks the session delete. [#163](https://github.com/prof-slop/acp-agy/issues/163) (`b11ea03`)
 - Expanded the widget authoring guidance for intrinsic sizing, final tool calls, safe JSXGraph and KaTeX usage, and in-place chart updates. [#161](https://github.com/prof-slop/acp-agy/issues/161)
 - Recovered collapsed percentage-height plots, let inline frames shrink after width changes, and kept benign ResizeObserver notices out of the widget error banner. [#160](https://github.com/prof-slop/acp-agy/issues/160)
 - Kept OpenCode widgets in the session that created them. OpenCode uses a dedicated process per widget session, and the host rejects new widget calls for disabled or deleted sessions. [#159](https://github.com/prof-slop/acp-agy/issues/159)
