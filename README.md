@@ -26,6 +26,12 @@ Press Tab to enter the strip, then use Left or Right to switch tabs or Home and 
 
 **Stop** shows **Stopping…** while cancellation settles. The transcript keeps any partial reply and marks the turn **Stopped**. If the connection drops, **Restart agent** checks that the agent is ready and keeps the failed turn in history. **Retry** resends the last prompt with its attachments.
 
+### Math & Generative UI widgets
+
+Assistant replies automatically render inline (`$...$`, `\(...\)`) and display (`$$...$$`, `\[...\]`) LaTeX math with KaTeX while leaving code blocks, inline code, and currency amounts untouched. Wide display equations scroll horizontally inside narrow side panes.
+
+For interactive diagrams, plots, and simulations, enable **Generative UI widgets** per workspace via `/widgets` (or `/genui`, with optional `on`, `off`, or `status`) in the composer or the **Generative UI widgets** toggle inside the **Workspace** menu—with zero extra toolbar buttons. When enabled, `acp-agy` injects a built-in stdio MCP server (`acp-genui`) into ACP sessions exposing `render_widget` and `open_dashboard` (with presets for `jsxgraph`, `plotly`, `three`, `chartjs`, `jstat`, `mermaid`, `d3`, `katex`, and `tailwind`). Widgets render inline inside sandboxed loopback iframes (`sandbox="allow-scripts"`, strict CSP) with live light/dark `themechange` sync, a full-pane **Expand** overlay, `window.askAgent(...)` routed back into the active ACP tab, and `window.updateModelContext(...)` surfaced as a replaceable dismissible chip inside the composer's attachments row.
+
 ### Workspace sync
 
 A `hooks.json` configuration (`SessionStart` and `PreInvocation`) tracks the active Antigravity conversation's working directory in `${PLUGIN_DATA}/active-workspace.json` and ignores subagent invocations and ephemeral agent worktrees. Antigravity tags pane calls with `_meta["antigravity.google/conversation_id"]`, and the hook keeps a per-conversation map for the last 200 conversations so each conversation's pane follows its own project and a turn in one conversation never moves another.
@@ -130,5 +136,5 @@ The dogfood mock agent reacts to prompt triggers: `[tools:N]` runs N tool-call b
 
 - `plugin.json`, `mcp_config.json`, `hooks.json`, `rules/AGENTS.md`: Antigravity plugin bundle metadata, stdio MCP server config, workspace sync hooks, and Gemini delegation rules.
 - `scripts/sync-workspace-hook.mjs`: Atomic hook that writes the active workspace context and a bounded per-conversation map to `${PLUGIN_DATA}/active-workspace.json`.
-- `src/server/`: Shared stdio MCP server (`mcp-server.mjs`, `index.mjs`), multi-agent hub (`acp-hub.mjs`), ACP stdio connection wrapper (`acp-connection.mjs`), symlink-safe FS and terminal handlers (`fs-terminal.mjs`), agent registry (`agent-registry.mjs`), event bus (`event-bus.mjs`), and persistent JSON stores (`stores.mjs`).
+- `src/server/`: Shared stdio MCP server (`mcp-server.mjs`, `index.mjs`), multi-agent hub (`acp-hub.mjs`), ACP stdio connection wrapper (`acp-connection.mjs`), symlink-safe FS and terminal handlers (`fs-terminal.mjs`), agent registry (`agent-registry.mjs`), event bus (`event-bus.mjs`), loopback SSE/widget server (`sse-server.mjs`), widget store & sandboxed viewer (`widget-store.mjs`), built-in `acp-genui` stdio MCP server (`genui-mcp.mjs`), and persistent JSON stores (`stores.mjs`).
 - `src/ui/`: React and `@modelcontextprotocol/ext-apps/react` single-file MCP App compiled via `esbuild` (`build.mjs`).
