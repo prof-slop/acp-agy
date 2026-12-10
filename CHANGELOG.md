@@ -6,6 +6,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 
 ### Fixed
 
+- Made the wide (Global) layout easier to read. Text, tool steps and the permission card now share a 760px reading column; widgets keep the full 1120px. The thoughts, tool groups and permission decisions between two replies form one timeline with a status dot per step, status sits right after each tool's name, and a failed tool is flagged once instead of five times. [#165](https://github.com/prof-slop/acp-agy/issues/165) (`0d60978`)
 - Stopped the flood of "Thought for 1s" cards from models that think in short bursts between tool calls, such as DeepSeek through opencode. One-line thoughts now show as a quiet line, an update to a tool already on screen no longer splits the thought below it, and longer thoughts fold away together once the turn ends instead of staying open. The mock agent's new `[bursts:N]` trigger reproduces the pattern in dogfood. [#164](https://github.com/prof-slop/acp-agy/issues/164) (`71e54e8`)
 - Deleting a session now also deletes its Generative UI widgets. Before, they stayed in `<dataDir>/widgets/` and could still be opened by id until the 100-widget limit pushed them out. Widget cleanup is best-effort and never blocks the session delete. [#163](https://github.com/prof-slop/acp-agy/issues/163) (`b11ea03`)
 - Expanded the widget authoring guidance for intrinsic sizing, final tool calls, safe JSXGraph and KaTeX usage, and in-place chart updates. [#161](https://github.com/prof-slop/acp-agy/issues/161)
