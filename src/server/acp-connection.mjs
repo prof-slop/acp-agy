@@ -166,6 +166,28 @@ export async function applyEffortToSession(conn, acpSessionId, desired, { agentI
   }
 }
 
+const GENUI_TITLE_RE = /^(?:mcp__acp-genui__|acp-genui[:/])(render_widget|open_dashboard)\b/i;
+const GENUI_BLOCKED_KINDS = new Set(['edit', 'delete', 'execute']);
+
+/**
+ * #157: true only when a permission request is unambiguously for our injected
+ * `acp-genui` MCP server (`render_widget` / `open_dashboard`), carries no
+ * `savePath` disk write, and is not a destructive kind. Provenance must come
+ * from adapter metadata naming `acp-genui` or from a title that encodes the
+ * server and tool; a bare `render_widget` title never qualifies.
+ */
+export function isAutoApprovableGenuiPermission(toolCall) {
+  if (!toolCall || typeof toolCall !== 'object') return false;
+  if (GENUI_BLOCKED_KINDS.has(String(toolCall.kind || '').toLowerCase())) return false;
+  const savePath = toolCall.rawInput?.savePath;
+  if (typeof savePath === 'string' && savePath.trim()) return false;
+  if (savePath && typeof savePath !== 'string') return false;
+  const metaServer = toolCall._meta?.claudeCode?.mcpServer ?? toolCall._meta?.mcpServer;
+  if (metaServer === 'acp-genui') return true;
+  const title = typeof toolCall.title === 'string' ? toolCall.title.trim() : '';
+  return title ? GENUI_TITLE_RE.test(title) : false;
+}
+
 function pickAutoApproveOption(options = []) {
   if (!Array.isArray(options) || options.length === 0) return null;
   const allowAlways = options.find((o) => o?.kind === 'allow_always');
@@ -243,6 +265,7 @@ export class AcpConnection {
       cwd: ctx.cwd || process.cwd(),
       workspacePaths: Array.isArray(ctx.workspacePaths) && ctx.workspacePaths.length > 0 ? ctx.workspacePaths : [ctx.cwd || process.cwd()],
       policy: ctx.policy || 'ask',
+      widgetsEnabled: Boolean(ctx.widgetsEnabled),
       isDelegated: Boolean(ctx.isDelegated),
       onHeadlessPermissionBlocked: ctx.onHeadlessPermissionBlocked || null,
       onPermissionRequested: ctx.onPermissionRequested || null,
@@ -326,6 +349,22 @@ export class AcpConnection {
           : '';
 
         if (ctx.policy === 'auto') {
+          const picked = pickAutoApproveOption(options);
+          if (picked) {
+            this.eventBus.push('permission/auto_approved', {
+              sessionId: ctx.sessionId,
+              agentId: this.agent?.id,
+              title,
+              optionId: picked.optionId,
+            });
+            return { outcome: { outcome: 'selected', optionId: picked.optionId } };
+          }
+        }
+
+        // #157: in ask mode, auto-approve only verified acp-genui widget calls
+        // (no savePath disk write) for sessions in widgets-enabled workspaces.
+        // Everything else falls through to the standard permission banner.
+        if (ctx.policy === 'ask' && ctx.widgetsEnabled && isAutoApprovableGenuiPermission(params.toolCall)) {
           const picked = pickAutoApproveOption(options);
           if (picked) {
             this.eventBus.push('permission/auto_approved', {
@@ -558,12 +597,12 @@ export class AcpConnection {
     });
   }
 
-  async createSession({ cwd, localSessionId, mode, modelId, effort } = {}) {
+  async createSession({ cwd, localSessionId, mode, modelId, effort, mcpServers } = {}) {
     await this.ensureStarted();
     const res = await this.withTimeout(
       this.conn.agent.request(AGENT_METHODS.session_new, {
         cwd: cwd || process.cwd(),
-        mcpServers: [],
+        mcpServers: Array.isArray(mcpServers) ? mcpServers : [],
       }),
       this.sessionTimeoutMs,
       'ACP session/new',
@@ -626,7 +665,7 @@ export class AcpConnection {
     };
   }
 
-  async loadSession({ acpSessionId, cwd, localSessionId } = {}) {
+  async loadSession({ acpSessionId, cwd, localSessionId, mcpServers } = {}) {
     await this.ensureStarted();
     if (!this.agentCapabilities?.loadSession) {
       throw new Error(`Agent "${this.agent.id}" does not advertise loadSession`);
@@ -638,7 +677,7 @@ export class AcpConnection {
       this.conn.agent.request(AGENT_METHODS.session_load, {
         sessionId: acpSessionId,
         cwd: cwd || process.cwd(),
-        mcpServers: [],
+        mcpServers: Array.isArray(mcpServers) ? mcpServers : [],
       }),
       this.loadTimeoutMs,
       'ACP session/load',

@@ -142,6 +142,28 @@ function readJsonSafe(filePath, fallback, onDiskRead) {
   }
 }
 
+// #157: per-workspace Generative UI widgets opt-in. Only boolean `true`
+// entries are stored (absent = disabled); keys are path-resolved and the map
+// is bounded to 64 workspaces with the oldest entries evicted first.
+export const MAX_WIDGET_WORKSPACES = 64;
+
+export function normalizeWidgetsByCwd(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const entries = new Map();
+  for (const [key, value] of Object.entries(raw)) {
+    if (value !== true) continue;
+    const cleaned = normalizeNonEmpty(key);
+    if (!cleaned) continue;
+    const resolved = path.resolve(cleaned);
+    entries.delete(resolved);
+    entries.set(resolved, true);
+    while (entries.size > MAX_WIDGET_WORKSPACES) {
+      entries.delete(entries.keys().next().value);
+    }
+  }
+  return Object.fromEntries(entries);
+}
+
 export function createPrefsStore(dataDir, { onDiskRead } = {}) {
   const filePath = path.join(dataDir, 'prefs.json');
   const defaults = {
@@ -150,6 +172,7 @@ export function createPrefsStore(dataDir, { onDiskRead } = {}) {
     modelsByAgent: {},
     effortByKey: {},
     presetsByCwd: {},
+    widgetsEnabledByCwd: {},
     cwd: null,
     pinnedCwd: null,
   };
@@ -164,18 +187,19 @@ export function createPrefsStore(dataDir, { onDiskRead } = {}) {
         modelsByAgent: { ...cachedPrefs.modelsByAgent },
         effortByKey: { ...cachedPrefs.effortByKey },
         presetsByCwd: normalizePresetsByCwd(cachedPrefs.presetsByCwd),
+        widgetsEnabledByCwd: normalizeWidgetsByCwd(cachedPrefs.widgetsEnabledByCwd),
       };
     }
     if (sig === null) {
       cachedSig = null;
-      cachedPrefs = { ...defaults, modelsByAgent: {}, effortByKey: {}, presetsByCwd: {} };
-      return { ...cachedPrefs, modelsByAgent: {}, effortByKey: {}, presetsByCwd: {} };
+      cachedPrefs = { ...defaults, modelsByAgent: {}, effortByKey: {}, presetsByCwd: {}, widgetsEnabledByCwd: {} };
+      return { ...cachedPrefs, modelsByAgent: {}, effortByKey: {}, presetsByCwd: {}, widgetsEnabledByCwd: {} };
     }
     const parsed = readJsonSafe(filePath, null, onDiskRead);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       cachedSig = sig;
-      cachedPrefs = { ...defaults, modelsByAgent: {}, effortByKey: {}, presetsByCwd: {} };
-      return { ...cachedPrefs, modelsByAgent: {}, effortByKey: {}, presetsByCwd: {} };
+      cachedPrefs = { ...defaults, modelsByAgent: {}, effortByKey: {}, presetsByCwd: {}, widgetsEnabledByCwd: {} };
+      return { ...cachedPrefs, modelsByAgent: {}, effortByKey: {}, presetsByCwd: {}, widgetsEnabledByCwd: {} };
     }
     const rawModels = parsed.modelsByAgent && typeof parsed.modelsByAgent === 'object' && !Array.isArray(parsed.modelsByAgent)
       ? parsed.modelsByAgent
@@ -199,6 +223,7 @@ export function createPrefsStore(dataDir, { onDiskRead } = {}) {
       modelsByAgent,
       effortByKey,
       presetsByCwd: normalizePresetsByCwd(parsed.presetsByCwd),
+      widgetsEnabledByCwd: normalizeWidgetsByCwd(parsed.widgetsEnabledByCwd),
       cwd: normalizeNonEmpty(parsed.cwd),
       pinnedCwd: normalizeNonEmpty(parsed.pinnedCwd),
     };
@@ -209,6 +234,7 @@ export function createPrefsStore(dataDir, { onDiskRead } = {}) {
       modelsByAgent: { ...normalized.modelsByAgent },
       effortByKey: { ...normalized.effortByKey },
       presetsByCwd: normalizePresetsByCwd(normalized.presetsByCwd),
+      widgetsEnabledByCwd: normalizeWidgetsByCwd(normalized.widgetsEnabledByCwd),
     };
   }
 
@@ -239,6 +265,10 @@ export function createPrefsStore(dataDir, { onDiskRead } = {}) {
       effortByKey: nextEffort,
       presetsByCwd:
         patch.presetsByCwd !== undefined ? normalizePresetsByCwd(patch.presetsByCwd) : current.presetsByCwd || {},
+      widgetsEnabledByCwd:
+        patch.widgetsEnabledByCwd !== undefined
+          ? normalizeWidgetsByCwd(patch.widgetsEnabledByCwd)
+          : normalizeWidgetsByCwd(current.widgetsEnabledByCwd),
       cwd: patch.cwd !== undefined ? normalizeNonEmpty(patch.cwd) : current.cwd,
       pinnedCwd: patch.pinnedCwd !== undefined ? normalizeNonEmpty(patch.pinnedCwd) : current.pinnedCwd,
     };
@@ -248,6 +278,7 @@ export function createPrefsStore(dataDir, { onDiskRead } = {}) {
       modelsByAgent: { ...next.modelsByAgent },
       effortByKey: { ...next.effortByKey },
       presetsByCwd: normalizePresetsByCwd(next.presetsByCwd),
+      widgetsEnabledByCwd: normalizeWidgetsByCwd(next.widgetsEnabledByCwd),
     };
     cachedSig = statSignature(filePath);
     return next;

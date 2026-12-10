@@ -41,6 +41,7 @@ export function createAcpHub({
   turnJournalOptions,
   draftStore: injectedDraftStore,
   cleanAgyConversation: injectedCleanAgyConversation,
+  getWidgetServerConfig = () => null,
   isolatedIdleMs = 10 * 60 * 1000,
   reaperIntervalMs = 60 * 1000,
 } = {}) {
@@ -150,6 +151,9 @@ export function createAcpHub({
     draftStore,
     promptQueue,
     cleanAgyConversation,
+    // #157: Task 4 wires this to the SSE widget endpoint config in index.mjs;
+    // until then it defaults to null and no acp-genui server is injected.
+    getWidgetServerConfig: typeof getWidgetServerConfig === 'function' ? getWidgetServerConfig : () => null,
     shared,
     getFocusedSessionId,
     setFocusedSessionId,
@@ -477,7 +481,8 @@ export function createAcpHub({
         // #126: allowed roots come from the session's own conversation workspace.
         const ws = workspaceStore.getActiveState({ conversationId: stored?.conversationId || null });
         const cwd = rt?.cwd || stored?.cwd || ws.cwd;
-        const mode = turn?.mode || rt?.mode || prefsStore.load().mode;
+        const prefs = prefsStore.load();
+        const mode = turn?.mode || rt?.mode || prefs.mode;
         const allowedRoots = isPathWithinRoots(cwd, ws.workspacePaths || [])
           ? Array.from(new Set([cwd, ...(ws.workspacePaths || [])]))
           : [cwd];
@@ -486,6 +491,8 @@ export function createAcpHub({
           cwd,
           workspacePaths: allowedRoots,
           policy: agentRegistry.classifyMode(mode),
+          // #157: gates scoped acp-genui permission auto-approval in ask mode.
+          widgetsEnabled: prefs.widgetsEnabledByCwd?.[path.resolve(cwd)] === true,
           isDelegated: turn?.source === 'gemini',
           onHeadlessPermissionBlocked: (reason) => {
             if (turn) {
@@ -925,6 +932,7 @@ export function createAcpHub({
       return res;
     },
     configureSession: ctx.configureSession,
+    setWorkspaceWidgets: ctx.setWorkspaceWidgets,
     sendUserPrompt: ctx.sendUserPrompt,
     cancelTurn: ctx.cancelTurn,
     delegatePrompt: ctx.delegatePrompt,

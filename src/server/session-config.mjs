@@ -3,7 +3,10 @@
 // application #68), agent capability resolution, session CRUD, and
 // acp_session_configure-style preference/model/effort/mode updates.
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { applyEffortToSession, extractEffortOption, normalizeModelSelection } from './acp-connection.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export function createSessionConfig(ctx) {
   const {
@@ -34,6 +37,38 @@ export function createSessionConfig(ctx) {
     if (!meta || typeof meta !== 'object') return null;
     if (meta.effort !== undefined) return meta.effort;
     return extractEffortOption(meta.configOptions || []);
+  }
+
+  function isWidgetsEnabledForCwd(cwd) {
+    if (!cwd) return false;
+    return prefsStore.load().widgetsEnabledByCwd?.[path.resolve(cwd)] === true;
+  }
+
+  // #157: build the stdio `acp-genui` MCP server entry for a session. Only
+  // injected for widgets-enabled workspaces while the widget SSE endpoint is
+  // live (Task 4 wires `getWidgetServerConfig`); otherwise no servers.
+  function buildGenuiMcpServers(session) {
+    if (!session?.cwd || !isWidgetsEnabledForCwd(session.cwd)) return [];
+    let widgetConfig = null;
+    try {
+      widgetConfig = ctx.getWidgetServerConfig?.();
+    } catch {
+      return [];
+    }
+    if (!widgetConfig?.origin || !widgetConfig?.token) return [];
+    return [
+      {
+        name: 'acp-genui',
+        command: process.execPath,
+        args: [path.resolve(__dirname, 'genui-mcp.mjs')],
+        env: [
+          { name: 'ACP_AGY_WIDGET_ENDPOINT', value: `${widgetConfig.origin}/widgets` },
+          { name: 'ACP_AGY_WIDGET_TOKEN', value: String(widgetConfig.token) },
+          { name: 'ACP_AGY_SESSION_ID', value: session.sessionId || '' },
+          { name: 'ACP_AGY_WORKSPACE_CWD', value: path.resolve(session.cwd) },
+        ],
+      },
+    ];
   }
 
   function buildSessionCapabilities(sessionId, agentId) {
@@ -296,6 +331,7 @@ export function createSessionConfig(ctx) {
                 acpSessionId: session.acpSessionId,
                 cwd: session.cwd,
                 localSessionId: session.sessionId,
+                mcpServers: buildGenuiMcpServers(session),
               });
               loadedFromAgent = Boolean(bound);
             } finally {
@@ -322,6 +358,7 @@ export function createSessionConfig(ctx) {
           mode: effectiveMode,
           modelId: effectiveModel,
           ...(desiredEffort ? { effort: desiredEffort } : {}),
+          mcpServers: buildGenuiMcpServers(session),
         });
         sessionStore.update(session.sessionId, { acpSessionId: bound.acpSessionId });
         if (bound.requestedEffort) desiredEffort = bound.requestedEffort;
@@ -680,6 +717,84 @@ export function createSessionConfig(ctx) {
     };
   }
 
+  // #157: persist the per-workspace Generative UI widgets opt-in and, when the
+  // target session is idle and bound to an agent that advertises loadSession,
+  // clear its runtime and rebind via session/load so the acp-genui MCP server
+  // set changes immediately. A streaming turn is never aborted or rebound.
+  async function setWorkspaceWidgets({ cwd, enabled, sessionId, callerConversationId = null } = {}) {
+    const ws = workspaceStore.getActiveState({ conversationId: callerConversationId });
+    const explicitSession = sessionId ? sessionStore.get(sessionId) : null;
+    const rawCwd =
+      (typeof cwd === 'string' && cwd.trim() ? cwd.trim() : null) || explicitSession?.cwd || ws.cwd;
+    const resolvedCwd = path.resolve(rawCwd);
+    const nextEnabled = Boolean(enabled);
+
+    const nextWidgets = { ...(prefsStore.load().widgetsEnabledByCwd || {}) };
+    if (nextEnabled) nextWidgets[resolvedCwd] = true;
+    else delete nextWidgets[resolvedCwd];
+    const prefs = prefsStore.save({ widgetsEnabledByCwd: nextWidgets });
+
+    let targetSession = explicitSession;
+    if (!targetSession) {
+      const focusedId = ctx.getFocusedSessionId?.(callerConversationId);
+      targetSession = focusedId ? sessionStore.get(focusedId) : null;
+    }
+    if (!targetSession) {
+      for (const boundId of sessionRuntime.keys()) {
+        const candidate = sessionStore.get(boundId);
+        if (candidate && path.resolve(candidate.cwd || '') === resolvedCwd) {
+          targetSession = candidate;
+          break;
+        }
+      }
+    }
+    const targetCwdMatches = Boolean(
+      targetSession && targetSession.cwd && path.resolve(targetSession.cwd) === resolvedCwd,
+    );
+    eventBus.push('prefs/updated', { prefs, session: targetSession || null });
+
+    if (!targetCwdMatches) {
+      return { enabled: nextEnabled, cwd: resolvedCwd, prefs, rebound: false, notice: null };
+    }
+
+    const result = (rebound, notice) => ({ enabled: nextEnabled, cwd: resolvedCwd, prefs, rebound, notice });
+    const rt = sessionRuntime.get(targetSession.sessionId);
+    if (!rt?.acpSessionId) {
+      // Not bound yet: the next bind picks up the new preference automatically.
+      return result(false, null);
+    }
+    if (
+      activeTurns.has(targetSession.sessionId) ||
+      loadingSessions.has(targetSession.sessionId) ||
+      bindingPromises.has(targetSession.sessionId)
+    ) {
+      return result(
+        false,
+        'Generative UI widgets preference saved for this workspace; it will take effect on the next new session after the current turn finishes.',
+      );
+    }
+    const connKey = rt.connectionKey || resolveConnectionKey(targetSession.agentId, targetSession);
+    const conn = connections.get(connKey);
+    const canLoad = Boolean(conn?.getCapabilities?.()?.loadSession ?? conn?.agentCapabilities?.loadSession);
+    if (!canLoad) {
+      return result(
+        false,
+        'Generative UI widgets preference saved for this workspace; this agent does not support session/load, so it will take effect on the next new session.',
+      );
+    }
+
+    sessionRuntime.delete(targetSession.sessionId);
+    try {
+      await ensureAcpSessionBound(sessionStore.get(targetSession.sessionId) || targetSession);
+      return result(true, null);
+    } catch (err) {
+      return result(
+        false,
+        `Generative UI widgets preference saved for this workspace, but rebinding the current session failed (${err?.message || String(err)}); it will take effect on the next new session.`,
+      );
+    }
+  }
+
   async function configureSession({ sessionId, agentId, modelId: requestedModelId, mode, configId, value, callerConversationId = null } = {}) {
     let modelId = requestedModelId;
     const focusedId = ctx.getFocusedSessionId(callerConversationId);
@@ -871,6 +986,8 @@ export function createSessionConfig(ctx) {
 
   return {
     resolveEffort,
+    isWidgetsEnabledForCwd,
+    buildGenuiMcpServers,
     buildSessionCapabilities,
     applyModelToBoundSession,
     applyDesiredEffortToBoundSession,
@@ -879,5 +996,6 @@ export function createSessionConfig(ctx) {
     openSession,
     deleteSession,
     configureSession,
+    setWorkspaceWidgets,
   };
 }

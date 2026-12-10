@@ -436,6 +436,21 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         _meta: APP_ONLY,
       },
       {
+        name: 'acp_workspace_widgets',
+        title: 'Set Workspace Generative UI Widgets',
+        description: 'App-only: enable or disable Generative UI widgets (the built-in acp-genui MCP server) for a workspace, rebinding the target idle session when the agent supports session/load.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            cwd: { type: 'string', description: 'Optional workspace directory (defaults to the session or active workspace).' },
+            enabled: { type: 'boolean', description: 'Whether Generative UI widgets are enabled for the workspace.' },
+            sessionId: { type: 'string', description: 'Optional bound session to rebind onto the updated MCP server set.' },
+          },
+          required: ['enabled'],
+        },
+        _meta: APP_ONLY,
+      },
+      {
         name: 'acp_workspace_files',
         title: 'Search Workspace Files',
         description: 'App-only: search workspace files for @file autocomplete.',
@@ -884,6 +899,22 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         const data = hub.setWorkspaceOverride({ ...args, callerConversationId });
         return {
           content: [{ type: 'text', text: `Active workspace set to ${data.workspace.cwd}.` }],
+          structuredContent: data,
+        };
+      }
+
+      if (name === 'acp_workspace_widgets') {
+        const data = await hub.setWorkspaceWidgets({
+          cwd: args.cwd,
+          enabled: Boolean(args.enabled),
+          sessionId: args.sessionId,
+          callerConversationId,
+        });
+        const text =
+          data.notice ||
+          `Generative UI widgets ${data.enabled ? 'enabled' : 'disabled'} for ${data.cwd}.`;
+        return {
+          content: [{ type: 'text', text }],
           structuredContent: data,
         };
       }
