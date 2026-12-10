@@ -512,7 +512,12 @@ export function thoughtPreview(text: string | null | undefined, max = 60): strin
     .map((l) => l.replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ').trim())
     .find(Boolean);
   if (!line) return '';
-  return line.length <= max ? line : `${line.slice(0, max - 1).trimEnd()}…`;
+  if (line.length <= max) return line;
+  // #174: ellipsize at a word boundary when one is near the cut, not mid-word.
+  const cut = line.slice(0, max - 1);
+  const lastSpace = cut.lastIndexOf(' ');
+  const head = lastSpace >= Math.floor(max * 0.6) ? cut.slice(0, lastSpace) : cut.trimEnd();
+  return `${head}…`;
 }
 
 export const BRIEF_THOUGHT_MAX = 160;
@@ -542,7 +547,7 @@ export function formatTimeAgo(ts: number, now = Date.now()): string {
   return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-export function runStatus(items: readonly TranscriptItem[], isStreaming: boolean) {
+export function runStatus(items: readonly TranscriptItem[], isStreaming: boolean, awaitingApproval = false) {
   if (!isStreaming) return null;
 
   let steps = 0;
@@ -561,8 +566,11 @@ export function runStatus(items: readonly TranscriptItem[], isStreaming: boolean
       lastWork ??= item;
     }
   }
-  const step = runningTool ? toolDisplayTitle(runningTool)
-    : lastWork?.kind === 'thought' && lastWork.streaming ? 'Thinking'
-      : replyStarted ? 'Writing reply' : 'Working';
+  // #174: while a permission decision is pending the turn is blocked on the
+  // user, not working.
+  const step = awaitingApproval ? 'Waiting for your approval'
+    : runningTool ? toolDisplayTitle(runningTool)
+      : lastWork?.kind === 'thought' && lastWork.streaming ? 'Thinking'
+        : replyStarted ? 'Writing reply' : 'Working';
   return { step, steps };
 }

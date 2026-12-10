@@ -123,6 +123,20 @@ button:disabled {
   display: none;
 }
 
+/* #174: a pill sliced by the strip edge fades out instead of ending mid-word. */
+.tab-strip.has-overflow-left {
+  mask-image: linear-gradient(to right, transparent 0, black 18px);
+  -webkit-mask-image: linear-gradient(to right, transparent 0, black 18px);
+}
+.tab-strip.has-overflow-right {
+  mask-image: linear-gradient(to left, transparent 0, black 18px);
+  -webkit-mask-image: linear-gradient(to left, transparent 0, black 18px);
+}
+.tab-strip.has-overflow-left.has-overflow-right {
+  mask-image: linear-gradient(to right, transparent 0, black 18px, black calc(100% - 18px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0, black 18px, black calc(100% - 18px), transparent 100%);
+}
+
 /* #81: drag-to-slide must not select label text. */
 .tab-strip {
   user-select: none;
@@ -736,7 +750,9 @@ button:disabled {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px 14px 18px;
+  /* #174: bottom padding must clear the jump-to-latest pill footprint (~36px)
+     even when the last row is plain prose with no footer below it. */
+  padding: 14px 14px 44px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1025,8 +1041,8 @@ button:disabled {
   max-height: 82px;
   overflow-y: auto;
   scrollbar-width: none;
-  mask-image: linear-gradient(to bottom, transparent 0%, black 24%, black 100%);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 24%, black 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, black 10%, black 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 10%, black 100%);
 }
 
 .thought-scroll.live::-webkit-scrollbar {
@@ -2314,8 +2330,8 @@ button:disabled {
 }
 
 .ctrl-pill.ctrl-pill--quiet {
-  background: transparent;
-  border-color: transparent;
+  background: color-mix(in srgb, var(--bg-3) 45%, transparent);
+  border-color: var(--border-2);
   color: var(--fg-3);
 }
 
@@ -2324,8 +2340,8 @@ button:disabled {
 .ctrl-pill.mode-plan,
 .ctrl-pill.ctrl-pill--quiet.mode-auto,
 .ctrl-pill.ctrl-pill--quiet.mode-plan {
-  background: transparent;
-  border-color: transparent;
+  background: color-mix(in srgb, var(--bg-3) 45%, transparent);
+  border-color: var(--border-2);
   color: var(--fg-2);
   font-weight: 500;
 }
@@ -2803,6 +2819,8 @@ button:disabled {
 @media (max-width: 400px) {
   .composer-bar { align-items: flex-end; }
   .composer-pills { flex-wrap: wrap; row-gap: 4px; }
+  /* #174: Agent+Model keep row one; Effort+Mode share row two instead of orphaning Mode. */
+  .composer-agent-model { display: flex; flex-basis: 100%; }
   .composer-agent-model > .ctrl-pill--shrink-first { flex: 0 1 auto; }
   .composer-pills > .ctrl-pill.ctrl-pill--quiet { padding-inline: 3px; }
 }
@@ -2829,6 +2847,15 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.queue-chip-preview {
+  min-width: 0;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-3);
 }
 
 .queue-chip-btn {

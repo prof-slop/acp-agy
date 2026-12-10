@@ -63,11 +63,15 @@ export function useMenuKeyboard({
     const items = getItems().filter((el) => !isDisabled(el));
     // With no nav items (e.g. workspace dialog without recents), focus the first input or the
     // popover itself so focus never stays on the trigger outside the dialog (#26).
+    const firstInput = menuRef.current?.querySelector<HTMLElement>('input:not([disabled])');
     const target =
       (kind === 'dialog' && menuRef.current?.querySelector<HTMLElement>('input[type="search"]:not([disabled])')) ||
       items.find((el) => el.matches(ACTIVE_SELECTOR)) ||
+      // #174: form dialogs (the workspace path popover) start in their input,
+      // not on the first toggle row below it.
+      (kind === 'dialog' ? firstInput : undefined) ||
       items[0] ||
-      menuRef.current?.querySelector<HTMLElement>('input:not([disabled])') ||
+      firstInput ||
       menuRef.current;
     target?.focus();
   }, [open]);

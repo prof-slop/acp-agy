@@ -47,7 +47,9 @@ test('the narrow strip caps the whole pill while its label shrinks around an unm
   assert.match(css, /\.tab-pill-wrap\s*\{[^}]*\bmax-width:\s*100%/);
   assert.match(css, /\.tab-pill-wrap > \.tab-pill\s*\{[^}]*\bmin-width:\s*0/);
   assert.match(css, /\.tab-close-btn\s*\{[^}]*\bflex:\s*0 0 auto/);
-  assert.doesNotMatch(css, /\.tab-strip[^{}]*\{[^}]*mask-image:/);
+  // #174: the base strip stays unmasked; only overflowed edges fade (#81 arrows mark them).
+  assert.doesNotMatch(css, /\.tab-strip\s*\{[^}]*mask-image:/);
+  assert.match(css, /\.tab-strip\.has-overflow-left\s*\{[^}]*mask-image:/);
 });
 
 test('Delete after drag reorder focuses the next tab, or the previous tab from the end (#150)', async () => {

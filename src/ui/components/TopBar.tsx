@@ -920,7 +920,7 @@ export function TopBar({
         )}
         <div
           ref={stripRef}
-          className={`tab-strip${dragView ? ' is-dragging' : ''}${settle ? ' is-settling' : ''}`}
+          className={`tab-strip${dragView ? ' is-dragging' : ''}${settle ? ' is-settling' : ''}${overflow.canScrollLeft ? ' has-overflow-left' : ''}${overflow.canScrollRight ? ' has-overflow-right' : ''}`}
           role="tablist"
           aria-label="Conversation tabs"
           onKeyDown={(e) => {
@@ -1410,7 +1410,6 @@ export function TopBar({
                     : 'Working directory'}
               </div>
               <div className="ws-popover-body">
-                <div className="ws-path-full">{workspace.cwd}</div>
                 <div className="ws-input-row">
                   <input
                     className="ws-input"

@@ -659,6 +659,11 @@ export function Composer({
             <span className="queue-chip-label">
               {queue.count} queued{queue.paused ? ' · paused' : ''}
             </span>
+            {queue.previews.length > 0 && (
+              <span className="queue-chip-preview" title={queue.previews[0]}>
+                {queue.previews[0]}
+              </span>
+            )}
             <button
               type="button"
               className="queue-chip-btn queue-chip-toggle"

@@ -290,7 +290,11 @@ export function App() {
 
   const activeRun = backgroundRuns.find((r) => r.sessionId === activeSession?.sessionId);
   const isStreaming = Boolean(activeRun);
-  const status = runStatus(transcript, isStreaming);
+  const status = runStatus(
+    transcript,
+    isStreaming,
+    pendingPermissions.some((p) => !activeSession?.sessionId || p.sessionId === activeSession.sessionId),
+  );
   const isStopping = Boolean(activeRun && stoppingTurns.includes(activeRun.turnId));
 
   useEffect(() => {

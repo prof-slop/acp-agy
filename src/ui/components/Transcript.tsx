@@ -66,10 +66,16 @@ type RenderBlock =
 function groupItems(items: TranscriptItem[], isStreaming = false): RenderBlock[] {
   const blocks: RenderBlock[] = [];
   let turnStart = -1;
+  let turnToolGroups = 0;
   function finishTurn(end: number) {
     if (turnStart < 0) return;
     const summary = turnSummary(items.slice(turnStart, end));
-    if (summary.tools) blocks.push({ type: 'footer', id: `footer_${items[turnStart].id}`, summary });
+    // #174: a single tool group's header already summarizes it; the footer only
+    // adds information when it aggregates several groups or edited files.
+    if (summary.tools && (summary.filesEdited > 0 || turnToolGroups > 1)) {
+      blocks.push({ type: 'footer', id: `footer_${items[turnStart].id}`, summary });
+    }
+    turnToolGroups = 0;
   }
   for (const [index, item] of items.entries()) {
     if (item.kind === 'user') {
@@ -93,7 +99,10 @@ function groupItems(items: TranscriptItem[], isStreaming = false): RenderBlock[]
     if (item.kind === 'tool') {
       const prev = run.steps[run.steps.length - 1];
       if (prev && prev.type === 'tool-group') prev.items.push(item);
-      else run.steps.push({ type: 'tool-group', id: item.id, items: [item] });
+      else {
+        turnToolGroups++;
+        run.steps.push({ type: 'tool-group', id: item.id, items: [item] });
+      }
     } else {
       run.steps.push({ type: item.kind === 'thought' ? 'thought' : 'permission', item });
     }

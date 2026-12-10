@@ -96,6 +96,10 @@ export function RunsInbox({
   );
   for (const run of visibleRuns) counts[runTaskBucket(run)] += 1;
 
+  // #174: with nothing running and no search, the empty Runs section is only
+  // zero-count noise above Open tabs.
+  if (!needle && visibleRuns.length === 0 && visibleRunSets.length === 0) return null;
+
   return (
     <section aria-label="Runs" className="runs-inbox">
       <div className="popover-heading">Runs in {workspaceName}</div>

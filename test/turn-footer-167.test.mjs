@@ -54,3 +54,25 @@ test('only finished turns with tools get a footer after their final row', () => 
   assert.match(render([noTools[0], { ...withTools[1], files: ['a'] }]),
     /<div class="turn-footer">1 tool · 1 file edited<\/div><\/main>/);
 });
+
+test('a single tools-only group gets no duplicate footer (#174)', () => {
+  const readsOnly = [
+    { id: 'u3', kind: 'user', text: 'Read it' },
+    { id: 'r1', kind: 'tool', toolKind: 'read', status: 'completed' },
+    { id: 'r2', kind: 'tool', toolKind: 'read', status: 'completed' },
+    { id: 'a3', kind: 'assistant', text: 'Read it all' },
+  ];
+  const html = render(readsOnly);
+  assert.doesNotMatch(html, /turn-footer/, 'the group header already summarizes one group');
+  assert.match(html, /tool-group/, 'the group itself still renders with its summary header');
+
+  const twoGroups = [
+    { id: 'u4', kind: 'user', text: 'Do both' },
+    { id: 'e1', kind: 'tool', toolKind: 'edit', status: 'completed' },
+    { id: 'a4', kind: 'assistant', text: 'Halfway' },
+    { id: 's1', kind: 'tool', toolKind: 'execute', status: 'completed' },
+    { id: 'a5', kind: 'assistant', text: 'Done both' },
+  ];
+  assert.match(render(twoGroups), /<div class="turn-footer">2 tools<\/div>/,
+    'several groups still aggregate into one footer');
+});

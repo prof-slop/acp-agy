@@ -42,6 +42,8 @@ test('thoughtPreview gives a one-line peek at a collapsed thought (#96)', async 
   assert.equal(thoughtPreview('\n\n  **Plan** the   fix first  '), 'Plan the fix first');
   const long = thoughtPreview('x'.repeat(200));
   assert.ok(long.length <= 60 && long.endsWith('…'), `got ${long.length}`);
+  // #174: when a word boundary is near the cut, ellipsize there, not mid-word.
+  assert.equal(thoughtPreview('hello world this is a long thought indeed yes', 20), 'hello world this…');
   assert.equal(thoughtPreview(''), '');
   assert.equal(thoughtPreview(undefined), '');
 });
