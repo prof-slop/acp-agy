@@ -176,6 +176,18 @@ export function isToolRunning(status?: string | null): boolean {
   return RUNNING_STATUSES.has(String(status || '').toLowerCase());
 }
 
+export function liveTailLines(output: string, max = 3): string[] {
+  const lines: string[] = [];
+  let end = output.length;
+  while (end > 0 && lines.length < max) {
+    const start = output.lastIndexOf('\n', end - 1) + 1;
+    const line = output.slice(start, end).trimEnd();
+    if (line) lines.push(line);
+    end = start - 1;
+  }
+  return lines.reverse();
+}
+
 /** Verb shown for each normalized tool kind when no better title word applies. */
 const KIND_VERBS: Record<ToolKindName, string> = {
   read: 'Read',

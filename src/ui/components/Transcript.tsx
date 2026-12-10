@@ -3,7 +3,7 @@ import type { StarterChip } from '../starterChips';
 import { friendlyTurnError } from '../agentErrors';
 import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
 import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS, moreLines } from '../truncate';
-import { clampToolTitle, toolDisplayTitle, formatTimeAgo, formatToolDuration, isToolRunning, liveTurnAttribution, normalizeToolKind, sessionMetaLabel, splitToolTitle, toolGroupSummary, thoughtPreview, briefThoughtText, toolKindGlyph, turnAttribution } from '../toolFormat';
+import { clampToolTitle, toolDisplayTitle, formatTimeAgo, formatToolDuration, isToolRunning, liveTailLines, liveTurnAttribution, normalizeToolKind, sessionMetaLabel, splitToolTitle, toolGroupSummary, thoughtPreview, briefThoughtText, toolKindGlyph, turnAttribution } from '../toolFormat';
 import type { AgentModel, GitChangeset, PlanEntry, SessionRecord, TranscriptItem } from '../types';
 import { WidgetRow, type WidgetSseConfig } from './WidgetRow';
 
@@ -225,7 +225,7 @@ const ToolRow = memo(function ToolRow({
         : capText(tool.output, MAX_OUTPUT_CHARS),
     [tool.output, showAllOutput, isOpen],
   );
-  return (
+  return <>
     <details
       className={`tool-item${failed ? ' failed' : ''}`}
       ref={detailsRef}
@@ -293,7 +293,10 @@ const ToolRow = memo(function ToolRow({
         </div>
       )}
     </details>
-  );
+    {running && !isOpen && tool.output && (
+      <pre className="tool-live-tail">{liveTailLines(tool.output).join('\n')}</pre>
+    )}
+  </>;
 });
 
 export const ToolGroupBlock = memo(function ToolGroupBlock({
