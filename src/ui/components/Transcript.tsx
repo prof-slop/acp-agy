@@ -3,7 +3,7 @@ import type { StarterChip } from '../starterChips';
 import { friendlyTurnError } from '../agentErrors';
 import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
 import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS, moreLines } from '../truncate';
-import { clampToolTitle, toolDisplayTitle, formatTimeAgo, formatToolDuration, isToolRunning, liveTailLines, liveTurnAttribution, normalizeToolKind, sessionMetaLabel, splitToolTitle, toolGroupSummary, thoughtPreview, briefThoughtText, toolKindGlyph, turnAttribution } from '../toolFormat';
+import { clampToolTitle, toolDisplayTitle, formatTimeAgo, formatToolDuration, isToolRunning, liveTailLines, liveTurnAttribution, normalizeToolKind, sessionMetaLabel, splitToolTitle, toolGroupSummary, thoughtPreview, briefThoughtText, toolKindGlyph, turnAttribution, turnSummary } from '../toolFormat';
 import type { AgentModel, GitChangeset, PlanEntry, SessionRecord, TranscriptItem } from '../types';
 import { WidgetRow, type WidgetSseConfig } from './WidgetRow';
 
@@ -53,6 +53,7 @@ type WorkStep =
   | { type: 'tool-group'; id: string; items: TranscriptItem[] };
 
 type RenderBlock =
+  | { type: 'footer'; id: string; summary: ReturnType<typeof turnSummary> }
   | { type: 'single'; item: TranscriptItem }
   | { type: 'work'; id: string; steps: WorkStep[] };
 
@@ -61,9 +62,19 @@ type RenderBlock =
  * calls, permission decisions) renders as one step timeline instead of a
  * stack of separate cards. Consecutive tools still share one collapsible group.
  */
-function groupItems(items: TranscriptItem[]): RenderBlock[] {
+function groupItems(items: TranscriptItem[], isStreaming = false): RenderBlock[] {
   const blocks: RenderBlock[] = [];
-  for (const item of items) {
+  let turnStart = -1;
+  function finishTurn(end: number) {
+    if (turnStart < 0) return;
+    const summary = turnSummary(items.slice(turnStart, end));
+    if (summary.tools) blocks.push({ type: 'footer', id: `footer_${items[turnStart].id}`, summary });
+  }
+  for (const [index, item] of items.entries()) {
+    if (item.kind === 'user') {
+      finishTurn(index);
+      turnStart = index;
+    }
     const isWork = item.kind === 'tool' || item.kind === 'thought' || item.kind === 'permission';
     if (!isWork) {
       blocks.push({ type: 'single', item });
@@ -82,6 +93,7 @@ function groupItems(items: TranscriptItem[]): RenderBlock[] {
       run.steps.push({ type: item.kind === 'thought' ? 'thought' : 'permission', item });
     }
   }
+  if (!isStreaming) finishTurn(items.length);
   return blocks;
 }
 
@@ -1146,7 +1158,7 @@ export function Transcript({
     );
   }
 
-  const blocks = groupItems(items);
+  const blocks = groupItems(items, isStreaming);
   // Recovery actions belong to the latest turn so Retry cannot resend a later prompt.
   let lastErrorId: string | null = null;
   for (const it of items) {
@@ -1182,6 +1194,13 @@ export function Transcript({
         onWheel={handleWheel}
       >
         {blocks.map((block) => {
+          if (block.type === 'footer') {
+            const { tools, failed, filesEdited } = block.summary;
+            const parts = [`${tools} ${tools === 1 ? 'tool' : 'tools'}`];
+            if (failed) parts.push(`${failed} failed`);
+            if (filesEdited) parts.push(`${filesEdited} ${filesEdited === 1 ? 'file' : 'files'} edited`);
+            return <div key={block.id} className="turn-footer">{parts.join(' · ')}</div>;
+          }
           if (block.type === 'work') {
             return (
               <div key={block.id} className="work-run">

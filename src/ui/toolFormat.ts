@@ -1,3 +1,5 @@
+import type { TranscriptItem } from './types';
+
 // Presentation helpers for tool rows and per-turn attribution (#45).
 
 export type ToolKindName = 'read' | 'edit' | 'execute' | 'search' | 'fetch' | 'other';
@@ -17,6 +19,21 @@ export function normalizeToolKind(kind?: string | null): ToolKindName {
   if (k === 'read' || k === 'edit' || k === 'execute' || k === 'search' || k === 'fetch') return k;
   if (k === 'delete' || k === 'move') return 'edit';
   return 'other';
+}
+
+export function turnSummary(items: readonly TranscriptItem[]) {
+  let tools = 0;
+  let failed = 0;
+  const paths = new Set<string>();
+  for (const item of items) {
+    if (item.kind !== 'tool') continue;
+    tools++;
+    if (item.status === 'failed') failed++;
+    if (normalizeToolKind(item.toolKind) === 'edit') {
+      for (const path of item.files ?? []) paths.add(path);
+    }
+  }
+  return { tools, failed, filesEdited: paths.size };
 }
 
 export function toolKindGlyph(kind?: string | null): string {
