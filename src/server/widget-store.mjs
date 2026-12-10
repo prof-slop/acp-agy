@@ -572,7 +572,7 @@ html, body {
   color: var(--foreground);
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
 }
-#widget-root { padding: 8px; box-sizing: border-box; }
+#widget-root { padding: 8px; box-sizing: border-box; min-height: 160px; }
 html[data-mode="expanded"] #widget-root { min-height: 100vh; }
 #acp-widget-error {
   margin: 8px;
@@ -674,7 +674,9 @@ const VIEWER_RUNTIME = String.raw`
 
   window.addEventListener('error', function (event) {
     if (event.target && event.target !== window) return;
-    if (event.message) showError(event.message);
+    var message = event.message || '';
+    if (/ResizeObserver loop (?:limit exceeded|completed with undelivered notifications)/i.test(message)) return;
+    if (message) showError(message);
   });
   window.addEventListener('unhandledrejection', function (event) {
     var reason = event.reason;
@@ -736,12 +738,37 @@ const VIEWER_RUNTIME = String.raw`
     document.body.appendChild(script);
   }
 
+  var lastReportedHeight = 0;
   function reportHeight() {
-    var height = Math.max(
-      root ? root.scrollHeight || 0 : 0,
-      document.documentElement.scrollHeight || 0
-    );
-    postToParent({ type: 'acp-widget:resize', widgetId: widgetId, height: Math.ceil(height) });
+    if (!root) return;
+    // documentElement.scrollHeight includes the iframe viewport when widget
+    // CSS uses 100vh/100%, making the reported height feed back into itself.
+    // Measure the content root and prefer its scroll extent so later reflows
+    // can report a smaller value as well as growth.
+    var height = Math.max(root.scrollHeight || 0, root.getBoundingClientRect().height || 0);
+    height = Math.ceil(height);
+    if (!height || height === lastReportedHeight) return;
+    lastReportedHeight = height;
+    postToParent({ type: 'acp-widget:resize', widgetId: widgetId, height: height });
+  }
+
+  function establishViewportFallback() {
+    // A percentage-height/flex chain has no containing height in an intrinsic
+    // iframe. Only add a definite fallback when a zero-height percentage or
+    // flex child demonstrably becomes measurable under the widget's hint.
+    if (!root || document.documentElement.getAttribute('data-mode') !== 'inline') return;
+    var candidates = Array.prototype.slice.call(root.querySelectorAll('*')).filter(function (element) {
+      var style = window.getComputedStyle(element);
+      return style.height === '0px' && (style.flexGrow !== '0' || /%$/.test(element.style.height || ''));
+    });
+    if (!candidates.length) return;
+    var hint = payload.height;
+    var fallback = Number.isFinite(hint) ? Math.min(560, Math.max(160, hint)) : 380;
+    root.style.setProperty('height', fallback + 'px', 'important');
+    var repaired = candidates.some(function (element) {
+      return element.getBoundingClientRect().height > 0;
+    });
+    if (!repaired) root.style.removeProperty('height');
   }
 
   function mountAndRun() {
@@ -767,6 +794,7 @@ const VIEWER_RUNTIME = String.raw`
         fragment.appendChild(clone);
       });
       if (root) root.appendChild(fragment);
+      establishViewportFallback();
     } catch (err) {
       showError(err && err.message ? err.message : err);
       return Promise.resolve();

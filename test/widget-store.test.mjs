@@ -422,6 +422,11 @@ test('#157 buildWidgetViewerHtml embeds a safe JSON payload, presets, theme, and
   ]) {
     assert.ok(viewer.includes(needle), `viewer runtime must include ${needle}`);
   }
+  assert.match(viewer, /function establishViewportFallback\(\)[\s\S]*root\.style\.setProperty\('height', fallback \+ 'px', 'important'\)/, 'inline percentage/flex layouts must receive a definite height only when a zero-sized child recovers');
+  assert.match(viewer, /ResizeObserver loop \(\?:limit exceeded\|completed with undelivered notifications\)/, 'benign ResizeObserver loop notifications must not become widget errors');
+  assert.match(viewer, /root\.scrollHeight[\s\S]*root\.getBoundingClientRect\(\)\.height/, 'height reports must use content-root dimensions');
+  assert.match(viewer, /height === lastReportedHeight/, 'duplicate height reports must be suppressed');
+  assert.doesNotMatch(viewer, /document\.documentElement\.scrollHeight/, 'viewport scroll height must not feed back into inline sizing');
   assert.ok(
     viewer.includes("if (!event.source || event.source !== window.parent) return;"),
     'viewer runtime must reject messages from any source that is not window.parent',
