@@ -102,7 +102,7 @@ export function createGenuiServer() {
         name: 'render_widget',
         title: 'Render Widget',
         description:
-          'Render a fluid, interactive HTML fragment inline (<= 430px; height is an initial hint). Never set top-level height:100%, 100vh, or h-screen; avoid nested scrollers. Use preset libraries only. Follow strict CSP and safe math/graph rules. Make this the final tool call, then explain the result in prose.',
+          'Render a fluid, interactive HTML fragment inline (<= 430px; height is an initial hint). Never set top-level height:100%, 100vh, or h-screen; avoid nested scrollers. The host already draws the card, border, background and padding: do not add an outer border/background/shadow/max-width wrapper, and fill the full width. Use preset libraries only. Follow strict CSP and safe math/graph rules. Make this the final tool call, then explain the result in prose.',
         inputSchema: {
           type: 'object',
           properties: WIDGET_PROPERTIES,

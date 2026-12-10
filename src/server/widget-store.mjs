@@ -797,6 +797,47 @@ const VIEWER_RUNTIME = String.raw`
     postToParent({ type: 'acp-widget:resize', widgetId: widgetId, height: height });
   }
 
+  function neutralizeOuterFrame() {
+    // #170: the host already draws the card; strip a lone wrapper's own frame.
+    try {
+      if (!root) return;
+      var only = null;
+      for (var i = 0; i < root.children.length; i++) {
+        var child = root.children[i];
+        if (/^(STYLE|SCRIPT|LINK)$/.test(child.tagName)) continue;
+        if (only) return;
+        only = child;
+      }
+      // Only plain wrapper containers; a lone bordered canvas or table keeps its frame.
+      if (!only || !/^(DIV|SECTION|MAIN|ARTICLE)$/.test(only.tagName)) return;
+      var cs = getComputedStyle(only);
+      var bordered = ['top', 'right', 'bottom', 'left'].some(function (side) {
+        return parseFloat(cs.getPropertyValue('border-' + side + '-width')) > 0 &&
+          cs.getPropertyValue('border-' + side + '-style') !== 'none';
+      });
+      if (!bordered && cs.getPropertyValue('box-shadow') === 'none') return;
+      var rootWidth = root.getBoundingClientRect().width;
+      var narrower = only.getBoundingClientRect().width < rootWidth - 1;
+      var pageBg = getComputedStyle(document.body).getPropertyValue('background-color');
+      var ownBg = cs.getPropertyValue('background-color');
+      var st = only.style;
+      st.setProperty('border', '0');
+      st.setProperty('box-shadow', 'none');
+      st.setProperty('border-radius', '0');
+      st.setProperty('max-width', 'none');
+      st.setProperty('margin-left', '0');
+      st.setProperty('margin-right', '0');
+      if (narrower) st.setProperty('width', '100%');
+      // A wrapper painted with the theme's own surface colors is just another card.
+      var probe = document.createElement('div');
+      probe.style.cssText = 'position:absolute;visibility:hidden;background:var(--card)';
+      document.body.appendChild(probe);
+      var cardBg = getComputedStyle(probe).getPropertyValue('background-color');
+      probe.remove();
+      if (ownBg === pageBg || ownBg === cardBg) st.setProperty('background', 'transparent');
+    } catch (err) { /* best effort */ }
+  }
+
   function establishViewportFallback() {
     // A percentage-height/flex chain has no containing height in an intrinsic
     // iframe. Only add a definite fallback when a zero-height percentage or
@@ -839,6 +880,7 @@ const VIEWER_RUNTIME = String.raw`
         fragment.appendChild(clone);
       });
       if (root) root.appendChild(fragment);
+      neutralizeOuterFrame();
       establishViewportFallback();
     } catch (err) {
       showError(err && err.message ? err.message : err);

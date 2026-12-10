@@ -181,6 +181,7 @@ export interface ToolSummaryItem {
   toolKind?: string;
   files?: string[];
   output?: string;
+  rawOutput?: unknown;
   rawInput?: Record<string, unknown> | null;
   input?: Record<string, unknown> | null;
 }
@@ -286,6 +287,33 @@ export function toolTarget(item: ToolSummaryItem): string {
   return '';
 }
 
+/**
+ * #170: OpenCode wraps MCP calls in a generic `execute` tool. Name the call by
+ * what it did when its JSON output is a widget result or a tool lookup.
+ */
+function wrappedToolLabel(item: ToolSummaryItem): string {
+  if (leadingWord(flattenTitle(item.title)) !== 'execute') return '';
+  const raw = item.output ?? item.rawOutput;
+  let data: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      return '';
+    }
+  }
+  if (!data || typeof data !== 'object') return '';
+  const obj = data as Record<string, unknown>;
+  if (typeof obj.id === 'string' && obj.id.startsWith('widget_') && typeof obj.mode === 'string' && typeof obj.title === 'string') {
+    return `Render widget · ${flattenTitle(obj.title)}`;
+  }
+  if (Array.isArray(obj.items) && obj.items.length > 0) {
+    const first = obj.items[0] as Record<string, unknown> | null;
+    if (first && typeof first.path === 'string' && first.path.startsWith('tools[')) return 'Look up tools';
+  }
+  return '';
+}
+
 /** The command a tool call runs, e.g. `npm test` out of `Bash npm test`. */
 function commandTarget(title: string): string {
   if (!title) return '';
@@ -300,6 +328,8 @@ function commandTarget(title: string): string {
  * `Running: npm test` for shell commands (#78).
  */
 export function toolCallLabel(item: ToolSummaryItem): string {
+  const wrapped = wrappedToolLabel(item);
+  if (wrapped) return wrapped;
   const kind = normalizeToolKind(item.toolKind);
   const title = flattenTitle(item.title);
   const word = leadingWord(title);
@@ -317,6 +347,8 @@ export function toolCallLabel(item: ToolSummaryItem): string {
 
 /** Short chip identifying a tool call: a filename when known, else a label. */
 export function toolCallChip(item: ToolSummaryItem): string {
+  const wrapped = wrappedToolLabel(item);
+  if (wrapped) return wrapped;
   const target = toolTarget(item);
   if (target) return target;
   const kind = normalizeToolKind(item.toolKind);
@@ -324,7 +356,8 @@ export function toolCallChip(item: ToolSummaryItem): string {
   const word = leadingWord(title);
   if (kind === 'execute' || COMMAND_VERBS.has(word)) {
     const cmd = commandTarget(title);
-    if (cmd) return cmd;
+    // Chips only describe settled calls, so never fall back to a present-tense verb.
+    return cmd || 'Command';
   }
   return toolCallLabel(item) || title || 'Tool';
 }
@@ -410,6 +443,8 @@ const BARE_SEARCH_TITLES = new Set(['grep', 'search', 'find', 'glob']);
  * `rawInput`. Enrich those titles and strip `workspaceCwd` from paths.
  */
 export function toolDisplayTitle(item: ToolSummaryItem, workspaceCwd?: string | null): string {
+  const wrapped = wrappedToolLabel(item);
+  if (wrapped) return wrapped;
   let title = item.title || '';
   const flat = flattenTitle(title);
   const verb = TITLE_VERBS[leadingWord(flat)];
@@ -504,11 +539,13 @@ export function runStatus(items: readonly TranscriptItem[], isStreaming: boolean
   if (!isStreaming) return null;
 
   let steps = 0;
+  let replyStarted = false;
   let runningTool: TranscriptItem | undefined;
   let lastWork: TranscriptItem | undefined;
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i];
     if (item.kind === 'user') break;
+    if (item.kind === 'assistant' && item.text) replyStarted = true;
     if (item.kind === 'tool') {
       steps++;
       if (!runningTool && isToolRunning(item.status)) runningTool = item;
@@ -518,6 +555,7 @@ export function runStatus(items: readonly TranscriptItem[], isStreaming: boolean
     }
   }
   const step = runningTool ? toolDisplayTitle(runningTool)
-    : lastWork?.kind === 'thought' && lastWork.streaming ? 'Thinking' : 'Writing reply';
+    : lastWork?.kind === 'thought' && lastWork.streaming ? 'Thinking'
+      : replyStarted ? 'Writing reply' : 'Working';
   return { step, steps };
 }
