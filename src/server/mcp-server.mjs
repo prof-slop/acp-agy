@@ -20,6 +20,10 @@ const RESOURCE_META = {
   },
 };
 
+// #157: the KaTeX stylesheet is inlined but its fonts are loaded from the
+// jsDelivr CDN, so the app iframe must be allowed to fetch that origin.
+const RESOURCE_DOMAINS = ['https://cdn.jsdelivr.net'];
+
 const APP_ONLY = { ui: { visibility: ['app'] } };
 
 // #126: Antigravity tags every tools/call made from a conversation (including the
@@ -34,13 +38,14 @@ export function getCallerConversationId(req, extra) {
 export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appHtmlPath = DEFAULT_HTML_PATH } = {}) {
   const getResourceMeta = () => {
     const origin = sseServer?.getClientConfig()?.origin;
-    if (!origin) return RESOURCE_META;
+    const csp = {
+      ...(origin ? { connectDomains: [origin] } : {}),
+      resourceDomains: [...RESOURCE_DOMAINS],
+    };
     return {
       ui: {
         ...RESOURCE_META.ui,
-        csp: {
-          connectDomains: [origin],
-        },
+        csp,
       },
     };
   };

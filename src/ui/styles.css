@@ -1222,6 +1222,20 @@ button:disabled {
   border-radius: 4px;
 }
 
+/* #157: KaTeX math. Display equations scroll inside the prose column instead of
+   overflowing the pane, inline math inherits the prose size and color. */
+.assistant-prose .math-display {
+  overflow-x: auto;
+  max-width: 100%;
+  margin: 8px 0;
+  padding: 2px 0;
+}
+
+.assistant-prose .katex {
+  font-size: 1.02em;
+  color: inherit;
+}
+
 /* #61/#64: markdown tables scroll horizontally in a wrapper instead of
    collapsing to `display: block` (which crushes column min-widths and slices
    words/inline code mid-identifier in narrow panes). */

@@ -23,6 +23,7 @@
     "@agentclientprotocol/sdk": "^2.12.1",
     "@modelcontextprotocol/ext-apps": "^1.7.5",
     "@modelcontextprotocol/sdk": "^1.27.1",
+    "katex": "^0.19.1",
     "marked": "^15.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

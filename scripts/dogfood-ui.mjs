@@ -753,7 +753,8 @@ export async function startDogfoodHost({
           "script-src 'unsafe-inline'",
           "style-src 'unsafe-inline'",
           'img-src data: blob:',
-          'font-src data: blob:',
+          // #157: the KaTeX stylesheet loads its fonts from the jsDelivr CDN.
+          'font-src data: blob: https://cdn.jsdelivr.net',
           'media-src data: blob:',
           `connect-src ${connectSrc}`,
         ].join('; ');

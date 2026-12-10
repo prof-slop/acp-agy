@@ -238,19 +238,29 @@ test('MCP server exposes connectDomains CSP and acp_bootstrap sse config when SS
   try {
     const listed1 = await clientWithSse.listResources();
     assert.deepEqual(listed1.resources[0]._meta, {
-      ui: { prefersBorder: false, csp: { connectDomains: [info.origin] } },
+      ui: {
+        prefersBorder: false,
+        csp: { connectDomains: [info.origin], resourceDomains: ['https://cdn.jsdelivr.net'] },
+      },
     });
     const read1 = await clientWithSse.readResource({ uri: APP_URI });
     assert.deepEqual(read1.contents[0]._meta, {
-      ui: { prefersBorder: false, csp: { connectDomains: [info.origin] } },
+      ui: {
+        prefersBorder: false,
+        csp: { connectDomains: [info.origin], resourceDomains: ['https://cdn.jsdelivr.net'] },
+      },
     });
     const boot1 = await clientWithSse.callTool({ name: 'acp_bootstrap', arguments: {} });
     assert.deepEqual(boot1.structuredContent.sse, { url: info.url, token: info.token });
 
     const listed2 = await clientWithoutSse.listResources();
-    assert.deepEqual(listed2.resources[0]._meta, { ui: { prefersBorder: false } });
+    assert.deepEqual(listed2.resources[0]._meta, {
+      ui: { prefersBorder: false, csp: { resourceDomains: ['https://cdn.jsdelivr.net'] } },
+    });
     const read2 = await clientWithoutSse.readResource({ uri: APP_URI });
-    assert.deepEqual(read2.contents[0]._meta, { ui: { prefersBorder: false } });
+    assert.deepEqual(read2.contents[0]._meta, {
+      ui: { prefersBorder: false, csp: { resourceDomains: ['https://cdn.jsdelivr.net'] } },
+    });
     const boot2 = await clientWithoutSse.callTool({ name: 'acp_bootstrap', arguments: {} });
     assert.equal(boot2.structuredContent.sse, undefined);
   } finally {

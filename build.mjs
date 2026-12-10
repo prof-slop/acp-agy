@@ -106,7 +106,17 @@ const result = await build({
 const js = result.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
 const rawCss = readFileSync(path.join(__dirname, 'src', 'ui', 'styles.css'), 'utf8');
 const minifiedCss = await transform(rawCss, { loader: 'css', minify: true });
-const css = minifiedCss.code.replace(/<\/style/gi, '<\\/style');
+
+// #157: KaTeX ships a stylesheet that points at its own `fonts/` folder. The
+// bundle must stay self-contained, so the fonts are loaded from the jsDelivr
+// CDN instead (the app iframe allows that origin through its CSP).
+const katexPkg = JSON.parse(readFileSync(path.join(__dirname, 'node_modules', 'katex', 'package.json'), 'utf8'));
+const katexCss = readFileSync(path.join(__dirname, 'node_modules', 'katex', 'dist', 'katex.min.css'), 'utf8');
+const katexFontBase = `https://cdn.jsdelivr.net/npm/katex@${katexPkg.version}/dist/fonts/`;
+const katexCssWithCdnFonts = katexCss.replace(/url\(fonts\//g, `url(${katexFontBase}`);
+const minifiedKatexCss = await transform(katexCssWithCdnFonts, { loader: 'css', minify: true });
+
+const css = `${minifiedCss.code}\n${minifiedKatexCss.code}`.replace(/<\/style/gi, '<\\/style');
 
 // Keep the shell on one line: whitespace between tags is the only remaining slack (#79).
 const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>ACP</title><style>${css}</style></head><body><div id="root"></div><script>${js}</script></body></html>`;

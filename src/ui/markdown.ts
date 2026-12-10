@@ -1,4 +1,5 @@
 import { Marked, Renderer } from 'marked';
+import katex from 'katex';
 
 function escapeHtml(text: string): string {
   return text
@@ -9,12 +10,236 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
+/* ------------------------------------------------------------------ *
+ * #157: LaTeX math rendering (KaTeX).
+ *
+ * `marked` has no math support, so math is added as two tokenizer/renderer
+ * extensions:
+ *   - block:  `$$ ... $$` and `\[ ... \]` -> display math in a scroll box
+ *   - inline: `$ ... $` and `\( ... \)`     -> inline math
+ *
+ * The delimiter rules follow Pandoc/KaTeX so prose currency ("$5 to $10"),
+ * escaped dollars ("\$x\$") and code (`$x+y$`) stay literal text.
+ * ------------------------------------------------------------------ */
+
+const KATEX_OPTIONS = {
+  // Broken TeX must never break the transcript: KaTeX renders the offending
+  // source in an error span instead of throwing.
+  throwOnError: false,
+  strict: false,
+  // No `\includegraphics`/`\href`/`\htmlClass`: agent output is untrusted.
+  trust: false,
+} as const;
+
+/** Render one expression with KaTeX; never throws. */
+function renderMath(expression: string, displayMode: boolean): string {
+  try {
+    return katex.renderToString(expression, { ...KATEX_OPTIONS, displayMode });
+  } catch {
+    return `<span class="math-error">${escapeHtml(expression)}</span>`;
+  }
+}
+
+interface MathMatch {
+  /** Raw source consumed from the markdown, delimiters included. */
+  raw: string;
+  /** Expression without the delimiters. */
+  text: string;
+}
+
+/** True when the character at `index` is escaped by an odd number of backslashes. */
+function isEscaped(src: string, index: number): boolean {
+  let backslashes = 0;
+  for (let i = index - 1; i >= 0 && src[i] === '\\'; i -= 1) backslashes += 1;
+  return backslashes % 2 === 1;
+}
+
+/**
+ * Skip the code span starting at `index` (a backtick run). Returns the index
+ * just after the closing run, or -1 when the span is never closed.
+ */
+function skipCodeSpan(src: string, index: number): number {
+  let open = index;
+  while (src[open] === '`') open += 1;
+  const runLength = open - index;
+  let i = open;
+  while (i < src.length) {
+    if (src[i] !== '`') {
+      i += 1;
+      continue;
+    }
+    let end = i;
+    while (src[end] === '`') end += 1;
+    if (end - i === runLength) return end;
+    i = end;
+  }
+  return -1;
+}
+
+/**
+ * Find the delimiter that closes a math span. Code spans and escaped
+ * delimiters are skipped so `` `$x$` `` and `\$` never close a span.
+ * Inline math may not span a line break, so the scan stops there.
+ * Returns the index of the delimiter or -1.
+ */
+function findCloser(src: string, from: number, closer: string): number {
+  let i = from;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === '\n') return -1;
+    if (ch === '`') {
+      const end = skipCodeSpan(src, i);
+      if (end < 0) return -1;
+      i = end;
+      continue;
+    }
+    if (src.startsWith(closer, i)) {
+      if (!isEscaped(src, i)) return i;
+      i += closer.length;
+      continue;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+/**
+ * Match an inline math span starting at `at`:
+ *   - the opening delimiter must not be followed by whitespace,
+ *   - the closing delimiter must not be preceded by whitespace,
+ *   - the closing delimiter must not be followed by a digit (currency),
+ *   - a single `$...$` may not span a line break.
+ */
+function matchInlineMath(src: string, at: number): MathMatch | undefined {
+  // `$$`/`\[` are display forms and belong to the block extension.
+  if (src.startsWith('$$', at)) return undefined;
+  if (at > 0 && src[at - 1] === '$') return undefined;
+
+  const paren = src.startsWith('\\(', at);
+  const open = paren ? at + 2 : at + 1;
+  if (open >= src.length) return undefined;
+  if (/\s/.test(src[open])) return undefined;
+
+  const closer = paren ? '\\)' : '$';
+  const close = findCloser(src, open, closer);
+  if (close < 0) return undefined;
+
+  const text = src.slice(open, close);
+  if (!text) return undefined;
+  if (/\s/.test(text[text.length - 1])) return undefined;
+
+  const after = src[close + closer.length];
+  if (after !== undefined && /[0-9]/.test(after)) return undefined;
+
+  return { raw: src.slice(at, close + closer.length), text };
+}
+
+/**
+ * Match a display math span at the start of a block: `$$ ... $$` or `\[ ... \]`.
+ * The closing delimiter must not be followed by a digit and the body may not
+ * contain a blank line (that would be two paragraphs, not one equation).
+ */
+function matchBlockMath(src: string, at: number): MathMatch | undefined {
+  let open = -1;
+  let closer = '';
+  if (src.startsWith('$$', at)) {
+    open = at + 2;
+    closer = '$$';
+  } else if (src.startsWith('\\[', at)) {
+    open = at + 2;
+    closer = '\\]';
+  }
+  if (open < 0) return undefined;
+
+  let i = open;
+  while (i < src.length) {
+    const idx = src.indexOf(closer, i);
+    if (idx < 0) return undefined;
+    const after = src[idx + closer.length];
+    if (after !== undefined && /[0-9]/.test(after)) {
+      i = idx + closer.length;
+      continue;
+    }
+    const text = src.slice(open, idx).trim();
+    if (text && !/\n[ \t]*\n/.test(text)) {
+      return { raw: src.slice(at, idx + closer.length), text };
+    }
+    i = idx + closer.length;
+  }
+  return undefined;
+}
+
+/**
+ * Locate the next inline math opener so `marked` ends the current text run
+ * there and the math tokenizer can take over. Code spans and escaped dollars
+ * are skipped. Only the current line is scanned: an inline formula never spans
+ * a line break and `marked` ends the text run at every line break anyway.
+ */
+function findMathStart(src: string): number | undefined {
+  const lineEnd = src.indexOf('\n');
+  const limit = lineEnd < 0 ? src.length : lineEnd;
+  let i = 0;
+  while (i < limit) {
+    const ch = src[i];
+    if (ch === '`') {
+      const end = skipCodeSpan(src, i);
+      if (end < 0) return undefined;
+      i = end;
+      continue;
+    }
+    if (ch === '\\') {
+      if (src[i + 1] === '(' && !isEscaped(src, i) && matchInlineMath(src, i)) return i;
+      i += 2;
+      continue;
+    }
+    if (ch === '$') {
+      if (!isEscaped(src, i) && matchInlineMath(src, i)) return i;
+      i += 1;
+      continue;
+    }
+    i += 1;
+  }
+  return undefined;
+}
+
+const blockMathExtension = {
+  name: 'mathBlock',
+  level: 'block' as const,
+  tokenizer(src: string) {
+    const match = matchBlockMath(src, 0);
+    if (!match) return undefined;
+    return { type: 'mathBlock', raw: match.raw, text: match.text };
+  },
+  renderer(token: { raw: string; text: string }) {
+    return `<div class="math-display">${renderMath(token.text, true)}</div>`;
+  },
+};
+
+const inlineMathExtension = {
+  name: 'mathInline',
+  level: 'inline' as const,
+  start(src: string) {
+    return findMathStart(src);
+  },
+  tokenizer(src: string) {
+    const match = matchInlineMath(src, 0);
+    if (!match) return undefined;
+    return { type: 'mathInline', raw: match.raw, text: match.text };
+  },
+  renderer(token: { raw: string; text: string }) {
+    return renderMath(token.text, false);
+  },
+};
+
 const marked = new Marked({
   gfm: true,
   breaks: true,
 });
 
 marked.use({
+  // #157: LaTeX math. The extensions are registered before the renderer
+  // overrides so `marked` keeps its native code-fence/inline-code precedence.
+  extensions: [blockMathExtension, inlineMathExtension],
   renderer: {
     html({ text }) {
       return escapeHtml(text);
@@ -51,16 +276,32 @@ const SOFT_WRAP_MIN_WORD = 24;
  * letter (`director` / `y`). Insert `<wbr>` after `/`, `_` and `-` inside long
  * words so they wrap at separators first. Only text nodes are touched: tags and
  * attributes (hrefs) are skipped, and `<pre>` blocks keep their exact text.
+ *
+ * #157: KaTeX markup is skipped as well — a `<wbr>` inside a `<span class="katex">`
+ * subtree would break the equation layout. The whole subtree is tracked by
+ * counting `<span>`/`</span>` pairs and remembering the depth at which the
+ * KaTeX span was opened.
  */
 export function softWrapLongWords(html: string): string {
   let preDepth = 0;
+  let spanDepth = 0;
+  // Span depth at which the current KaTeX subtree was opened (-1 = none).
+  let katexDepth = -1;
   return html.replace(/(<[^>]*>)|([^<]+)/g, (_match, tag: string | undefined, text: string | undefined) => {
     if (tag) {
       if (/^<pre[\s>]/i.test(tag)) preDepth += 1;
       else if (/^<\/pre>/i.test(tag)) preDepth = Math.max(0, preDepth - 1);
+      if (/^<span[\s>]/i.test(tag)) {
+        if (katexDepth < 0 && /<span[^>]*class="katex/i.test(tag)) katexDepth = spanDepth;
+        spanDepth += 1;
+      } else if (/^<\/span>/i.test(tag)) {
+        spanDepth = Math.max(0, spanDepth - 1);
+        if (katexDepth >= 0 && spanDepth <= katexDepth) katexDepth = -1;
+      }
       return tag;
     }
     if (preDepth > 0 || !text) return text || '';
+    if (katexDepth >= 0) return text;
     return text.replace(new RegExp(`\\S{${SOFT_WRAP_MIN_WORD},}`, 'g'), (word) =>
       word.replace(/([/_-])(?=[^\s/_-])/g, '$1<wbr>'),
     );
