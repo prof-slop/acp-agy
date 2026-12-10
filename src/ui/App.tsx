@@ -95,7 +95,7 @@ function widgetUriToFilePath(uri: string): string {
   return trimmed;
 }
 
-function RunStrip({ step, steps, startedAt }: { step: string; steps: number; startedAt: number }) {
+function RunStrip({ step, steps, startedAt, waiting = false }: { step: string; steps: number; startedAt: number; waiting?: boolean }) {
   const elapsed = () => Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
   const [seconds, setSeconds] = useState(elapsed);
   useEffect(() => {
@@ -110,11 +110,11 @@ function RunStrip({ step, steps, startedAt }: { step: string; steps: number; sta
   }
 
   return (
-    <button type="button" className="run-strip" onClick={scrollToWork}>
-      <span className="dot" aria-hidden="true" />
+    <button type="button" className={`run-strip${waiting ? ' is-waiting' : ''}`} onClick={scrollToWork}>
+      <span className={waiting ? 'dot' : 'dot busy'} aria-hidden="true" />
       <span className="run-strip-step">{step}</span>
-      <span>· {steps} {steps === 1 ? 'step' : 'steps'}</span>
-      <span>· {seconds}s</span>
+      <span className="run-strip-meta">· {steps} {steps === 1 ? 'step' : 'steps'}</span>
+      <span className="run-strip-meta">· {seconds}s</span>
     </button>
   );
 }
@@ -290,11 +290,10 @@ export function App() {
 
   const activeRun = backgroundRuns.find((r) => r.sessionId === activeSession?.sessionId);
   const isStreaming = Boolean(activeRun);
-  const status = runStatus(
-    transcript,
-    isStreaming,
-    pendingPermissions.some((p) => !activeSession?.sessionId || p.sessionId === activeSession.sessionId),
+  const awaitingApproval = pendingPermissions.some(
+    (p) => !activeSession?.sessionId || p.sessionId === activeSession.sessionId,
   );
+  const status = runStatus(transcript, isStreaming, awaitingApproval);
   const isStopping = Boolean(activeRun && stoppingTurns.includes(activeRun.turnId));
 
   useEffect(() => {
@@ -2012,7 +2011,7 @@ export function App() {
         />
       )}
 
-      {status && activeRun && <RunStrip key={activeRun.turnId} {...status} startedAt={activeRun.startedAt} />}
+      {status && activeRun && <RunStrip key={activeRun.turnId} {...status} startedAt={activeRun.startedAt} waiting={awaitingApproval} />}
       <Composer
         agents={agents}
         selectedAgentId={selectedAgentId}

@@ -30,8 +30,10 @@ test('runStatus says waiting for approval while a permission is pending (#174)',
   assert.equal(runStatus(items, true, true).step, 'Waiting for your approval');
   assert.equal(runStatus(items, true).step, 'Working', 'default behavior is unchanged');
   assert.equal(runStatus(items, false, true), null, 'no strip once the turn ends');
-  assert.match(appSrc, /runStatus\([\s\S]*?pendingPermissions\.some\(/,
-    'App feeds the pending-permission state into runStatus');
+  assert.match(appSrc, /const awaitingApproval = pendingPermissions\.some\(/,
+    'App derives the pending-permission state');
+  assert.match(appSrc, /runStatus\(transcript, isStreaming, awaitingApproval\)/,
+    'App feeds it into runStatus');
 });
 
 test('tab strip fades sliced pills at overflowing edges (#174)', () => {
@@ -67,6 +69,15 @@ test('workspace menu drops the duplicated path display (#174)', () => {
 
 test('empty Runs section collapses in History (#174)', () => {
   assert.match(runsInboxSrc, /if \(!needle && visibleRuns\.length === 0 && visibleRunSets\.length === 0\) return null;/);
+});
+
+test('run strip is an inset chip aligned with the composer (#174)', () => {
+  assert.match(css, /\.run-strip\s*\{[^}]*width:\s*calc\(100% - 20px\)/,
+    'inset matches .composer-wrap side padding, not edge to edge');
+  assert.match(css, /\.run-strip\s*\{[^}]*border-radius:\s*999px/);
+  assert.match(css, /\.run-strip\.is-waiting > \.dot\s*\{[^}]*background:\s*var\(--warning\)/,
+    'waiting state gets an amber dot');
+  assert.match(appSrc, /waiting=\{awaitingApproval\}/, 'App passes the waiting state into RunStrip');
 });
 
 test('the detached turn footer is gone (#174)', () => {
