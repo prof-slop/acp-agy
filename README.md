@@ -75,7 +75,7 @@ For long turns, pass `waitSec: 0` to `acp_delegate` and run the returned `waitCm
 
 ### Modes and workspace safety
 
-The pane starts in `Ask` mode. Whichever mode you pick (`Ask`, `Auto`, `Plan`, or an agent-specific mode) persists globally across sessions, chats, and restarts. Client-side writes outside the active workspace, including writes through symlinks, always ask for confirmation.
+The pane starts in `Ask` mode. Whichever mode you pick (`Ask`, `Auto`, `Plan`, or an agent-specific mode) persists globally across sessions, chats, and restarts. Client-side writes outside the active workspace, including writes through symlinks, always ask for confirmation. When an agent asks a structured question (ACP form elicitation — for example OpenCode's `question` tool), it appears as a form above the composer with its options and an optional custom-answer field; answering sends the choice back to the model, and cancelling lets it continue without one. Headless/delegated runs with no pane open are cancelled immediately rather than left waiting.
 
 ### Headless CLI (`acp-run`)
 

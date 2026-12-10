@@ -6,6 +6,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 
 ### Added
 
+- Agent questions now render as a form in the pane: the pane advertises ACP form elicitation, so tools like OpenCode's `question` show their options (with descriptions and an optional custom-answer field) above the composer; answering returns the choice to the model and cancelling lets it continue. Delegated/headless sessions without the pane open cancel immediately instead of hanging. [#156](https://github.com/prof-slop/acp-agy/issues/156) (`37de37a`)
 - Generative UI agents get firmer widget guidance: the always-sent instructions now point them to the right library instead of hand-drawn SVG, a two-column layout to stay compact, and `updateModelContext` / `askAgent` so widgets talk to the chat. A new read-only `widget_guide` tool returns short recipes for JSXGraph, Plotly, Three.js, Chart.js, Mermaid, D3, KaTeX, layout and the chat bridge on request, and shows as "Read widget guide · <topic>" in the timeline. [#173](https://github.com/prof-slop/acp-agy/issues/173) (`d7fa98a`)
 - While a turn runs, a small strip above the composer shows the current step, the step count and elapsed time; click it to jump to the running step. [#168](https://github.com/prof-slop/acp-agy/issues/168) (`be88d2c`)
 - Finished turns that used tools end with a quiet summary line, such as "6 tools · 1 failed · 3 files edited". [#167](https://github.com/prof-slop/acp-agy/issues/167) (`c4a5720`)
