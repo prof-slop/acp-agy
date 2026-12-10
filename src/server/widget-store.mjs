@@ -595,6 +595,9 @@ html, body {
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
 }
+/* #172: keep the content width fixed whether or not a scrollbar shows, so
+   width-scaled widgets settle instead of keeping an empty scrollbar. */
+html { scrollbar-gutter: stable; }
 #widget-root { padding: 8px; box-sizing: border-box; min-height: 160px; }
 html[data-mode="expanded"] #widget-root { min-height: 100vh; }
 #acp-widget-loading {
