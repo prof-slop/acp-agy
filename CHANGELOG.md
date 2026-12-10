@@ -6,6 +6,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 
 ### Added
 
+- Finished turns that used tools end with a quiet summary line, such as "6 tools · 1 failed · 3 files edited". [#167](https://github.com/prof-slop/acp-agy/issues/167) (`c4a5720`)
 - A running tool now shows the last three lines of its output under its row, so long commands no longer look frozen. [#166](https://github.com/prof-slop/acp-agy/issues/166) (`73449f9`)
 
 ### Fixed
