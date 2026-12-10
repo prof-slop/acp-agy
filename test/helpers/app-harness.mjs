@@ -90,7 +90,16 @@ export async function mountAppHarness(callServerToolImpl, { realComponents = [] 
       b.onLoad({ filter: /.*/, namespace: 'comp-stub' }, (args) => {
         const name = args.path;
         const extra =
-          name === 'TopBar'
+          name === 'WidgetRow'
+            ? `
+              export function WidgetOverlay(props) {
+                return { type: 'WidgetOverlay', props };
+              }
+              export function buildWidgetIframeUrl() { return null; }
+              export function parseWidgetBridgeMessage() { return null; }
+              export function clampWidgetHeight() { return 380; }
+            `
+            : name === 'TopBar'
             ? `
               export function selectVisibleTabs(sessions, activeSession, conversationId, _tabOrder, keepIds) {
                 const list = Array.isArray(sessions) ? sessions : [];

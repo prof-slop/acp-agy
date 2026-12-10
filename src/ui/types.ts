@@ -83,6 +83,8 @@ export interface PrefsState {
   pinnedCwd: string | null;
   /** #151: presets keyed by absolute project cwd; global defaults stay untouched. */
   presetsByCwd?: Record<string, WorkspacePreset[]>;
+  /** #157: Generative UI widgets opt-in keyed by absolute project cwd. */
+  widgetsEnabledByCwd?: Record<string, boolean>;
 }
 
 /** #87: one subscription rate-limit window reported by Claude Code or Codex. */
@@ -157,7 +159,7 @@ export interface PlanEntry {
 export interface TranscriptItem {
   id: string;
   turnId?: string | null;
-  kind: 'user' | 'thought' | 'tool' | 'assistant' | 'error' | 'plan' | 'permission' | 'stopped';
+  kind: 'user' | 'thought' | 'tool' | 'assistant' | 'error' | 'plan' | 'permission' | 'stopped' | 'widget';
   source?: 'user' | 'gemini' | string;
   agentId?: string;
   text?: string;
@@ -183,6 +185,12 @@ export interface TranscriptItem {
   decision?: 'allowed' | 'denied' | 'cancelled';
   optionName?: string | null;
   optionKind?: string | null;
+  /** #157: Generative UI widget hosted on the loopback viewer (`kind: 'widget'`). */
+  widgetId?: string;
+  widgetMode?: 'inline' | 'pane';
+  libraries?: string[];
+  height?: number | null;
+  createdAt?: number;
 }
 
 export interface PermissionOption {

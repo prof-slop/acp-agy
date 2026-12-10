@@ -36,6 +36,7 @@ import type {
   WorkspaceState,
 } from './types';
 import { ReviewLinkBar } from './components/ReviewLinkBar';
+import { WidgetOverlay, parseWidgetBridgeMessage } from './components/WidgetRow';
 
 /** Returns a function with constant identity that always calls the latest `fn`. */
 function useStableCallback<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
@@ -58,6 +59,37 @@ function basename(p: string): string {
   const cleaned = p.replace(/\/+$/, '');
   const parts = cleaned.split('/');
   return parts[parts.length - 1] || cleaned || '/';
+}
+
+/** #157: derive the widget-viewer theme payload from a host context object. */
+function widgetThemeFromHostContext(ctx: unknown): { theme: 'light' | 'dark'; variables: Record<string, string> } {
+  const record = ctx && typeof ctx === 'object' ? (ctx as Record<string, unknown>) : {};
+  const theme = record.theme === 'dark' ? 'dark' : 'light';
+  const variables: Record<string, string> = {};
+  const rawStyles = record.styles && typeof record.styles === 'object' ? (record.styles as Record<string, unknown>) : null;
+  const rawVars = rawStyles?.variables && typeof rawStyles.variables === 'object' ? (rawStyles.variables as Record<string, unknown>) : null;
+  if (rawVars) {
+    for (const [key, value] of Object.entries(rawVars)) {
+      if (typeof value === 'string') variables[key] = value;
+      else if (value !== null && value !== undefined) variables[key] = String(value);
+    }
+  }
+  return { theme, variables };
+}
+
+/** #157: widget `open-file` URIs may be file:// URLs or plain paths; handleOpenFile wants a path. */
+function widgetUriToFilePath(uri: string): string {
+  const trimmed = uri.trim();
+  if (/^file:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.pathname) return decodeURIComponent(parsed.pathname);
+    } catch {
+      // Fall through to the stripped form below.
+    }
+    return trimmed.replace(/^file:\/\//i, '');
+  }
+  return trimmed;
 }
 
 export function App() {
@@ -140,6 +172,20 @@ export function App() {
   const [ephemeralAgent, setEphemeralAgent] = useState<string | null>(null);
   const [bootstrapped, setBootstrapped] = useState(false);
   const [sseConfig, setSseConfig] = useState<{ url: string; token: string } | null>(null);
+  // #157: Generative UI widget bridge state. `expandedWidget` is the full-pane
+  // overlay target; `widgetContextBySession` is the replaceable per-tab widget
+  // context slot updated by `acp-widget:context` (Task 6 wires it into the
+  // Composer); `widgetHeights` holds live `acp-widget:resize` heights by id.
+  const [expandedWidget, setExpandedWidget] = useState<{ widgetId: string; title: string } | null>(null);
+  const [widgetContextBySession, setWidgetContextBySession] = useState<Record<string, string>>({});
+  const [widgetHeights, setWidgetHeights] = useState<Record<string, number>>({});
+  const [widgetTheme, setWidgetTheme] = useState<'light' | 'dark'>('light');
+  const widgetIframeWindowsRef = useRef<Set<Window>>(new Set());
+  const themeRef = useRef<{ theme: 'light' | 'dark'; variables: Record<string, string> }>({ theme: 'light', variables: {} });
+  // Live-only auto-expand bookkeeping: session that owns the overlay + the
+  // transcript item ids already auto-expanded (redeliveries must not reopen).
+  const expandedWidgetSessionRef = useRef<string | null>(null);
+  const autoExpandedWidgetItemIdsRef = useRef<Set<string>>(new Set());
   const [sseFailedKey, setSseFailedKey] = useState<string | null>(null);
   const [toolInitSeq, setToolInitSeq] = useState(0);
   const [switchingAgentId, setSwitchingAgentId] = useState<string | null>(null);
@@ -525,6 +571,37 @@ export function App() {
       setAttention(next.attention);
       stagedDraftsRef.current = next.drafts;
       setErrorBanner(next.errorBanner, next.crashAgentId);
+      // #157: live-only auto-expand. A newly arrived `session/item` in this
+      // event batch with widgetMode === 'pane' for the active session opens
+      // the full-pane overlay. This runs only for live poll/SSE batches —
+      // never on bootstrap (refreshBootstrap) or session switch
+      // (handleSelectSession), and truncated batches returned above via
+      // refreshBootstrap — so historical pane widgets render inline only.
+      // Each transcript item id auto-expands at most once, so a redelivered
+      // batch cannot reopen an overlay the user already closed.
+      if (Array.isArray(res.events)) {
+        const targetSessionId = next.activeSession?.sessionId || null;
+        let widgetToExpand: { widgetId: string; title: string } | null = null;
+        for (const evt of res.events as Array<{ type?: string; payload?: any }>) {
+          if (!evt || evt.type !== 'session/item') continue;
+          const item = evt.payload?.item;
+          if (!item || item.kind !== 'widget' || item.widgetMode !== 'pane') continue;
+          if (typeof item.widgetId !== 'string' || !item.widgetId) continue;
+          if (!targetSessionId || evt.payload?.sessionId !== targetSessionId) continue;
+          if (typeof item.id === 'string' && item.id) {
+            if (autoExpandedWidgetItemIdsRef.current.has(item.id)) continue;
+            autoExpandedWidgetItemIdsRef.current.add(item.id);
+          }
+          widgetToExpand = {
+            widgetId: item.widgetId,
+            title: typeof item.title === 'string' && item.title.trim() ? item.title : 'Widget',
+          };
+        }
+        if (widgetToExpand) {
+          expandedWidgetSessionRef.current = targetSessionId;
+          setExpandedWidget(widgetToExpand);
+        }
+      }
       // #55: the host workspace moved while no turn was streaming — re-sync from
       // the server so the switch is applied server-side.
       if (resyncs) refreshBootstrap(null);
@@ -1439,6 +1516,146 @@ export function App() {
   const stableCopyText = useStableCallback(handleCopyText);
   const stableOpenFile = useStableCallback(handleOpenFile);
   const stableOpenLink = useStableCallback(handleOpenLink);
+  const stableHandleSend = useStableCallback(handleSend);
+
+  // #157: widget iframe window registry (WidgetRow/WidgetOverlay register on
+  // mount, unregister on unmount) so the bridge can verify event.source.
+  const registerWidgetWindow = useCallback((win: Window) => {
+    widgetIframeWindowsRef.current.add(win);
+  }, []);
+  const unregisterWidgetWindow = useCallback((win: Window) => {
+    widgetIframeWindowsRef.current.delete(win);
+  }, []);
+  const handleExpandWidget = useCallback((widgetId: string, title: string) => {
+    if (!widgetId) return;
+    expandedWidgetSessionRef.current = activeSessionRef.current?.sessionId || null;
+    setExpandedWidget({ widgetId, title: title.trim() || 'Widget' });
+  }, []);
+  const handleCloseWidgetOverlay = useCallback(() => {
+    expandedWidgetSessionRef.current = null;
+    setExpandedWidget(null);
+  }, []);
+  const postWidgetTheme = useCallback((win: Window) => {
+    try {
+      win.postMessage(
+        { type: 'acp-widget:theme', theme: themeRef.current.theme, variables: themeRef.current.variables },
+        '*',
+      );
+    } catch {
+      // Iframe gone or already navigated; the next ready/theme broadcast retries.
+    }
+  }, []);
+  const broadcastWidgetTheme = useCallback(() => {
+    for (const win of widgetIframeWindowsRef.current) postWidgetTheme(win);
+  }, [postWidgetTheme]);
+
+  // #157: keep themeRef/widgetTheme in sync with the host context and
+  // broadcast `acp-widget:theme` to every mounted widget on changes.
+  // `useHostStyles` subscribes via addEventListener; prefer the same composing
+  // API (falling back to the onhostcontextchanged setter) so neither replaces
+  // the other.
+  useEffect(() => {
+    if (!app) return;
+    const applyHostContext = (ctx: unknown) => {
+      const full = widgetThemeFromHostContext((app as any).getHostContext?.() ?? ctx);
+      const partial = widgetThemeFromHostContext(ctx);
+      const ctxHasTheme = Boolean(ctx && typeof ctx === 'object' && 'theme' in (ctx as Record<string, unknown>) && (ctx as Record<string, unknown>).theme);
+      const resolvedTheme = ctxHasTheme ? partial.theme : full.theme;
+      const variables = Object.keys(partial.variables).length > 0 ? partial.variables : full.variables;
+      themeRef.current = { theme: resolvedTheme, variables };
+      setWidgetTheme((prev) => (prev === resolvedTheme ? prev : resolvedTheme));
+      broadcastWidgetTheme();
+    };
+    themeRef.current = widgetThemeFromHostContext((app as any).getHostContext?.());
+    setWidgetTheme((prev) => (prev === themeRef.current.theme ? prev : themeRef.current.theme));
+    const hostListener = (ctx: unknown) => applyHostContext(ctx);
+    if (typeof (app as any).addEventListener === 'function') {
+      (app as any).addEventListener('hostcontextchanged', hostListener);
+      return () => {
+        try {
+          (app as any).removeEventListener?.('hostcontextchanged', hostListener);
+        } catch {
+          // Listener already gone.
+        }
+      };
+    }
+    const previous = (app as any).onhostcontextchanged as ((ctx: unknown) => void) | undefined;
+    try {
+      (app as any).onhostcontextchanged = (ctx: unknown) => {
+        applyHostContext(ctx);
+        previous?.(ctx);
+      };
+    } catch {
+      return;
+    }
+    return () => {
+      try {
+        (app as any).onhostcontextchanged = previous;
+      } catch {
+        // App gone; nothing to restore.
+      }
+    };
+  }, [app, broadcastWidgetTheme]);
+
+  // #157: two-way postMessage bridge. Every message is validated against the
+  // registered iframe window set before dispatch; unknown sources are dropped.
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const onWidgetMessage = (event: MessageEvent) => {
+      const parsed = parseWidgetBridgeMessage(event, widgetIframeWindowsRef.current);
+      if (!parsed) return;
+      switch (parsed.type) {
+        case 'acp-widget:ready': {
+          const source = event.source as Window | null;
+          if (source) postWidgetTheme(source);
+          break;
+        }
+        case 'acp-widget:resize':
+          setWidgetHeights((prev) =>
+            prev[parsed.widgetId] === parsed.height ? prev : { ...prev, [parsed.widgetId]: parsed.height },
+          );
+          break;
+        case 'acp-widget:ask':
+          void stableHandleSend(parsed.prompt, []);
+          break;
+        case 'acp-widget:context': {
+          const sessionId = activeSessionRef.current?.sessionId;
+          if (!sessionId) break;
+          setWidgetContextBySession((prev) => {
+            if (!parsed.text) {
+              if (!(sessionId in prev)) return prev;
+              const next = { ...prev };
+              delete next[sessionId];
+              return next;
+            }
+            return prev[sessionId] === parsed.text ? prev : { ...prev, [sessionId]: parsed.text };
+          });
+          break;
+        }
+        case 'acp-widget:open-link':
+          void stableOpenLink(parsed.url);
+          break;
+        case 'acp-widget:open-file':
+          void stableOpenFile(widgetUriToFilePath(parsed.uri));
+          break;
+      }
+    };
+    window.addEventListener('message', onWidgetMessage);
+    return () => window.removeEventListener('message', onWidgetMessage);
+  }, [postWidgetTheme, stableHandleSend, stableOpenFile, stableOpenLink]);
+
+  // #157: switching sessions closes the overlay (manual or auto-expanded) for
+  // the previous session; it must never carry over or reopen on switch.
+  const prevActiveSessionIdRef = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    const prev = prevActiveSessionIdRef.current;
+    prevActiveSessionIdRef.current = activeSessionId;
+    if (prev === undefined || prev === activeSessionId) return;
+    if (expandedWidgetSessionRef.current && expandedWidgetSessionRef.current !== activeSessionId) {
+      expandedWidgetSessionRef.current = null;
+      setExpandedWidget(null);
+    }
+  }, [activeSessionId]);
 
   const effectiveCwd = ephemeralCwd || workspace.cwd;
   // #115: the draft tab is on screen only while no real session is active.
@@ -1638,6 +1855,12 @@ export function App() {
         isStreaming={isStreaming}
         recentSessions={recentSessions}
         onSelectSession={handleSelectSession}
+        sse={sseConfig}
+        widgetTheme={widgetTheme}
+        widgetHeights={widgetHeights}
+        onExpandWidget={handleExpandWidget}
+        onRegisterWidgetWindow={registerWidgetWindow}
+        onUnregisterWidgetWindow={unregisterWidgetWindow}
       />
 
       <PermissionBanner
@@ -1703,6 +1926,18 @@ export function App() {
         onCopyText={handleCopyText}
         onOpenFile={handleOpenFile}
       />
+
+      {expandedWidget && (
+        <WidgetOverlay
+          widgetId={expandedWidget.widgetId}
+          title={expandedWidget.title}
+          sse={sseConfig}
+          theme={widgetTheme}
+          onClose={handleCloseWidgetOverlay}
+          onRegisterWindow={registerWidgetWindow}
+          onUnregisterWindow={unregisterWidgetWindow}
+        />
+      )}
 
       {statusToast && <div className="toast" aria-hidden="true">{statusToast}</div>}
       <div className="sr-only" role="status" aria-live="polite">

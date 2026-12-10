@@ -5,6 +5,7 @@ import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
 import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS, moreLines } from '../truncate';
 import { clampToolTitle, toolDisplayTitle, formatTimeAgo, formatToolDuration, isToolRunning, liveTurnAttribution, normalizeToolKind, sessionMetaLabel, splitToolTitle, toolGroupSummary, thoughtPreview, toolKindGlyph, turnAttribution } from '../toolFormat';
 import type { AgentModel, GitChangeset, PlanEntry, SessionRecord, TranscriptItem } from '../types';
+import { WidgetRow, type WidgetSseConfig } from './WidgetRow';
 
 interface TranscriptProps {
   items: TranscriptItem[];
@@ -37,7 +38,13 @@ interface TranscriptProps {
   recentSessions?: SessionRecord[];
   onSelectSession?: (sessionId: string) => void;
   /** #103: lazy Git-derived change-set fetcher and sibling tabs for review handoff. */
-
+  /** #157: loopback widget host config (from bootstrap `sse`) + bridge wiring owned by App. */
+  sse?: WidgetSseConfig | null;
+  widgetTheme?: string;
+  widgetHeights?: Record<string, number>;
+  onExpandWidget?: (widgetId: string, title: string) => void;
+  onRegisterWidgetWindow?: (win: Window) => void;
+  onUnregisterWidgetWindow?: (win: Window) => void;
 }
 
 type RenderBlock =
@@ -788,6 +795,9 @@ function computeFinalTurnOutputIds(items: TranscriptItem[], isStreaming?: boolea
     } else if (it.kind === 'tool' || it.kind === 'thought') {
       entry.hasTrailingWork = true;
     }
+    // #157: a trailing 'widget' card is presentation of the same turn output,
+    // not trailing work — it must not suppress `.hover-actions` on the final
+    // assistant reply above it.
   }
 
   const out = new Set<string>();
@@ -827,7 +837,12 @@ export function Transcript({
   isStreaming,
   recentSessions,
   onSelectSession,
-
+  sse,
+  widgetTheme,
+  widgetHeights,
+  onExpandWidget,
+  onRegisterWidgetWindow,
+  onUnregisterWidgetWindow,
 }: TranscriptProps) {
   const scrollRef = useRef<HTMLElement | null>(null);
   const stickyRef = useRef(true);
@@ -1126,6 +1141,20 @@ export function Transcript({
           if (item.kind === 'user') return <UserRow key={item.id} item={item} onCopyText={onCopyText} />;
           if (item.kind === 'thought') return <ThoughtRow key={item.id} item={item} />;
           if (item.kind === 'plan') return <PlanRow key={item.id} item={item} />;
+          if (item.kind === 'widget') {
+            return (
+              <WidgetRow
+                key={item.id}
+                item={item}
+                sse={sse}
+                theme={widgetTheme}
+                height={item.widgetId ? widgetHeights?.[item.widgetId] : undefined}
+                onExpand={onExpandWidget}
+                onRegisterWindow={onRegisterWidgetWindow}
+                onUnregisterWindow={onUnregisterWidgetWindow}
+              />
+            );
+          }
           if (item.kind === 'permission') return <PermissionRecordRow key={item.id} item={item} />;
           if (item.kind === 'stopped') return <div key={item.id} className="turn-stopped">{item.text}</div>;
           if (item.kind === 'error') {
