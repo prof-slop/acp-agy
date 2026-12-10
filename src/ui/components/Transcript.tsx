@@ -3,7 +3,7 @@ import type { StarterChip } from '../starterChips';
 import { friendlyTurnError } from '../agentErrors';
 import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
 import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS, moreLines } from '../truncate';
-import { clampToolTitle, toolDisplayTitle, formatTimeAgo, formatToolDuration, isToolRunning, liveTurnAttribution, normalizeToolKind, sessionMetaLabel, splitToolTitle, toolGroupSummary, thoughtPreview, toolKindGlyph, turnAttribution } from '../toolFormat';
+import { clampToolTitle, toolDisplayTitle, formatTimeAgo, formatToolDuration, isToolRunning, liveTurnAttribution, normalizeToolKind, sessionMetaLabel, splitToolTitle, toolGroupSummary, thoughtPreview, briefThoughtText, toolKindGlyph, turnAttribution } from '../toolFormat';
 import type { AgentModel, GitChangeset, PlanEntry, SessionRecord, TranscriptItem } from '../types';
 import { WidgetRow, type WidgetSseConfig } from './WidgetRow';
 
@@ -438,7 +438,7 @@ const PermissionRecordRow = memo(function PermissionRecordRow({ item }: { item: 
 
 type ThoughtViewMode = 'live' | 'expanded' | 'collapsed';
 
-export const ThoughtRow = memo(function ThoughtRow({ item }: { item: TranscriptItem }) {
+export const ThoughtRow = memo(function ThoughtRow({ item, settled }: { item: TranscriptItem; settled?: boolean }) {
   const [viewMode, setViewMode] = useState<ThoughtViewMode>(() => (item.streaming ? 'live' : 'collapsed'));
   const [showFollow, setShowFollow] = useState(false);
   const [liveSec, setLiveSec] = useState(() => Math.max(1, Math.round((item.durationMs || 0) / 1000)));
@@ -462,6 +462,13 @@ export const ThoughtRow = memo(function ThoughtRow({ item }: { item: TranscriptI
   useEffect(() => {
     if (!item.streaming) setShowFollow(false);
   }, [item.streaming]);
+
+  // #164: fold a finished thought away once its turn is over. #131 keeps it open
+  // for the rest of a running turn, because collapsing each one as it finished
+  // jolted the reading position dozens of times. An explicit Expand/collapse wins.
+  useEffect(() => {
+    if (settled && !item.streaming) setViewMode((cur) => (cur === 'live' ? 'collapsed' : cur));
+  }, [settled, item.streaming]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -555,6 +562,18 @@ export const ThoughtRow = memo(function ThoughtRow({ item }: { item: TranscriptI
       return 'expanded';
     });
   };
+
+  // #164: a one-line thought stays one quiet line from its first chunk to its
+  // last, so finishing it never changes the transcript height.
+  const brief = briefThoughtText(item.text);
+  if (brief) {
+    return (
+      <div className={`thought-brief${item.streaming ? ' streaming' : ''}`} title={brief}>
+        <span className={item.streaming ? 'dot busy' : 'thought-brief-mark'} aria-hidden="true" />
+        <span className="thought-brief-text">{brief}</span>
+      </div>
+    );
+  }
 
   const label = item.streaming ? `Thinking · ${liveSec}s` : `Thought for ${formatDuration(item.durationMs)}`;
   const isOpen = viewMode !== 'collapsed';
@@ -1107,6 +1126,14 @@ export function Transcript({
     lastReplyByTurn.set(key, it);
   }
   const finalOutputIds = computeFinalTurnOutputIds(items, isStreaming);
+  // #164: thoughts after the latest prompt belong to the running turn; they stay
+  // as they are until it ends, then fold away together.
+  const liveTurnThoughtIds = new Set<string>();
+  if (isStreaming) {
+    for (let i = items.length - 1; i >= 0 && items[i].kind !== 'user'; i -= 1) {
+      if (items[i].kind === 'thought') liveTurnThoughtIds.add(items[i].id);
+    }
+  }
 
   return (
     <div className="transcript-wrap">
@@ -1139,7 +1166,7 @@ export function Transcript({
 
           const item = block.item;
           if (item.kind === 'user') return <UserRow key={item.id} item={item} onCopyText={onCopyText} />;
-          if (item.kind === 'thought') return <ThoughtRow key={item.id} item={item} />;
+          if (item.kind === 'thought') return <ThoughtRow key={item.id} item={item} settled={!liveTurnThoughtIds.has(item.id)} />;
           if (item.kind === 'plan') return <PlanRow key={item.id} item={item} />;
           if (item.kind === 'widget') {
             return (

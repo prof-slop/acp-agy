@@ -504,7 +504,12 @@ export function createTurnStream({
       if (stream.currentAssistantId && (kind === 'tool_call' || !knownTool)) {
         finalizeCurrentAssistant(stream, localSessionId, stream.agentId, { flush: false, touchIndex: false });
       }
-      closeOpenThought(stream, { flush: false, touchIndex: false });
+      // #164: only a new tool row lands below the open thought. A progress update
+      // for a tool already on screen patches it in place, so the thought keeps
+      // streaming into the same card instead of splitting into "Thought for 1s" bursts.
+      if (kind === 'tool_call' || !knownTool) {
+        closeOpenThought(stream, { flush: false, touchIndex: false });
+      }
       const itemId = `tool_${stream.idPrefix}_${toolCallId}`;
       const existing = stream.tools.get(toolCallId) || {
         id: itemId,

@@ -444,6 +444,23 @@ export function thoughtPreview(text: string | null | undefined, max = 60): strin
   return line.length <= max ? line : `${line.slice(0, max - 1).trimEnd()}…`;
 }
 
+export const BRIEF_THOUGHT_MAX = 160;
+
+/**
+ * #164: a finished thought short enough to read in one line ("Three files. Read
+ * them all."). Models like DeepSeek emit these between tool calls; they render
+ * as a quiet line instead of a card with a meaningless "Thought for 1s".
+ * Returns the cleaned line, or '' when the thought needs the full card.
+ */
+export function briefThoughtText(text: string | null | undefined): string {
+  const lines = String(text ?? '')
+    .split(/\r?\n/)
+    .map((l) => l.replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  if (lines.length !== 1 || lines[0].length > BRIEF_THOUGHT_MAX) return '';
+  return lines[0];
+}
+
 /** #147: "just now" / "5m ago" / "3h ago" / "2d ago", then a short date after a week. */
 export function formatTimeAgo(ts: number, now = Date.now()): string {
   const sec = Math.max(0, Math.floor((now - ts) / 1000));

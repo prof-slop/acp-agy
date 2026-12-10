@@ -915,6 +915,38 @@ button:disabled {
   color: var(--info);
 }
 
+/* #164: short finished thoughts read as one quiet aside, not a card. */
+.thought-brief {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  font-style: italic;
+  color: var(--fg-3);
+  min-width: 0;
+}
+
+.thought-brief.streaming { color: var(--info); }
+
+.thought-brief-mark {
+  flex: 0 0 auto;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.7;
+  transform: translateY(-2px);
+}
+
+.thought-brief-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .thought-head:hover {
   color: var(--fg-2);
 }

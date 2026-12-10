@@ -426,6 +426,48 @@ const app = agent({ name: 'mock-acp-agent' })
       return { stopReason: 'end_turn' };
     }
 
+    // #164: DeepSeek-style reasoning — a short thought burst before each tool,
+    // with a progress update for the running tool arriving mid-thought.
+    const burstsMatch = text.match(/\[bursts:(\d+)\]/);
+    if (burstsMatch) {
+      const count = Math.min(Number(burstsMatch[1]) || 0, 50);
+      const say = (t) => clientCtx.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: t } },
+      });
+      for (let i = 0; i < count; i++) {
+        if (cancelledSessions.has(sessionId)) return { stopReason: 'cancelled' };
+        const step = BURST_STEPS[i % BURST_STEPS.length];
+        const toolCallId = `tc_bursts_${i + 1}`;
+        await say(`Step ${i + 1}: `);
+        await sleep(80);
+        await say(`next, ${step.title.toLowerCase()}.`);
+        await sleep(120);
+        await clientCtx.notify(CLIENT_METHODS.session_update, {
+          sessionId,
+          update: { sessionUpdate: 'tool_call', toolCallId, title: step.title, kind: step.kind, status: 'in_progress' },
+        });
+        await sleep(150);
+        await clientCtx.notify(CLIENT_METHODS.session_update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId,
+            status: 'completed',
+            content: [{ type: 'content', content: { type: 'text', text: step.out } }],
+          },
+        });
+        await sleep(100);
+      }
+      await say('All steps done.\nNow I will write a short summary of what changed and why it is safe.');
+      await sleep(300);
+      await clientCtx.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Mock reply: ${text}` } },
+      });
+      return { stopReason: 'end_turn' };
+    }
+
     const toolsMatch = text.match(/\[tools:(\d+)\]/);
     const wantsLongThought = text.includes('[think:long]');
     const wantsFail = text.includes('[fail]');

@@ -810,11 +810,11 @@ test('A1 ThoughtRow auto-scrolls while live, unpins with Follow pill on scroll-u
     const h2 = await mountTranscriptExportHarness('ThoughtRow');
     try {
       const scrollEl = { scrollTop: 0, scrollHeight: 200, clientHeight: 82 };
-      let tree = h2.render({ item: { id: 'th2', kind: 'thought', text: 'thinking…', streaming: true, durationMs: 1000 } }, scrollEl);
+      let tree = h2.render({ item: { id: 'th2', kind: 'thought', text: 'thinking…\nstill going', streaming: true, durationMs: 1000 } }, scrollEl);
       const expBtn = h2.findAll(tree, (n) => String(n.props?.className || '').includes('thought-expand-btn'))[0];
       assert.ok(expBtn, 'Expand button must be rendered while live');
       expBtn.props.onClick({ stopPropagation() {} });
-      tree = h2.render({ item: { id: 'th2', kind: 'thought', text: 'thinking… done', streaming: false, durationMs: 4000 } }, scrollEl);
+      tree = h2.render({ item: { id: 'th2', kind: 'thought', text: 'thinking…\nstill going\ndone', streaming: false, durationMs: 4000 } }, scrollEl);
       const scrollNode = h2.findAll(tree, (n) => String(n.props?.className || '').includes('thought-scroll'))[0];
       assert.ok(scrollNode && scrollNode.props.className.includes('expanded'), 'manually expanded ThoughtRow must stay expanded after streaming ends');
     } finally {
@@ -825,11 +825,11 @@ test('A1 ThoughtRow auto-scrolls while live, unpins with Follow pill on scroll-u
     const h3 = await mountTranscriptExportHarness('ThoughtRow');
     try {
       const scrollEl = { scrollTop: 0, scrollHeight: 200, clientHeight: 82 };
-      let tree = h3.render({ item: { id: 'th3', kind: 'thought', text: 'chunk 1', streaming: true, durationMs: 1000 } }, scrollEl);
+      let tree = h3.render({ item: { id: 'th3', kind: 'thought', text: 'chunk 1\nchunk 1b', streaming: true, durationMs: 1000 } }, scrollEl);
       const head = h3.findAll(tree, (n) => n.type === 'button' && n.props?.className === 'thought-head')[0];
       assert.ok(head, 'ThoughtRow header must exist');
       head.props.onClick();
-      tree = h3.render({ item: { id: 'th3', kind: 'thought', text: 'chunk 1 chunk 2', streaming: true, durationMs: 2000 } }, scrollEl);
+      tree = h3.render({ item: { id: 'th3', kind: 'thought', text: 'chunk 1\nchunk 1b chunk 2', streaming: true, durationMs: 2000 } }, scrollEl);
       assert.equal(
         h3.findAll(tree, (n) => String(n.props?.className || '').includes('thought-scroll')).length,
         0,
@@ -867,11 +867,11 @@ test('ThoughtRow wheel handler ignores non-overflowing thoughts and stops propag
   try {
     // 1. Short non-overflowing thought (scrollHeight <= clientHeight): wheel-up must NOT unpin or show Follow pill
     const shortEl = { scrollTop: 0, scrollHeight: 50, clientHeight: 82 };
-    let tree = h.render({ item: { id: 'th_short', kind: 'thought', text: 'short line', streaming: true, durationMs: 1000 } }, shortEl);
+    let tree = h.render({ item: { id: 'th_short', kind: 'thought', text: 'short line\nsecond line', streaming: true, durationMs: 1000 } }, shortEl);
     let scrollNode = h.findAll(tree, (n) => String(n.props?.className || '').includes('thought-scroll'))[0];
     let stoppedShort = false;
     scrollNode.props.onWheel({ deltaY: -30, stopPropagation() { stoppedShort = true; } });
-    tree = h.render({ item: { id: 'th_short', kind: 'thought', text: 'short line', streaming: true, durationMs: 1000 } }, shortEl);
+    tree = h.render({ item: { id: 'th_short', kind: 'thought', text: 'short line\nsecond line', streaming: true, durationMs: 1000 } }, shortEl);
     assert.equal(
       h.findAll(tree, (n) => String(n.props?.className || '').includes('thought-follow-pill')).length,
       0,

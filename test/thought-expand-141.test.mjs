@@ -16,8 +16,8 @@ test('Expand is hidden when the thought already fits (#141)', async () => {
   const h = await mountTranscriptExportHarness('ThoughtRow');
   try {
     const fits = { scrollTop: 0, scrollHeight: 20, clientHeight: 82 };
-    h.render({ item: { id: 't1', kind: 'thought', text: 'Analyzing request...', streaming: true, durationMs: 500 } }, fits);
-    let tree = h.render({ item: { id: 't1', kind: 'thought', text: 'Analyzing request...', streaming: false, durationMs: 900 } }, fits);
+    h.render({ item: { id: 't1', kind: 'thought', text: 'Analyzing request...\nThen weighing options.', streaming: true, durationMs: 500 } }, fits);
+    let tree = h.render({ item: { id: 't1', kind: 'thought', text: 'Analyzing request...\nThen weighing options.', streaming: false, durationMs: 900 } }, fits);
     assert.equal(h.findAll(tree, isExpandBtn).length, 0, 'nothing hidden -> no Expand');
     assert.match(h.textOf(tree), /Thought for/);
   } finally {
