@@ -4,6 +4,10 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 
 ## [Unreleased]
 
+### Added
+
+- A running tool now shows the last three lines of its output under its row, so long commands no longer look frozen. [#166](https://github.com/prof-slop/acp-agy/issues/166) (`73449f9`)
+
 ### Fixed
 
 - Made the wide (Global) layout easier to read. Text, tool steps and the permission card now share a 760px reading column; widgets keep the full 1120px. The thoughts, tool groups and permission decisions between two replies form one timeline with a status dot per step, status sits right after each tool's name, and a failed tool is flagged once instead of five times. [#165](https://github.com/prof-slop/acp-agy/issues/165) (`0d60978`)
