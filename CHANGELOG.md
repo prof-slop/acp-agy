@@ -6,6 +6,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 
 ### Added
 
+- Generative UI agents get firmer widget guidance: the always-sent instructions now point them to the right library instead of hand-drawn SVG, a two-column layout to stay compact, and `updateModelContext` / `askAgent` so widgets talk to the chat. A new read-only `widget_guide` tool returns short recipes for JSXGraph, Plotly, Three.js, Chart.js, Mermaid, D3, KaTeX, layout and the chat bridge on request, and shows as "Read widget guide · <topic>" in the timeline. [#173](https://github.com/prof-slop/acp-agy/issues/173) (`d7fa98a`)
 - While a turn runs, a small strip above the composer shows the current step, the step count and elapsed time; click it to jump to the running step. [#168](https://github.com/prof-slop/acp-agy/issues/168) (`be88d2c`)
 - Finished turns that used tools end with a quiet summary line, such as "6 tools · 1 failed · 3 files edited". [#167](https://github.com/prof-slop/acp-agy/issues/167) (`c4a5720`)
 - A running tool now shows the last three lines of its output under its row, so long commands no longer look frozen. [#166](https://github.com/prof-slop/acp-agy/issues/166) (`73449f9`)
