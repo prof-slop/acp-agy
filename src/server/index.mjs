@@ -138,6 +138,7 @@ if (isMain && process.env.ACP_AGY_NESTED === '1') {
     widgetStore,
     onWidgetCreated: (record) => hub.recordWidget(record),
     getWorkspaceRoots,
+    isWidgetSessionAvailable: (sessionId) => hub.isWidgetSessionAvailable(sessionId),
   });
   try {
     await sseServer.start();

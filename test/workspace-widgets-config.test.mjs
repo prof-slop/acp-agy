@@ -136,25 +136,26 @@ test('AcpConnection forwards mcpServers on session/new and session/load (default
   }
 });
 
-function makeMockWidgetsEnv({ loadSession = true, failLoadSession = false } = {}) {
+function makeMockWidgetsEnv({ loadSession = true, failLoadSession = false, agentId = 'mock' } = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-widget-hub-'));
   const repo = path.join(dir, 'repo');
   mkdirSync(repo, { recursive: true });
   writeFileSync(
     path.join(dir, 'agents.json'),
     JSON.stringify({
-      agents: [{ id: 'mock', name: 'Mock', command: process.execPath, args: [path.resolve('test/mock-acp-agent.mjs')] }],
+      agents: [{ id: agentId, name: agentId, command: process.execPath, args: [path.resolve('test/mock-acp-agent.mjs')] }],
     }),
   );
   const prefsStore = createPrefsStore(dir);
-  prefsStore.save({ agent: 'mock', mode: 'ask' });
+  prefsStore.save({ agent: agentId, mode: 'ask' });
   const workspaceStore = createWorkspaceStore(dir, prefsStore, repo);
   const sessionStore = createSessionStore(dir);
   const agentRegistry = createAgentRegistry({ pluginRoot: path.resolve('.'), dataDir: dir });
   const eventBus = createEventBus();
-  const calls = { create: [], load: [] };
+  const calls = { create: [], load: [], connectionKeys: [] };
   let seq = 0;
   const connectionFactory = (opts) => {
+    calls.connectionKeys.push(opts.connectionKey);
     const sessionMeta = new Map();
     let state = 'idle';
     const meta = () => ({
@@ -220,6 +221,85 @@ function makeMockWidgetsEnv({ loadSession = true, failLoadSession = false } = {}
     },
   };
 }
+
+test('#159 OpenCode widget sessions isolate MCP clients for concurrent sessions in one workspace', async () => {
+  const env = makeMockWidgetsEnv({ agentId: 'opencode' });
+  try {
+    env.prefsStore.save({ widgetsEnabledByCwd: { [env.repo]: true } });
+    const first = await env.hub.createSession({ agentId: 'opencode', cwd: env.repo });
+    const second = await env.hub.createSession({ agentId: 'opencode', cwd: env.repo });
+
+    assert.equal(first.session.isolateProcess, true);
+    assert.equal(second.session.isolateProcess, true);
+    assert.notEqual(env.calls.connectionKeys[0], env.calls.connectionKeys[1]);
+    assert.equal(env.calls.connectionKeys[0], `opencode:${first.session.sessionId}`);
+    assert.equal(env.calls.connectionKeys[1], `opencode:${second.session.sessionId}`);
+    for (const [index, session] of [first.session, second.session].entries()) {
+      const server = env.calls.create[index].mcpServers.find((item) => item.name === 'acp-genui');
+      assert.ok(server, 'widgets-enabled session receives the MCP server');
+      assert.equal(server.env.find((item) => item.name === 'ACP_AGY_SESSION_ID').value, session.sessionId);
+    }
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('#159 enabling widgets migrates an idle OpenCode session to a per-session MCP process', async () => {
+  const env = makeMockWidgetsEnv({ agentId: 'opencode' });
+  try {
+    const { session } = await env.hub.createSession({ agentId: 'opencode', cwd: env.repo });
+    assert.equal(session.isolateProcess, undefined);
+    assert.equal(env.calls.connectionKeys[0], 'opencode');
+
+    const enabled = await env.hub.setWorkspaceWidgets({ cwd: env.repo, enabled: true, sessionId: session.sessionId });
+    assert.equal(enabled.rebound, true);
+    assert.equal(env.sessionStore.get(session.sessionId).isolateProcess, true);
+    assert.equal(env.calls.connectionKeys[1], `opencode:${session.sessionId}`);
+    const server = env.calls.load.at(-1).mcpServers.find((item) => item.name === 'acp-genui');
+    assert.equal(server.env.find((item) => item.name === 'ACP_AGY_SESSION_ID').value, session.sessionId);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('#159 failed OpenCode widget migration preserves the old binding and avoids session/new fallback', async () => {
+  const env = makeMockWidgetsEnv({ agentId: 'opencode', failLoadSession: true });
+  try {
+    const { session } = await env.hub.createSession({ agentId: 'opencode', cwd: env.repo });
+    const oldAcpSessionId = env.sessionStore.get(session.sessionId).acpSessionId;
+    const enabled = await env.hub.setWorkspaceWidgets({ cwd: env.repo, enabled: true, sessionId: session.sessionId });
+    assert.equal(enabled.rebound, false);
+    assert.equal(env.sessionStore.get(session.sessionId).isolateProcess, undefined);
+    assert.equal(env.sessionStore.get(session.sessionId).acpSessionId, oldAcpSessionId);
+
+    await env.hub.delegatePrompt({ sessionId: session.sessionId, prompt: 'keep existing context' });
+    assert.equal(env.calls.create.length, 1, 'a failed migration must not create a context-reset session');
+    assert.equal(env.sessionStore.get(session.sessionId).acpSessionId, oldAcpSessionId);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('#159 OpenCode session lazily migrates to its isolated widget process before the next prompt', async () => {
+  const env = makeMockWidgetsEnv({ agentId: 'opencode' });
+  try {
+    const { session } = await env.hub.createSession({ agentId: 'opencode', cwd: env.repo });
+    const originalAcpSessionId = env.sessionStore.get(session.sessionId).acpSessionId;
+    env.prefsStore.save({ widgetsEnabledByCwd: { [env.repo]: true } });
+
+    const result = await env.hub.delegatePrompt({ sessionId: session.sessionId, prompt: 'continue here' });
+    assert.equal(result.status, 'completed');
+    assert.equal(env.calls.create.length, 1, 'lazy migration must load, not recreate, the existing ACP session');
+    assert.equal(env.calls.load.length, 1);
+    assert.equal(env.calls.load[0].acpSessionId, originalAcpSessionId);
+    assert.equal(env.calls.connectionKeys[1], `opencode:${session.sessionId}`);
+    assert.equal(env.sessionStore.get(session.sessionId).isolateProcess, true);
+    assert.equal(env.sessionStore.get(session.sessionId).acpSessionId, originalAcpSessionId);
+    assert.equal(env.calls.load[0].mcpServers[0].env.find((item) => item.name === 'ACP_AGY_SESSION_ID').value, session.sessionId);
+  } finally {
+    await env.cleanup();
+  }
+});
 
 test('hub.setWorkspaceWidgets persists, broadcasts prefs/updated, and rebinds idle loadSession sessions', async () => {
   const env = makeMockWidgetsEnv({ loadSession: true });

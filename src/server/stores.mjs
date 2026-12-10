@@ -788,6 +788,10 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
       modeId: patch.modeId !== undefined ? (normalizeNonEmpty(patch.modeId) || current.modeId) : current.modeId,
       effortConfigId: patch.effortConfigId !== undefined ? normalizeNonEmpty(patch.effortConfigId) : (current.effortConfigId ?? null),
       effortValue: patch.effortValue !== undefined ? normalizeNonEmpty(patch.effortValue) : (current.effortValue ?? null),
+      isolateProcess:
+        patch.isolateProcess !== undefined
+          ? (patch.isolateProcess ? true : undefined)
+          : current.isolateProcess ? true : undefined,
       ...(patch.reviewSource !== undefined
         ? (sanitizeReviewSource(patch.reviewSource)
             ? { reviewSource: sanitizeReviewSource(patch.reviewSource) }

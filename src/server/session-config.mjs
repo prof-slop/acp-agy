@@ -226,15 +226,31 @@ export function createSessionConfig(ctx) {
   const bindingPromises = new Map();
 
   async function ensureAcpSessionBound(session, { modeOverride, modelOverride, effortOverride } = {}) {
-    const isolateProcess = Boolean(session.isolateProcess);
+    const isolateProcess = Boolean(
+      session.isolateProcess || (session.agentId === 'opencode' && isWidgetsEnabledForCwd(session.cwd)),
+    );
     const connectionKey = getConnectionKey(session.agentId, session.sessionId, isolateProcess);
+    const rt = sessionRuntime.get(session.sessionId);
+    const migratingProcess = Boolean(
+      session.agentId === 'opencode' && isolateProcess && !session.isolateProcess && session.acpSessionId,
+    );
+    const existingBind = bindingPromises.get(session.sessionId);
+    if (existingBind) {
+      if (!modeOverride && !modelOverride && !effortOverride) return existingBind;
+      await existingBind;
+      if (bindingPromises.get(session.sessionId) === existingBind) bindingPromises.delete(session.sessionId);
+      return ensureAcpSessionBound(sessionStore.get(session.sessionId) || session, {
+        modeOverride,
+        modelOverride,
+        effortOverride,
+      });
+    }
     const conn = getOrCreateConnection(session.agentId, {
       sessionId: session.sessionId,
       isolateProcess,
     });
     touchConnectionActivity(connectionKey);
-    const rt = sessionRuntime.get(session.sessionId);
-    if (rt && rt.acpSessionId && conn.getStatus().state === 'ready') {
+    if (rt && rt.acpSessionId && rt.connectionKey === connectionKey && conn.getStatus().state === 'ready') {
       const targetMode = modeOverride || session.modeId || prefsStore.load().mode;
       const meta = agentMetaCache.get(session.agentId);
       if (targetMode && targetMode !== rt.mode) {
@@ -313,10 +329,6 @@ export function createSessionConfig(ctx) {
       };
     }
 
-    if (!modeOverride && !modelOverride && !effortOverride && bindingPromises.has(session.sessionId)) {
-      return bindingPromises.get(session.sessionId);
-    }
-
     const bindPromise = (async () => {
       let contextReset = false;
       let bound;
@@ -342,7 +354,9 @@ export function createSessionConfig(ctx) {
           bound = null;
         }
       }
-
+      if (migratingProcess && !bound) {
+        throw new Error('Could not move this OpenCode session to its dedicated widget process; the existing session remains available.');
+      }
       const effectiveMode = modeOverride || session.modeId || prefsStore.load().mode;
       const effectiveModel = modelOverride || session.modelId || prefsStore.load().modelsByAgent[session.agentId] || null;
 
@@ -360,10 +374,22 @@ export function createSessionConfig(ctx) {
           ...(desiredEffort ? { effort: desiredEffort } : {}),
           mcpServers: buildGenuiMcpServers(session),
         });
-        sessionStore.update(session.sessionId, { acpSessionId: bound.acpSessionId });
         if (bound.requestedEffort) desiredEffort = bound.requestedEffort;
         effortAppliedInCreate = Boolean(desiredEffort);
         modelNormalized = Boolean(effectiveModel && bound.currentModelId && effectiveModel !== bound.currentModelId);
+      }
+      if (!loadedFromAgent || isolateProcess) {
+        sessionStore.update(session.sessionId, {
+          acpSessionId: bound.acpSessionId,
+          ...(isolateProcess ? { isolateProcess: true } : {}),
+        });
+      }
+      if (migratingProcess && rt?.acpSessionId) {
+        const oldConn = connections.get(rt.connectionKey);
+        if (oldConn?.acpToLocalSession?.get(rt.acpSessionId) === session.sessionId) {
+          oldConn.acpToLocalSession.delete(rt.acpSessionId);
+          oldConn.sessionMeta?.delete(rt.acpSessionId);
+        }
       }
 
       let modelWarning = bound?.modelWarning || null;
@@ -457,7 +483,7 @@ export function createSessionConfig(ctx) {
       };
     })();
 
-    if (!modeOverride && !modelOverride && !effortOverride) {
+    if ((!modeOverride && !modelOverride && !effortOverride) || migratingProcess) {
       bindingPromises.set(session.sessionId, bindPromise);
       const clearBind = () => {
         if (bindingPromises.get(session.sessionId) === bindPromise) {
@@ -501,7 +527,9 @@ export function createSessionConfig(ctx) {
       modelId: resolvedModel,
       modeId: resolvedMode,
       ...(reviewSource ? { reviewSource } : {}),
-      ...(isolateProcess ? { isolateProcess: true } : {}),
+      ...(isolateProcess || (resolvedAgent === 'opencode' && isWidgetsEnabledForCwd(resolvedCwd))
+        ? { isolateProcess: true }
+        : {}),
     });
 
     if (persistPrefs) {
@@ -779,6 +807,18 @@ export function createSessionConfig(ctx) {
       ) {
         return { status: 'skipped', reason: 'busy' };
       }
+      const isolateGenuiProcess =
+        candidate.agentId === 'opencode' &&
+        isWidgetsEnabledForCwd(candidate.cwd) &&
+        !candidate.isolateProcess;
+      if (isolateGenuiProcess) {
+        try {
+          await ensureAcpSessionBound(candidate);
+          return { status: 'rebound' };
+        } catch (err) {
+          return { status: 'failed', reason: 'migration-failed', error: err };
+        }
+      }
       const connKey = currentRt?.connectionKey || resolveConnectionKey(candidate.agentId, candidate);
       const conn = connections.get(connKey);
       const canLoad = Boolean(conn?.getCapabilities?.()?.loadSession ?? conn?.agentCapabilities?.loadSession);
@@ -802,7 +842,12 @@ export function createSessionConfig(ctx) {
       // the load response did not report.
       const latestRt = sessionRuntime.get(candidate.sessionId);
       if (latestRt) {
-        const refreshed = { ...latestRt, acpSessionId: bound?.acpSessionId || acpSessionId, cwd: candidate.cwd };
+        const refreshed = {
+          ...latestRt,
+          acpSessionId: bound?.acpSessionId || acpSessionId,
+          cwd: candidate.cwd,
+          connectionKey: connKey,
+        };
         if (bound?.currentModelId) refreshed.modelId = bound.currentModelId;
         if (Array.isArray(bound?.configOptions) && bound.configOptions.length > 0) {
           refreshed.configOptions = bound.configOptions;

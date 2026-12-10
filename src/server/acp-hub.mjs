@@ -951,6 +951,10 @@ export function createAcpHub({
     readSession: ctx.readSession,
     // #157: loopback widget host callback — appends the widget transcript item.
     recordWidget: ctx.recordWidget,
+    isWidgetSessionAvailable(sessionId) {
+      const session = typeof sessionId === 'string' ? sessionStore.get(sessionId) : null;
+      return Boolean(session?.cwd && prefsStore.load().widgetsEnabledByCwd?.[path.resolve(session.cwd)] === true);
+    },
     getSessionChangeset({ sessionId, cwd, callerConversationId } = {}) {
       const session = sessionId ? sessionStore.get(sessionId) : null;
       const targetCwd = session?.cwd || cwd || workspaceStore.getActiveState({ conversationId: callerConversationId }).cwd;

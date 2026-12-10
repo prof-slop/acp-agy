@@ -526,6 +526,10 @@ test('#157 src/server/index.mjs wires the widget store, SSE endpoints, and hub.r
       arguments: { agentId: 'mock', cwd: repo },
     });
     const sessionId = createdSession.structuredContent.session.sessionId;
+    await client.callTool({
+      name: 'acp_workspace_widgets',
+      arguments: { cwd: repo, enabled: true, sessionId },
+    });
     const boot = await client.callTool({ name: 'acp_bootstrap', arguments: {} });
     const sse = boot.structuredContent.sse;
     assert.ok(sse?.url && sse?.token, 'bootstrap must expose the live SSE/widget endpoint config');
@@ -550,6 +554,17 @@ test('#157 src/server/index.mjs wires the widget store, SSE endpoints, and hub.r
     assert.ok(widgetItem, 'index-wired POST must append a widget transcript item');
     assert.equal(widgetItem.widgetId, widgetId);
     assert.equal(widgetItem.widgetMode, 'inline');
+
+    await client.callTool({
+      name: 'acp_workspace_widgets',
+      arguments: { cwd: repo, enabled: false, sessionId },
+    });
+    const stalePost = await postWidget(origin, sse.token, {
+      sessionId,
+      title: 'Stale widget',
+      html: '<div>should be rejected</div>',
+    });
+    assert.equal(stalePost.status, 409, 'disabled session bindings cannot persist stale widget calls');
   } finally {
     await client.close().catch(() => {});
     rmSync(dir, { recursive: true, force: true });

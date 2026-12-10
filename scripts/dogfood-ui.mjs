@@ -716,6 +716,7 @@ export async function startDogfoodHost({
       eventBus,
       widgetStore,
       onWidgetCreated: (rec) => hub.recordWidget(rec),
+      isWidgetSessionAvailable: (sessionId) => hub.isWidgetSessionAvailable(sessionId),
       getWorkspaceRoots: ({ sessionId } = {}) => {
         const session = sessionId ? sessionStore.get(sessionId) : null;
         return session?.cwd ? [session.cwd] : [resolvedCwd];

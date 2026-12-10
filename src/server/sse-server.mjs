@@ -67,6 +67,7 @@ export function createSseServer({
   widgetStore = null,
   onWidgetCreated = null,
   getWorkspaceRoots = null,
+  isWidgetSessionAvailable = null,
 } = {}) {
   if (host !== '127.0.0.1') {
     throw new Error(`SSE server must bind strictly to 127.0.0.1 (got ${host})`);
@@ -218,6 +219,20 @@ export function createSseServer({
       existing = explicitId ? widgetStore.get(explicitId) : sessionId ? widgetStore.latestForSession(sessionId) : null;
       if (!existing) {
         writeJson(res, 404, { error: 'Widget not found' });
+        return;
+      }
+    }
+
+    const resolvedSessionId = sessionId || existing?.sessionId || null;
+    if (resolvedSessionId && typeof isWidgetSessionAvailable === 'function') {
+      let available = false;
+      try {
+        available = await isWidgetSessionAvailable(resolvedSessionId);
+      } catch {
+        available = false;
+      }
+      if (!available) {
+        writeJson(res, 409, { error: 'Widget session is unavailable or widgets are disabled.' });
         return;
       }
     }

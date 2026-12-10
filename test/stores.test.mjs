@@ -98,6 +98,20 @@ test('SessionStore persists metadata + transcripts per workspace and handles cor
   }
 });
 
+test('SessionStore persists and clears process isolation metadata', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-session-isolation-'));
+  try {
+    const sessions = createSessionStore(dir);
+    const session = sessions.create({ agentId: 'opencode', cwd: '/repo', isolateProcess: true });
+    assert.equal(sessions.get(session.sessionId).isolateProcess, true);
+    sessions.update(session.sessionId, { isolateProcess: false });
+    assert.equal(sessions.get(session.sessionId).isolateProcess, undefined);
+    assert.equal(createSessionStore(dir).get(session.sessionId).isolateProcess, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('PrefsStore and SessionStore cache in memory and invalidate on external mtime/size changes (#15)', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-cache-'));
   try {
