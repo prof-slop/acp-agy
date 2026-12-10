@@ -403,7 +403,7 @@ test('Run-Set status grouping does not treat unreported verification as a pass (
   assert.equal(helpers.runSetStatusLabel({ status: 'needs_permission', tasks: runSet.tasks }), 'Needs approval');
 });
 
-test('standalone runs for open sessions dedupe against Open tabs, keeping Needs approval (#152)', async () => {
+test('standalone runs for open sessions dedupe against Open tabs, keeping Needs approval (#152, #154)', async () => {
   const helpers = await loadRunSetHelpers();
   assert.equal(typeof helpers.dedupeRunsForOpenTabs, 'function');
   const runs = [
@@ -414,9 +414,13 @@ test('standalone runs for open sessions dedupe against Open tabs, keeping Needs 
     { sessionId: 's-background-done', status: 'finished' },
   ];
   const open = new Set(['s-open-running', 's-open-blocked', 's-open-done']);
+  // #154: finished standalone activity no longer claims the Runs slot — a
+  // closed completed session falls through to Sessions (open ones already
+  // sit under Open tabs). Needs approval and still-running closed sessions
+  // keep their Runs rows.
   assert.deepEqual(
     helpers.dedupeRunsForOpenTabs(runs, open).map((r) => r.sessionId),
-    ['s-open-blocked', 's-background-running', 's-background-done'],
+    ['s-open-blocked', 's-background-running'],
   );
   // Array input and null runs are accepted; pendingPermission counts as approval too.
   assert.deepEqual(

@@ -617,10 +617,13 @@ export function TopBar({
     ? sessions.filter((s) => historyMatches(s, meaningfulTabTitle(s) || formatTabLabel(s, sessions)))
     : [];
   // #153: each session appears once in this popover, in the most specific
-  // section — Runs (needs approval), then Open tabs, then Sessions. Open
-  // tabs rows carry the two-step delete for real sessions (below), so
-  // hiding open sessions from the Sessions list loses no capability; a
-  // background session hidden by its Runs row becomes deletable once opened.
+  // section — Runs (needs approval, or still running without an open tab),
+  // then Open tabs, then Sessions. Finished standalone activity claims no
+  // Runs row (#154), so a completed session whose tab closed falls through
+  // to Sessions. Open tabs rows carry the two-step delete for real sessions
+  // (below), so hiding open sessions from the Sessions list loses no
+  // capability; a background session hidden by its Runs row becomes
+  // deletable once opened.
   const runVisibleIds = new Set(dedupedRuns.map((r) => r.sessionId));
   const dedupedOpenHistoryTabs = openHistoryTabs.filter((s) => !runVisibleIds.has(s.sessionId));
   const visibleTabIds = new Set(visibleTabs.map((s) => s.sessionId));

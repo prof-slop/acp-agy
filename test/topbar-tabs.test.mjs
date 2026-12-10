@@ -259,6 +259,65 @@ test('TopBar renders role="tablist" with tabs, busy dots, + button, and preserve
   }
 });
 
+test('closed finished sessions fall through to Sessions, closed running stay in Runs (#154)', async () => {
+  const now = Date.now();
+  const ws = { cwd: '/repo', workspacePaths: ['/repo'], conversationId: 'conv_1', pinned: false, autoSynced: true, hookCwd: '/repo', recentWorkspaces: ['/repo'], updatedAt: 900 };
+  const base = { conversationId: 'conv_1', cwd: '/repo', modeId: 'auto', acpSessionId: null, lastSource: 'user' };
+  const s1 = { ...base, sessionId: 's1', createdAt: 100, updatedAt: 500, agentId: 'claude', modelId: 'opus', title: 'Open task' };
+  const s2 = { ...base, sessionId: 's2', createdAt: 200, updatedAt: 600, agentId: 'claude', modelId: 'opus', title: 'Closed done' };
+  const s3 = { ...base, sessionId: 's3', createdAt: 300, updatedAt: 700, agentId: 'claude', modelId: 'opus', title: 'Closed running' };
+  const h = await mountTopBarHarness({
+    sessions: [s1, s2, s3],
+    activeSession: s1,
+    workspace: ws,
+    backgroundRuns: [],
+    runs: [
+      { sessionId: 's2', agentId: 'claude', title: 'Closed done', status: 'completed', updatedAt: now },
+      { sessionId: 's3', agentId: 'claude', title: 'Closed running', status: 'running', updatedAt: now },
+    ],
+    runSets: [],
+    closedIds: ['s2', 's3'],
+    onSelectSession: () => {},
+    onNewSession: () => {},
+    onDeleteSession: () => {},
+    onCloseTab: () => {},
+    onPinWorkspace: () => {},
+    onFollowActiveWorkspace: () => {},
+  });
+  try {
+    let tree = h.render();
+    const histTrigger = h.findAll(tree, (n) => n.type === 'button' && n.props?.['aria-label'] === 'All workspace sessions')[0];
+    assert.ok(histTrigger, 'compact history trigger must exist');
+    histTrigger.props.onClick();
+    tree = h.render();
+
+    const dialog = h.findAll(tree, (n) => n.props?.role === 'dialog' && n.props?.['aria-label'] === 'Sessions')[0];
+    assert.ok(dialog, 'history popover dialog must exist');
+    const text = h.textOf(dialog);
+    assert.equal(text.split('Closed done').length - 1, 1, 'closed finished session is listed exactly once');
+    const sessionsAt = text.indexOf('Sessions in');
+    assert.ok(sessionsAt >= 0, 'Sessions heading renders');
+    assert.ok(text.indexOf('Closed done') > sessionsAt, 'finished closed session falls through to Sessions (#154)');
+
+    const openTabs = h.findAll(tree, (n) => n.props?.['aria-label'] === 'Open tabs')[0];
+    assert.ok(openTabs && !h.textOf(openTabs).includes('Closed done'), 'finished closed session is not an Open tab');
+
+    // RunsInbox is a child component in this tree; render it with the props
+    // TopBar computed (its deduped standalone runs) and inspect the section.
+    const inboxEl = h.findAll(tree, (n) => n.props && Array.isArray(n.props.runs) && 'expandedId' in n.props && 'workspaceName' in n.props)[0];
+    assert.ok(inboxEl, 'TopBar must render the Runs inbox with deduped runs');
+    assert.deepEqual(inboxEl.props.runs.map((r) => r.sessionId), ['s3'], 'only the still-running closed session keeps a Runs row');
+    const inboxTree = h.mod.RunsInbox(inboxEl.props);
+    const runsSection = h.findAll(inboxTree, (n) => n.props?.['aria-label'] === 'Runs')[0];
+    assert.ok(runsSection, 'Runs section renders for the still-running closed session');
+    const runsText = h.textOf(runsSection);
+    assert.ok(runsText.includes('Closed running'), 'still-running closed session stays under Runs');
+    assert.ok(!runsText.includes('Closed done'), 'finished closed session must not claim Runs → Finished (#154)');
+  } finally {
+    h.cleanup();
+  }
+});
+
 test('tab close button sits inside the pill and closes the tab without a confirm (#56, #136)', async () => {
   const deleted = [];
   const closed = [];

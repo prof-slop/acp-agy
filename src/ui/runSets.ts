@@ -55,15 +55,23 @@ export function countRunTasks(
  * duplicates, but keep Needs approval items (their count is the alert) in
  * both the list and the summary counts the inbox derives from it. Run-Set
  * dashboards are unaffected — this only filters standalone run activity.
+ *
+ * #154: finished standalone activity never claims a Runs row either — a
+ * completed session belongs under Open tabs (tab open) or Sessions (tab
+ * closed), per the History precedence in #153/README. Only Needs approval
+ * alerts and still-running sessions without a tab keep Runs rows; the
+ * inbox hides entirely when none qualify (see #174).
  */
 export function dedupeRunsForOpenTabs(
   runs: RunActivity[] | null | undefined,
   openSessionIds: Iterable<string> | null | undefined,
 ): RunActivity[] {
   const open = openSessionIds instanceof Set ? openSessionIds : new Set(openSessionIds || []);
-  return (runs || []).filter(
-    (run) => runTaskBucket(run) === 'needs_approval' || !open.has(run.sessionId),
-  );
+  return (runs || []).filter((run) => {
+    const bucket = runTaskBucket(run);
+    if (bucket === 'finished') return false;
+    return bucket === 'needs_approval' || !open.has(run.sessionId);
+  });
 }
 
 export function taskStatusLabel(task: Pick<RunSetTask, 'status' | 'pendingPermission'>): string {
