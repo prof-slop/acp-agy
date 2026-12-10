@@ -34,6 +34,8 @@ Assistant replies automatically render inline (`$...$`, `\(...\)`) and display (
 
 For interactive diagrams, plots, and simulations, enable **Generative UI widgets** per workspace via `/widgets` (or `/genui`, with optional `on`, `off`, or `status`) in the composer or the **Generative UI widgets** toggle inside the **Workspace** menu—with zero extra toolbar buttons. When enabled, `acp-agy` injects a built-in stdio MCP server (`acp-genui`) into ACP sessions exposing `render_widget` and `open_dashboard` (with presets for `jsxgraph`, `plotly`, `three`, `chartjs`, `jstat`, `mermaid`, `d3`, `katex`, and `tailwind`). Widgets render inline inside sandboxed loopback iframes (`sandbox="allow-scripts"`, strict CSP) with live light/dark `themechange` sync, a full-pane **Expand** overlay, `window.askAgent(...)` routed back into the active ACP tab, and `window.updateModelContext(...)` surfaced as a replaceable dismissible chip inside the composer's attachments row.
 
+OpenCode uses a dedicated agent process for each session with widgets enabled. Turning widgets off stops new widget calls in that workspace, and saved cards remain visible in their transcripts.
+
 ### Workspace sync
 
 A `hooks.json` configuration (`SessionStart` and `PreInvocation`) tracks the active Antigravity conversation's working directory in `${PLUGIN_DATA}/active-workspace.json` and ignores subagent invocations and ephemeral agent worktrees. Antigravity tags pane calls with `_meta["antigravity.google/conversation_id"]`, and the hook keeps a per-conversation map for the last 200 conversations so each conversation's pane follows its own project and a turn in one conversation never moves another.
