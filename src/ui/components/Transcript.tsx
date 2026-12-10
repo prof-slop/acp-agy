@@ -3,7 +3,7 @@ import type { StarterChip } from '../starterChips';
 import { friendlyTurnError } from '../agentErrors';
 import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
 import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS, moreLines } from '../truncate';
-import { clampToolTitle, toolDisplayTitle, formatTimeAgo, formatToolDuration, isToolRunning, liveTailLines, liveTurnAttribution, normalizeToolKind, sessionMetaLabel, splitToolTitle, toolGroupSummary, thoughtPreview, briefThoughtText, toolKindGlyph, turnAttribution, turnSummary } from '../toolFormat';
+import { clampToolTitle, toolDisplayTitle, formatTimeAgo, formatToolDuration, isToolRunning, liveTailLines, liveTurnAttribution, normalizeToolKind, sessionMetaLabel, splitToolTitle, toolGroupSummary, thoughtPreview, briefThoughtText, toolKindGlyph, turnAttribution } from '../toolFormat';
 import type { AgentModel, GitChangeset, PlanEntry, SessionRecord, TranscriptItem } from '../types';
 import { WidgetRow, type WidgetSseConfig } from './WidgetRow';
 
@@ -54,7 +54,6 @@ type WorkStep =
   | { type: 'tool-group'; id: string; items: TranscriptItem[] };
 
 type RenderBlock =
-  | { type: 'footer'; id: string; summary: ReturnType<typeof turnSummary> }
   | { type: 'single'; item: TranscriptItem }
   | { type: 'work'; id: string; steps: WorkStep[] };
 
@@ -63,25 +62,9 @@ type RenderBlock =
  * calls, permission decisions) renders as one step timeline instead of a
  * stack of separate cards. Consecutive tools still share one collapsible group.
  */
-function groupItems(items: TranscriptItem[], isStreaming = false): RenderBlock[] {
+function groupItems(items: TranscriptItem[]): RenderBlock[] {
   const blocks: RenderBlock[] = [];
-  let turnStart = -1;
-  let turnToolGroups = 0;
-  function finishTurn(end: number) {
-    if (turnStart < 0) return;
-    const summary = turnSummary(items.slice(turnStart, end));
-    // #174: a single tool group's header already summarizes it; the footer only
-    // adds information when it aggregates several groups or edited files.
-    if (summary.tools && (summary.filesEdited > 0 || turnToolGroups > 1)) {
-      blocks.push({ type: 'footer', id: `footer_${items[turnStart].id}`, summary });
-    }
-    turnToolGroups = 0;
-  }
   for (const [index, item] of items.entries()) {
-    if (item.kind === 'user') {
-      finishTurn(index);
-      turnStart = index;
-    }
     let run = blocks[blocks.length - 1];
     if (item.kind === 'widget' && run?.type === 'work' && items[index - 1].turnId === item.turnId) {
       run.steps.push({ type: 'widget', item });
@@ -99,15 +82,11 @@ function groupItems(items: TranscriptItem[], isStreaming = false): RenderBlock[]
     if (item.kind === 'tool') {
       const prev = run.steps[run.steps.length - 1];
       if (prev && prev.type === 'tool-group') prev.items.push(item);
-      else {
-        turnToolGroups++;
-        run.steps.push({ type: 'tool-group', id: item.id, items: [item] });
-      }
+      else run.steps.push({ type: 'tool-group', id: item.id, items: [item] });
     } else {
       run.steps.push({ type: item.kind === 'thought' ? 'thought' : 'permission', item });
     }
   }
-  if (!isStreaming) finishTurn(items.length);
   return blocks;
 }
 
@@ -1186,7 +1165,7 @@ export function Transcript({
     />
   );
 
-  const blocks = groupItems(items, isStreaming);
+  const blocks = groupItems(items);
   // Recovery actions belong to the latest turn so Retry cannot resend a later prompt.
   let lastErrorId: string | null = null;
   for (const it of items) {
@@ -1222,13 +1201,6 @@ export function Transcript({
         onWheel={handleWheel}
       >
         {blocks.map((block) => {
-          if (block.type === 'footer') {
-            const { tools, failed, filesEdited } = block.summary;
-            const parts = [`${tools} ${tools === 1 ? 'tool' : 'tools'}`];
-            if (failed) parts.push(`${failed} failed`);
-            if (filesEdited) parts.push(`${filesEdited} ${filesEdited === 1 ? 'file' : 'files'} edited`);
-            return <div key={block.id} className="turn-footer">{parts.join(' · ')}</div>;
-          }
           if (block.type === 'work') {
             return (
               <div key={block.id} className="work-run">

@@ -18,11 +18,11 @@ async function bundleCjs(contents) {
   return mod.exports;
 }
 
-const { turnSummary, render } = await bundleCjs(
+const { toolGroupSummary, render } = await bundleCjs(
   `import { createElement } from 'react';
    import { renderToStaticMarkup } from 'react-dom/server';
    import { Transcript } from './components/Transcript';
-   export { turnSummary } from './toolFormat';
+   export { toolGroupSummary } from './toolFormat';
    export const render = (items, isStreaming = false) => renderToStaticMarkup(
      createElement(Transcript, { items, isStreaming, activeAgentName: 'Mock Agent' })
    );`,
@@ -35,44 +35,37 @@ const withTools = [
   { id: 'read', kind: 'tool', toolKind: 'read', status: 'failed', files: ['d'] },
   { id: 'a1', kind: 'assistant', text: 'Finished editing' },
 ];
-const noTools = [{ id: 'u2', kind: 'user', text: 'Next prompt' }];
+const readsOnly = [
+  { id: 'u3', kind: 'user', text: 'Read it' },
+  { id: 'r1', kind: 'tool', toolKind: 'read', status: 'completed', title: 'Read README.md' },
+  { id: 'a3', kind: 'assistant', text: 'Read it all' },
+];
+const twoGroups = [
+  { id: 'u4', kind: 'user', text: 'Do both' },
+  { id: 'e1', kind: 'tool', toolKind: 'edit', status: 'completed', files: ['x'] },
+  { id: 'a4', kind: 'assistant', text: 'Halfway' },
+  { id: 's1', kind: 'tool', toolKind: 'execute', status: 'completed', title: 'Run shell command: npm test' },
+  { id: 'a5', kind: 'assistant', text: 'Done both' },
+];
 
-test('turnSummary counts tools, failures, and distinct paths from normalized edits', () => {
-  assert.deepEqual(turnSummary(withTools), { tools: 3, failed: 1, filesEdited: 3 });
-  assert.deepEqual(turnSummary(noTools), { tools: 0, failed: 0, filesEdited: 0 });
+test('toolGroupSummary folds the edited-file count into a failed group header (#174)', () => {
+  const summary = toolGroupSummary(withTools.filter((i) => i.kind === 'tool'));
+  assert.match(summary, /^3 tools · 1 failed:/);
+  assert.match(summary, /3 files edited/, 'distinct edit paths a, b, c fold into the header');
+  assert.doesNotMatch(
+    toolGroupSummary([{ toolKind: 'read', status: 'completed', title: 'Read README.md' }]),
+    /edited/,
+    'no edited suffix without edits',
+  );
 });
 
-test('only finished turns with tools get a footer after their final row', () => {
-  const footer = '<div class="turn-footer">3 tools · 1 failed · 3 files edited</div>';
-  for (const streaming of [false, true]) {
-    const html = render([...withTools, ...noTools], streaming);
-    assert.equal(html.match(/class="turn-footer"/g)?.length, 1);
-    assert.ok(html.includes(footer + '<div class="user-row"'));
-    assert.ok(html.indexOf('Finished editing') < html.indexOf(footer));
+test('transcripts render no detached turn footer (#174)', () => {
+  for (const items of [withTools, readsOnly, twoGroups]) {
+    const html = render(items);
+    assert.doesNotMatch(html, /turn-footer/, 'no orphan summary line under the reply');
+    assert.match(html, /tool-group/, 'tool groups still render with their own summaries');
   }
-  assert.doesNotMatch(render(withTools, true), /turn-footer/);
-  assert.match(render([noTools[0], { ...withTools[1], files: ['a'] }]),
-    /<div class="turn-footer">1 tool · 1 file edited<\/div><\/main>/);
-});
-
-test('a single tools-only group gets no duplicate footer (#174)', () => {
-  const readsOnly = [
-    { id: 'u3', kind: 'user', text: 'Read it' },
-    { id: 'r1', kind: 'tool', toolKind: 'read', status: 'completed' },
-    { id: 'r2', kind: 'tool', toolKind: 'read', status: 'completed' },
-    { id: 'a3', kind: 'assistant', text: 'Read it all' },
-  ];
-  const html = render(readsOnly);
-  assert.doesNotMatch(html, /turn-footer/, 'the group header already summarizes one group');
-  assert.match(html, /tool-group/, 'the group itself still renders with its summary header');
-
-  const twoGroups = [
-    { id: 'u4', kind: 'user', text: 'Do both' },
-    { id: 'e1', kind: 'tool', toolKind: 'edit', status: 'completed' },
-    { id: 'a4', kind: 'assistant', text: 'Halfway' },
-    { id: 's1', kind: 'tool', toolKind: 'execute', status: 'completed' },
-    { id: 'a5', kind: 'assistant', text: 'Done both' },
-  ];
-  assert.match(render(twoGroups), /<div class="turn-footer">2 tools<\/div>/,
-    'several groups still aggregate into one footer');
+  for (const streaming of [false, true]) {
+    assert.doesNotMatch(render(twoGroups, streaming), /turn-footer/);
+  }
 });

@@ -22,6 +22,7 @@ const composerSrc = read('src/ui/components/Composer.tsx');
 const runsInboxSrc = read('src/ui/components/RunsInbox.tsx');
 const appSrc = read('src/ui/App.tsx');
 const menuHookSrc = read('src/ui/hooks/useMenuKeyboard.ts');
+const transcriptSrc = read('src/ui/components/Transcript.tsx');
 
 test('runStatus says waiting for approval while a permission is pending (#174)', async () => {
   const { runStatus } = await loadToolFormat();
@@ -66,6 +67,11 @@ test('workspace menu drops the duplicated path display (#174)', () => {
 
 test('empty Runs section collapses in History (#174)', () => {
   assert.match(runsInboxSrc, /if \(!needle && visibleRuns\.length === 0 && visibleRunSets\.length === 0\) return null;/);
+});
+
+test('the detached turn footer is gone (#174)', () => {
+  assert.doesNotMatch(transcriptSrc, /turn-footer/, 'no footer block renders under the reply');
+  assert.doesNotMatch(css, /\.turn-footer\s*\{/, 'no orphan footer styling remains');
 });
 
 test('queue chip shows the first queued prompt (#174)', () => {

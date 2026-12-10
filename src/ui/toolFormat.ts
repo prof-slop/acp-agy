@@ -21,21 +21,6 @@ export function normalizeToolKind(kind?: string | null): ToolKindName {
   return 'other';
 }
 
-export function turnSummary(items: readonly TranscriptItem[]) {
-  let tools = 0;
-  let failed = 0;
-  const paths = new Set<string>();
-  for (const item of items) {
-    if (item.kind !== 'tool') continue;
-    tools++;
-    if (item.status === 'failed') failed++;
-    if (normalizeToolKind(item.toolKind) === 'edit') {
-      for (const path of item.files ?? []) paths.add(path);
-    }
-  }
-  return { tools, failed, filesEdited: paths.size };
-}
-
 export function toolKindGlyph(kind?: string | null): string {
   return GLYPHS[normalizeToolKind(kind)];
 }
@@ -390,7 +375,16 @@ export function toolGroupSummary(items: ToolSummaryItem[]): string {
   // #93: a settled group with failures leads with the failure, not a file preview.
   const failed = list.filter((item) => String(item.status || '').toLowerCase() === 'failed');
   if (failed.length > 0) {
-    return `${base} · ${failed.length} failed: ${middleEllipsize(toolCallLabel(failed[0]), GROUP_PREVIEW_MAX)}`;
+    // #174: fold in the edited-file count that used to live in the detached
+    // turn footer, which read as a stray caption under the reply.
+    const edited = new Set<string>();
+    for (const item of list) {
+      if (normalizeToolKind(item.toolKind) === 'edit') {
+        for (const path of item.files ?? []) edited.add(path);
+      }
+    }
+    const editedSuffix = edited.size > 0 ? ` · ${edited.size} ${edited.size === 1 ? 'file' : 'files'} edited` : '';
+    return `${base} · ${failed.length} failed: ${middleEllipsize(toolCallLabel(failed[0]), GROUP_PREVIEW_MAX)}${editedSuffix}`;
   }
 
   const counts = new Map<string, { chip: string; count: number }>();

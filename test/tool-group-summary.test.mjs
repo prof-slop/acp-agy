@@ -213,14 +213,14 @@ test('toolGroupSummary reports failures so a failed group is not just a red mark
     { id: 't2', title: 'Edit src/ui/App.tsx', status: 'failed', toolKind: 'edit', files: ['src/ui/App.tsx'] },
     { id: 't3', title: 'Read test/acp-hub.test.mjs', status: 'completed', toolKind: 'read', files: ['test/acp-hub.test.mjs'] },
   ]);
-  assert.equal(oneFailed, '3 tools · 1 failed: Edit App.tsx', 'a single failure is named');
+  assert.equal(oneFailed, '3 tools · 1 failed: Edit App.tsx · 1 file edited', 'a single failure is named, with the edited count folded in (#174)');
 
   const manyFailed = toolGroupSummary([
     { id: 't1', title: 'Edit a.ts', status: 'failed', toolKind: 'edit', files: ['a.ts'] },
     { id: 't2', title: 'Edit b.ts', status: 'failed', toolKind: 'edit', files: ['b.ts'] },
     { id: 't3', title: 'Read c.ts', status: 'completed', toolKind: 'read', files: ['c.ts'] },
   ]);
-  assert.equal(manyFailed, '3 tools · 2 failed: Edit a.ts', 'several failures show the count and the first failure');
+  assert.equal(manyFailed, '3 tools · 2 failed: Edit a.ts · 2 files edited', 'several failures show the count and the first failure');
 
   // A running tool still wins while the group is executing (#78).
   const running = toolGroupSummary([

@@ -3544,15 +3544,6 @@ button:disabled {
   text-overflow: ellipsis;
 }
 
-/* #167: turn footer */
-.turn-footer {
-  font-size: 11.5px;
-  color: var(--fg-3);
-  padding: 2px 0 0;
-  border: 0;
-  background: none;
-}
-
 /* #168: run strip */
 .run-strip {
   display: flex;
