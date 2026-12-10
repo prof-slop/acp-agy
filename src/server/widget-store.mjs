@@ -495,7 +495,24 @@ export function createWidgetStore(
     return listForSession(sessionId)[0] || null;
   }
 
-  return { save, get, latestForSession, listForSession };
+  function deleteForSession(sessionId) {
+    const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (!sid) return 0;
+    let removed = 0;
+    for (const file of listWidgetFiles()) {
+      const record = readRecordFile(file.filePath, file.id);
+      if (!record || record.sessionId !== sid) continue;
+      try {
+        rmSync(file.filePath, { force: true });
+        removed += 1;
+      } catch {
+        // Best-effort per file; a stuck file must not fail session deletion.
+      }
+    }
+    return removed;
+  }
+
+  return { save, get, latestForSession, listForSession, deleteForSession };
 }
 
 // Escape closing script tags inside the JSON payload so untrusted widget

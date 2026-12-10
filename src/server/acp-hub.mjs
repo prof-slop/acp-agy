@@ -40,6 +40,7 @@ export function createAcpHub({
   codexHome,
   turnJournalOptions,
   draftStore: injectedDraftStore,
+  widgetStore,
   cleanAgyConversation: injectedCleanAgyConversation,
   getWidgetServerConfig = () => null,
   isolatedIdleMs = 10 * 60 * 1000,
@@ -149,6 +150,7 @@ export function createAcpHub({
     lastTurnResults,
     sessionRuntime,
     draftStore,
+    widgetStore,
     promptQueue,
     cleanAgyConversation,
     // #157: wired to the SSE widget endpoint config in index.mjs; null (no

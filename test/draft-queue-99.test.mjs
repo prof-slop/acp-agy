@@ -15,7 +15,7 @@ async function settleTurn(env, sessionId, waitSec = 10) {
   await env.hub.waitForTurn({ sessionId, waitSec });
 }
 
-function makeHub(dataDir) {
+function makeHub(dataDir, { widgetStore } = {}) {
   const repo = path.join(dataDir, 'repo');
   mkdirSync(repo, { recursive: true });
   writeFileSync(path.join(dataDir, 'agents.json'), JSON.stringify({
@@ -27,7 +27,14 @@ function makeHub(dataDir) {
   const sessionStore = createSessionStore(dataDir);
   const agentRegistry = createAgentRegistry({ pluginRoot: path.resolve('.'), dataDir });
   const eventBus = createEventBus();
-  const hub = createAcpHub({ prefsStore, workspaceStore, sessionStore, agentRegistry, eventBus });
+  const hub = createAcpHub({
+    prefsStore,
+    workspaceStore,
+    sessionStore,
+    agentRegistry,
+    eventBus,
+    ...(widgetStore ? { widgetStore } : {}),
+  });
   return { hub, repo, sessionStore, eventBus };
 }
 
@@ -167,5 +174,36 @@ test('stageOnly shares the tab draft: persisted, merged below user text, cleared
     assert.equal(restarted.hub.bootstrap().drafts[sid], undefined, 'sending consumes the draft');
     await settleTurn(restarted, sid);
     restarted.hub.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('deleting a session calls widgetStore.deleteForSession for normal and localOnly deletes (#163)', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'widget-delete-hub-'));
+  const calls = [];
+  let shouldThrow = false;
+  const widgetStore = {
+    deleteForSession(sessionId) {
+      calls.push(sessionId);
+      if (shouldThrow) throw new Error('widget cleanup failed');
+      return 0;
+    },
+  };
+  try {
+    const env = makeHub(dir, { widgetStore });
+    const { session: s1 } = await env.hub.createSession({ agentId: 'mock-a', cwd: env.repo, focus: true });
+    await env.hub.deleteSession(s1.sessionId, { localOnly: true });
+    assert.deepEqual(calls, [s1.sessionId], 'localOnly delete invokes deleteForSession with the session id');
+
+    const { session: s2 } = await env.hub.createSession({ agentId: 'mock-a', cwd: env.repo, focus: true });
+    await env.hub.deleteSession(s2.sessionId);
+    assert.deepEqual(calls, [s1.sessionId, s2.sessionId], 'normal delete invokes deleteForSession with the session id');
+
+    // A widget cleanup failure must never fail session deletion.
+    shouldThrow = true;
+    const { session: s3 } = await env.hub.createSession({ agentId: 'mock-a', cwd: env.repo, focus: true });
+    const res = await env.hub.deleteSession(s3.sessionId, { localOnly: true });
+    assert.equal(res.ok, true, 'session deletion succeeds even when widget cleanup throws');
+    assert.equal(calls.at(-1), s3.sessionId);
+    env.hub.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

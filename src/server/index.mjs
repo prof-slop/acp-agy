@@ -130,6 +130,7 @@ if (isMain && process.env.ACP_AGY_NESTED === '1') {
     agentRegistry,
     eventBus,
     dataDir,
+    widgetStore,
     getWidgetServerConfig: () => sseServer?.getClientConfig() ?? null,
   });
   sseServer = createSseServer({

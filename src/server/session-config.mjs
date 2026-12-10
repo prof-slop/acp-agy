@@ -21,6 +21,7 @@ export function createSessionConfig(ctx) {
     loadingSessions,
     sessionRuntime,
     draftStore,
+    widgetStore,
     lastTurnResults,
     promptQueue,
     cleanAgyConversation,
@@ -681,6 +682,11 @@ export function createSessionConfig(ctx) {
     bindingPromises.delete(sessionId);
     lastTurnResults.delete(sessionId);
     draftStore.deleteSession(sessionId);
+    try {
+      widgetStore?.deleteForSession?.(sessionId);
+    } catch {
+      // Best-effort widget cleanup; never fail session deletion.
+    }
     promptQueue.forget(sessionId, { persistDeletion: false });
     ctx.forgetFocusedSession(sessionId);
 

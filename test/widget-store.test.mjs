@@ -241,6 +241,33 @@ test('#157 widget store prunes oldest records beyond maxWidgets', () => {
   }
 });
 
+test('#163 widget store deleteForSession removes only that session widgets and returns count', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-widget-delete-'));
+  try {
+    const store = createWidgetStore(dir);
+    store.save({ id: 'widget-a1', sessionId: 'sess-a', html: '<div>a1</div>', createdAt: 1000 });
+    store.save({ id: 'widget-a2', sessionId: 'sess-a', html: '<div>a2</div>', createdAt: 2000 });
+    store.save({ id: 'widget-b1', sessionId: 'sess-b', html: '<div>b1</div>', createdAt: 3000 });
+
+    assert.equal(store.deleteForSession(''), 0, 'blank id removes nothing');
+    assert.equal(store.deleteForSession('   '), 0, 'whitespace id removes nothing');
+    assert.equal(store.deleteForSession(null), 0, 'non-string id removes nothing');
+    assert.equal(store.deleteForSession('sess-a'), 2, 'returns number of files removed for session A');
+    assert.equal(store.get('widget-a1'), null, 'session A widget a1 is gone');
+    assert.equal(store.get('widget-a2'), null, 'session A widget a2 is gone');
+    assert.deepEqual(store.listForSession('sess-a'), [], 'listForSession for deleted session is empty');
+    assert.ok(store.get('widget-b1'), 'session B widget remains');
+    assert.deepEqual(
+      store.listForSession('sess-b').map((record) => record.id),
+      ['widget-b1'],
+      'other session widgets are left alone',
+    );
+    assert.equal(store.deleteForSession('sess-a'), 0, 'deleting again removes nothing');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('#157 buildStandaloneHtml wraps fragments and injects tags into full documents', () => {
   const fragment = buildStandaloneHtml('<p>hello</p>', ['jsxgraph', 'katex'], 'My <Widget>');
   assert.match(fragment, /^<!DOCTYPE html>/i);
