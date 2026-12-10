@@ -244,7 +244,13 @@ function realPathFor(target) {
   }
 }
 
-export function writeStandaloneWidgetHtml({ savePath, workspaceRoots, html, libraries, title } = {}) {
+/**
+ * Validate a standalone-mirror `savePath` against the workspace roots and
+ * return the resolved absolute target. Pure validation only — nothing is
+ * created on disk, so callers can validate before persisting the widget
+ * record and write the file only after the store accepts the payload.
+ */
+export function resolveValidatedSavePath({ savePath, workspaceRoots } = {}) {
   if (typeof savePath !== 'string' || savePath.length === 0) {
     throw new Error('savePath must be a non-empty .html path');
   }
@@ -277,13 +283,31 @@ export function writeStandaloneWidgetHtml({ savePath, workspaceRoots, html, libr
     throw new Error(`savePath is outside the workspace roots: ${savePath}`);
   }
 
+  let stat = null;
   try {
-    if (statSync(lexicalTarget).isDirectory()) {
-      throw new Error(`savePath is a directory: ${savePath}`);
-    }
+    stat = statSync(lexicalTarget);
   } catch (err) {
-    if (err && err.code !== 'ENOENT') throw err;
+    if (!err || err.code !== 'ENOENT') throw err;
   }
+  if (stat?.isDirectory()) {
+    throw new Error(`savePath is a directory: ${savePath}`);
+  }
+  return lexicalTarget;
+}
+
+export function writeStandaloneWidgetHtml({ savePath, workspaceRoots, html, libraries, title } = {}) {
+  const lexicalTarget = resolveValidatedSavePath({ savePath, workspaceRoots });
+  const rawRoots = Array.isArray(workspaceRoots)
+    ? workspaceRoots
+    : workspaceRoots
+      ? [workspaceRoots]
+      : [];
+  const resolvedRoots = rawRoots
+    .filter((root) => typeof root === 'string' && root.trim() !== '')
+    .map((root) => path.resolve(root));
+  const realRoots = resolvedRoots.map(realPathFor);
+  const isInsideWorkspace = (candidate) =>
+    realRoots.some((root) => isPathInside(root, realPathFor(candidate)));
 
   mkdirSync(path.dirname(lexicalTarget), { recursive: true });
   if (!isInsideWorkspace(lexicalTarget)) {
@@ -610,6 +634,16 @@ const VIEWER_RUNTIME = String.raw`
     postToParent({ type: 'acp-widget:open-file', widgetId: widgetId, uri: uri == null ? '' : String(uri) });
   };
 
+  // Expanded mode: Escape pressed while focus is inside this iframe never
+  // reaches the parent's keydown handler, so ask the parent to close.
+  if (document.documentElement.getAttribute('data-mode') === 'expanded') {
+    window.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') {
+        postToParent({ type: 'acp-widget:close', widgetId: widgetId });
+      }
+    });
+  }
+
   function applyTheme(theme, variables) {
     var isDark = theme === 'dark';
     var element = document.documentElement;
@@ -629,7 +663,7 @@ const VIEWER_RUNTIME = String.raw`
   }
 
   window.addEventListener('message', function (event) {
-    if (event.source && window.parent && event.source !== window.parent) return;
+    if (!event.source || event.source !== window.parent) return;
     var data = event.data;
     if (!data || typeof data !== 'object' || data.type !== 'acp-widget:theme') return;
     var theme = typeof data.theme === 'string'
@@ -793,7 +827,14 @@ export function buildWidgetViewerHtml(record, options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
   const normalized = normalizeRecord(record, safeWidgetId(record?.id) || 'widget');
   const isDark = opts.theme === 'dark';
-  const viewerMode = opts.mode === 'expanded' || opts.mode === 'pane' ? 'expanded' : 'inline';
+  const viewerMode =
+    opts.mode === 'expanded' || opts.mode === 'pane'
+      ? 'expanded'
+      : opts.mode === 'inline'
+        ? 'inline'
+        : normalized.mode === 'pane'
+          ? 'expanded'
+          : 'inline';
   const tags = libraryTags(normalized.libraries);
   const payloadJson = escapeJsonForScriptTag(normalized);
 

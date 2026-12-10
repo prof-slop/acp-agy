@@ -104,7 +104,19 @@ if (isMain && process.env.ACP_AGY_NESTED === '1') {
       const resolved = path.resolve(candidate);
       if (!roots.includes(resolved)) roots.push(resolved);
     };
-    add(sessionId ? sessionStore.get(sessionId)?.cwd : null);
+    const session = sessionId ? sessionStore.get(sessionId) : null;
+    if (session) {
+      // Session-scoped: only this session's cwd (plus its conversation's
+      // workspace paths when the active workspace is that conversation) —
+      // never an unrelated active workspace.
+      add(session.cwd);
+      const active = workspaceStore.getActiveState();
+      if (session.conversationId && active.conversationId === session.conversationId) {
+        add(active.cwd);
+        for (const workspacePath of active.workspacePaths || []) add(workspacePath);
+      }
+      return roots;
+    }
     const active = workspaceStore.getActiveState();
     add(active.cwd);
     for (const workspacePath of active.workspacePaths || []) add(workspacePath);

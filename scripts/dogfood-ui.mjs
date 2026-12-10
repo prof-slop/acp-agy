@@ -12,6 +12,7 @@ import { createEventBus } from '../src/server/event-bus.mjs';
 import { createAcpHub } from '../src/server/acp-hub.mjs';
 import { APP_URI, createAcpServer } from '../src/server/mcp-server.mjs';
 import { createSseServer } from '../src/server/sse-server.mjs';
+import { createWidgetStore } from '../src/server/widget-store.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
@@ -697,11 +698,29 @@ export async function startDogfoodHost({
   const sessionStore = createSessionStore(effectiveDataDir);
   const agentRegistry = createAgentRegistry({ pluginRoot: PLUGIN_ROOT, dataDir: effectiveDataDir });
   const eventBus = createEventBus();
-  const hub = createAcpHub({ prefsStore, workspaceStore, sessionStore, agentRegistry, eventBus });
-
+  // #157: live widgets end to end in dogfood — same wiring as src/server/index.mjs.
+  const widgetStore = createWidgetStore(effectiveDataDir);
   let sseServer = null;
+  const hub = createAcpHub({
+    prefsStore,
+    workspaceStore,
+    sessionStore,
+    agentRegistry,
+    eventBus,
+    getWidgetServerConfig: () => sseServer?.getClientConfig?.() || null,
+  });
+
   if (enableSse) {
-    sseServer = createSseServer({ hub, eventBus });
+    sseServer = createSseServer({
+      hub,
+      eventBus,
+      widgetStore,
+      onWidgetCreated: (rec) => hub.recordWidget(rec),
+      getWorkspaceRoots: ({ sessionId } = {}) => {
+        const session = sessionId ? sessionStore.get(sessionId) : null;
+        return session?.cwd ? [session.cwd] : [resolvedCwd];
+      },
+    });
     try {
       await sseServer.start();
     } catch {
@@ -757,6 +776,8 @@ export async function startDogfoodHost({
           'font-src data: blob: https://cdn.jsdelivr.net',
           'media-src data: blob:',
           `connect-src ${connectSrc}`,
+          // #157: widget iframes are served from the SSE loopback origin.
+          ...(sseOrigin ? [`frame-src ${connectSrc}`] : []),
         ].join('; ');
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',

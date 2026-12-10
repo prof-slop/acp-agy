@@ -73,6 +73,74 @@ test('#157: renders inline $...$, \\(...\\), display $$...$$ and \\[...\\] with 
   assert.match(bracket, /<div class="math-display">/);
 });
 
+test('#157: display math right after prose (no blank line) and single-line $$ mid-paragraph', async () => {
+  const { renderSafeMarkdown } = await loadMarkdown();
+
+  // Prose on the previous line, then a $$ block: the paragraph must end
+  // cleanly and the matrix must render as display math.
+  const afterProse = renderSafeMarkdown(
+    'Here is the matrix:\n$$\n\\begin{bmatrix} 1 & 2 \\\\ 3 & 4 \\end{bmatrix}\n$$',
+  );
+  assert.ok(afterProse.includes('Here is the matrix:'), 'preceding prose must survive');
+  assert.match(afterProse, /<div class="math-display">/, '$$ block after prose must render as display math');
+  assert.match(afterProse, /class="katex-display"/);
+  assert.ok(!afterProse.includes('$$\n'), 'the raw $$ delimiters must be gone');
+  assert.ok(
+    afterProse.indexOf('Here is the matrix:') < afterProse.indexOf('math-display'),
+    'prose must come before the display math',
+  );
+
+  // Same for \[...\] right after prose.
+  const bracketAfterProse = renderSafeMarkdown('The sum is:\n\\[a + b\\]');
+  assert.ok(bracketAfterProse.includes('The sum is:'));
+  assert.match(bracketAfterProse, /<div class="math-display">/, '\\[ block after prose must render as display math');
+  assert.match(bracketAfterProse, /class="katex-display"/);
+  assert.ok(!bracketAfterProse.includes('\\[a + b\\]'), 'the raw \\[ \\] delimiters must be gone');
+
+  // Single-line $$...$$ mid-paragraph renders in display mode.
+  const mid = renderSafeMarkdown('Here is $$E=mc^2$$.');
+  assert.ok(mid.includes('Here is '), 'surrounding prose must survive');
+  assert.match(mid, /class="katex-display"/, 'single-line $$ mid-paragraph must render in display mode');
+  assert.ok(!mid.includes('$$E=mc^2$$'), 'the raw formula must be gone');
+
+  // Escaped dollars (each $ escaped) must not start a mid-paragraph display span.
+  const escaped = renderSafeMarkdown('Not math \\$\\$E=mc^2\\$\\$ here');
+  assert.ok(!escaped.includes('class="katex'), 'escaped $$ must stay literal');
+  assert.ok(escaped.includes('$$E=mc^2$$'), 'escaped dollars stay as literal text');
+
+  // An unclosed streaming $$ mid-paragraph stays literal.
+  const streaming = renderSafeMarkdown('Here is $$E=mc^2 and then');
+  assert.ok(!streaming.includes('class="katex'), 'unclosed $$ must not render as a formula');
+  assert.ok(streaming.includes('$$E=mc^2'), 'unclosed $$ text must survive');
+
+  // Code spans never start math, even with $$ inside.
+  const codeSpan = renderSafeMarkdown('Use `$$x$$` literally');
+  assert.ok(codeSpan.includes('<code>$$x$$</code>'), 'code span must stay code');
+  assert.ok(!codeSpan.includes('class="katex'), 'code span $$ must not render');
+});
+
+test('#157: escaped/grouped closers inside block math do not terminate it early', async () => {
+  const { renderSafeMarkdown } = await loadMarkdown();
+  const stripAnnotation = (html) => html.replace(/<annotation[^>]*>[\s\S]*?<\/annotation>/g, '');
+
+  // KaTeX itself rejects a literal \] inside \text{...}, so the correct
+  // tokenization surfaces as one math-display block holding the whole
+  // expression (a katex-error span) with nothing trailing after it.
+  const bracket = renderSafeMarkdown('\\[\\text{\\]} + x\\]');
+  assert.match(bracket, /<div class="math-display">/, 'bracket block with grouped \\] must be one display block');
+  assert.ok(bracket.includes('\\text{\\]} + x'), 'content after the grouped closer must stay inside the block');
+  assert.ok(!/<\/div>\s*<p>/.test(bracket), 'grouped \\] must not leak as trailing prose');
+
+  const dollars = renderSafeMarkdown('$$\\text{\\$\\$} + x$$');
+  assert.match(dollars, /class="katex-display"/, 'dollar block with escaped $ must render as display math');
+  assert.ok(!stripAnnotation(dollars).includes('}$$'), 'escaped closer must not leak as trailing text');
+
+  const escapedDollar = renderSafeMarkdown('$$a\\$$b$$');
+  assert.match(escapedDollar, /<div class="math-display">/, 'escaped $$ closer must not terminate early');
+  assert.ok(escapedDollar.includes('a\\$$b'), 'content after the escaped closer must stay in the block');
+  assert.ok(!/<\/div>\s*<p>/.test(escapedDollar), 'escaped $$ must not leak as trailing prose');
+});
+
 test('#157: ignores currency, escaped dollars, inline code and fenced code blocks', async () => {
   const { renderSafeMarkdown } = await loadMarkdown();
 

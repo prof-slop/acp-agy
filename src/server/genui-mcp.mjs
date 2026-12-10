@@ -65,7 +65,9 @@ function buildPayload(args, mode) {
   if (process.env.ACP_AGY_SESSION_ID) payload.sessionId = process.env.ACP_AGY_SESSION_ID;
   if (process.env.ACP_AGY_WORKSPACE_CWD) payload.workspaceCwd = process.env.ACP_AGY_WORKSPACE_CWD;
   if (typeof args.title === 'string' && args.title) payload.title = args.title;
-  if (typeof args.html === 'string') payload.html = args.html;
+  // Empty/whitespace html counts as omitted, so open_dashboard({ id, html: "" })
+  // reopens the stored widget instead of overwriting it with "".
+  if (typeof args.html === 'string' && args.html.trim().length > 0) payload.html = args.html;
   if (Array.isArray(args.libraries)) payload.libraries = args.libraries;
   if (typeof args.height === 'number') payload.height = args.height;
   if (typeof args.savePath === 'string' && args.savePath) payload.savePath = args.savePath;
@@ -122,7 +124,7 @@ export function createGenuiServer() {
     const args = req.params.arguments && typeof req.params.arguments === 'object' ? req.params.arguments : {};
     try {
       if (name === 'render_widget') {
-        if (typeof args.html !== 'string' || !args.html) {
+        if (typeof args.html !== 'string' || !args.html.trim()) {
           return errorResult('render_widget requires a non-empty html string.');
         }
         const widget = await postWidget(buildPayload(args, 'inline'));

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough, Readable, Writable } from 'node:stream';
+import { ndJsonStream } from '@agentclientprotocol/sdk';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createPrefsStore, createSessionStore, createWorkspaceStore } from '../src/server/stores.mjs';
@@ -134,7 +136,7 @@ test('AcpConnection forwards mcpServers on session/new and session/load (default
   }
 });
 
-function makeMockWidgetsEnv({ loadSession = true } = {}) {
+function makeMockWidgetsEnv({ loadSession = true, failLoadSession = false } = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-widget-hub-'));
   const repo = path.join(dir, 'repo');
   mkdirSync(repo, { recursive: true });
@@ -180,6 +182,7 @@ function makeMockWidgetsEnv({ loadSession = true } = {}) {
       },
       loadSession: async (args = {}) => {
         calls.load.push(args);
+        if (failLoadSession) throw new Error('load boom');
         state = 'ready';
         sessionMeta.set(args.acpSessionId, meta());
         return { acpSessionId: args.acpSessionId, ...meta() };
@@ -355,5 +358,197 @@ test('acp_workspace_widgets app-only MCP tool calls hub.setWorkspaceWidgets and 
   } finally {
     await client.close();
     await env.cleanup();
+  }
+});
+
+test('hub.setWorkspaceWidgets preserves the bound session when loadSession rejects (no createSession fallback)', async () => {
+  const env = makeMockWidgetsEnv({ loadSession: true, failLoadSession: true });
+  try {
+    const { session } = await env.hub.createSession({ agentId: 'mock', cwd: env.repo });
+    assert.equal(env.calls.create.length, 1);
+    const acpSessionIdBefore = env.sessionStore.get(session.sessionId).acpSessionId;
+    assert.ok(acpSessionIdBefore, 'session must be bound before the toggle');
+
+    const res = await env.hub.setWorkspaceWidgets({ cwd: env.repo, enabled: true, sessionId: session.sessionId });
+    assert.equal(res.enabled, true);
+    assert.equal(res.rebound, false);
+    assert.equal(
+      res.notice,
+      'Widgets preference saved — applies to new sessions (active session could not be rebound without losing context).',
+    );
+    assert.equal(res.prefs.widgetsEnabledByCwd[path.resolve(env.repo)], true, 'preference is still persisted');
+    assert.equal(env.calls.load.length, 1, 'rebind must be attempted via session/load');
+    assert.equal(env.calls.create.length, 1, 'a failed rebind must never fall back to createSession');
+    assert.equal(
+      env.sessionStore.get(session.sessionId).acpSessionId,
+      acpSessionIdBefore,
+      'acpSessionId must stay intact',
+    );
+
+    // Runtime intact: opening the session hits the existing binding without
+    // any further load/create calls.
+    await env.hub.openSession(session.sessionId);
+    assert.equal(env.calls.load.length, 1, 'openSession must reuse the intact runtime binding');
+    assert.equal(env.calls.create.length, 1, 'openSession must not create a replacement session');
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('hub.setWorkspaceWidgets with an explicit unknown sessionId does not fall back to another session', async () => {
+  const env = makeMockWidgetsEnv({ loadSession: true });
+  try {
+    const { session } = await env.hub.createSession({ agentId: 'mock', cwd: env.repo });
+    assert.ok(session.sessionId);
+    const res = await env.hub.setWorkspaceWidgets({
+      cwd: env.repo,
+      enabled: true,
+      sessionId: 'sess_does_not_exist',
+    });
+    assert.equal(res.enabled, true);
+    assert.equal(res.rebound, false);
+    assert.equal(env.calls.load.length, 0, 'unknown explicit session must not rebind the focused/bound session');
+    assert.equal(env.calls.create.length, 1, 'unknown explicit session must not create a session');
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('wired AcpConnection auto-approves acp-genui permissions in ask mode only when widgets are enabled and no savePath is set', async () => {
+  const bus = createEventBus();
+  let widgetsEnabled = true;
+  const conn = new AcpConnection({
+    agent: { id: 'mock', name: 'Mock' },
+    eventBus: bus,
+    resolveSessionContext: () => ({
+      sessionId: 'local-genui-perm',
+      cwd: os.tmpdir(),
+      workspacePaths: [os.tmpdir()],
+      policy: 'ask',
+      widgetsEnabled,
+      isDelegated: false,
+    }),
+  });
+  conn.acpToLocalSession.set('acp_genui_perm', 'local-genui-perm');
+  const clientApp = conn.buildClientApp();
+  const toClient = new PassThrough();
+  const fromClient = new PassThrough();
+  const stream = ndJsonStream(Writable.toWeb(fromClient), Readable.toWeb(toClient));
+  const rpcConn = clientApp.connect(stream);
+
+  const responses = new Map();
+  const waiters = new Map();
+  let buffer = '';
+  fromClient.setEncoding('utf8');
+  fromClient.on('data', (chunk) => {
+    buffer += chunk;
+    let newline;
+    while ((newline = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, newline).trim();
+      buffer = buffer.slice(newline + 1);
+      if (!line) continue;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (msg && (typeof msg.id === 'number' || typeof msg.id === 'string')) {
+        responses.set(msg.id, msg);
+        const waiter = waiters.get(msg.id);
+        if (waiter) {
+          waiters.delete(msg.id);
+          waiter(msg);
+        }
+      }
+    }
+  });
+
+  const waitForResponse = (id) => {
+    if (responses.has(id)) return Promise.resolve(responses.get(id));
+    return new Promise((resolve, reject) => {
+      waiters.set(id, resolve);
+      setTimeout(() => reject(new Error(`timed out waiting for permission response ${id}`)), 5000).unref?.();
+    });
+  };
+  const waitForPending = async () => {
+    for (let i = 0; i < 200; i += 1) {
+      const pending = bus.listPendingPermissions();
+      if (pending.length > 0) return pending[0];
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error('expected the permission to fall through to the banner');
+  };
+  const sendPermission = (id, toolCall) => {
+    toClient.write(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id,
+        method: 'session/request_permission',
+        params: {
+          sessionId: 'acp_genui_perm',
+          toolCall,
+          options: [
+            { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+            { optionId: 'allow_always', name: 'Allow always', kind: 'allow_always' },
+            { optionId: 'reject_once', name: 'Deny', kind: 'reject_once' },
+          ],
+        },
+      })}\n`,
+    );
+  };
+
+  try {
+    // Widgets enabled + no savePath: auto-approved, never enqueued.
+    widgetsEnabled = true;
+    sendPermission(1, {
+      toolCallId: 'tc_genui_1',
+      title: 'mcp__acp-genui__render_widget',
+      kind: 'other',
+      status: 'pending',
+      rawInput: { html: '<div>ok</div>' },
+    });
+    const auto = await waitForResponse(1);
+    assert.equal(auto.result?.outcome?.outcome, 'selected');
+    assert.equal(auto.result?.outcome?.optionId, 'allow_always', 'genui permission must auto-approve');
+    assert.equal(bus.listPendingPermissions().length, 0, 'auto-approved permission must not reach the banner');
+
+    // savePath set: falls through to the banner even with widgets enabled.
+    sendPermission(2, {
+      toolCallId: 'tc_genui_2',
+      title: 'mcp__acp-genui__render_widget',
+      kind: 'other',
+      status: 'pending',
+      rawInput: { html: '<div>ok</div>', savePath: 'exports/out.html' },
+    });
+    const bannerPending = await waitForPending();
+    assert.equal(bannerPending.title, 'mcp__acp-genui__render_widget');
+    bus.respondPermission(bannerPending.permissionId, { outcome: 'selected', optionId: 'reject_once' });
+    const denied = await waitForResponse(2);
+    assert.equal(denied.result?.outcome?.optionId, 'reject_once', 'savePath permission must go through the banner');
+
+    // Widgets disabled: falls through to the banner even without savePath.
+    widgetsEnabled = false;
+    sendPermission(3, {
+      toolCallId: 'tc_genui_3',
+      title: 'mcp__acp-genui__open_dashboard',
+      kind: 'other',
+      status: 'pending',
+      rawInput: { id: 'widget_abc' },
+    });
+    const disabledPending = await waitForPending();
+    assert.equal(disabledPending.title, 'mcp__acp-genui__open_dashboard');
+    bus.respondPermission(disabledPending.permissionId, { outcome: 'selected', optionId: 'reject_once' });
+    const disabledRes = await waitForResponse(3);
+    assert.equal(disabledRes.result?.outcome?.optionId, 'reject_once', 'widgets-disabled permission must go through the banner');
+  } finally {
+    try {
+      rpcConn.close();
+    } catch {
+      // Ignore
+    }
+    toClient.end();
+    fromClient.end();
+    conn.close();
   }
 });

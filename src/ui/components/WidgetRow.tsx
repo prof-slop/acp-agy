@@ -26,7 +26,8 @@ export type WidgetBridgeMessage =
   | { type: 'acp-widget:ask'; widgetId: string; prompt: string }
   | { type: 'acp-widget:context'; widgetId: string; text: string }
   | { type: 'acp-widget:open-link'; widgetId: string; url: string }
-  | { type: 'acp-widget:open-file'; widgetId: string; uri: string };
+  | { type: 'acp-widget:open-file'; widgetId: string; uri: string }
+  | { type: 'acp-widget:close'; widgetId: string };
 
 /** Clamp a requested/initial inline widget height to the card bounds. */
 export function clampWidgetHeight(raw: unknown, fallback = DEFAULT_WIDGET_HEIGHT): number {
@@ -117,6 +118,8 @@ export function parseWidgetBridgeMessage(
   switch (record.type) {
     case 'acp-widget:ready':
       return { type: 'acp-widget:ready', widgetId };
+    case 'acp-widget:close':
+      return { type: 'acp-widget:close', widgetId };
     case 'acp-widget:resize': {
       const rawHeight = record.height;
       const value =

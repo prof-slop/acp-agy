@@ -45,6 +45,8 @@ interface MathMatch {
   raw: string;
   /** Expression without the delimiters. */
   text: string;
+  /** Single-line `$$...$$` matched inline: render in display mode. */
+  display?: boolean;
 }
 
 /** True when the character at `index` is escaped by an odd number of backslashes. */
@@ -111,8 +113,28 @@ function findCloser(src: string, from: number, closer: string): number {
  *   - a single `$...$` may not span a line break.
  */
 function matchInlineMath(src: string, at: number): MathMatch | undefined {
-  // `$$`/`\[` are display forms and belong to the block extension.
-  if (src.startsWith('$$', at)) return undefined;
+  // Marked tries tokenizers at every position, so only an actual opener at
+  // `at` may match — otherwise `N...$` could spuriously match from `N`.
+  if (src[at] !== '$' && !src.startsWith('\\(', at)) return undefined;
+  // Single-line `$$...$$` mid-paragraph renders in display mode. The closer
+  // search stops at a line break, so an unclosed streaming `$$` stays literal;
+  // escaped dollars and code spans are skipped by findCloser.
+  if (src.startsWith('$$', at)) {
+    if (at > 0 && src[at - 1] === '$') return undefined;
+    const open = at + 2;
+    if (open >= src.length) return undefined;
+    if (/\s/.test(src[open])) return undefined;
+    const close = findCloser(src, open, '$$');
+    if (close < 0) return undefined;
+    const text = src.slice(open, close);
+    if (!text) return undefined;
+    if (/\s/.test(text[text.length - 1])) return undefined;
+    const after = src[close + 2];
+    if (after !== undefined && /[0-9]/.test(after)) return undefined;
+    return { raw: src.slice(at, close + 2), text: text.trim(), display: true };
+  }
+  // `\[` is a display form and belongs to the block extension.
+  if (src.startsWith('\\[', at)) return undefined;
   if (at > 0 && src[at - 1] === '$') return undefined;
 
   const paren = src.startsWith('\\(', at);
@@ -152,19 +174,57 @@ function matchBlockMath(src: string, at: number): MathMatch | undefined {
   if (open < 0) return undefined;
 
   let i = open;
+  let braceDepth = 0;
   while (i < src.length) {
-    const idx = src.indexOf(closer, i);
-    if (idx < 0) return undefined;
-    const after = src[idx + closer.length];
-    if (after !== undefined && /[0-9]/.test(after)) {
-      i = idx + closer.length;
+    // A closer inside a TeX group (`\text{\]}`) or escaped (`\$$`) must not
+    // terminate the block early.
+    if (braceDepth === 0 && src.startsWith(closer, i) && !isEscaped(src, i)) {
+      const after = src[i + closer.length];
+      if (after !== undefined && /[0-9]/.test(after)) {
+        i += closer.length;
+        continue;
+      }
+      const text = src.slice(open, i).trim();
+      if (text && !/\n[ \t]*\n/.test(text)) {
+        return { raw: src.slice(at, i + closer.length), text };
+      }
+      i += closer.length;
       continue;
     }
-    const text = src.slice(open, idx).trim();
-    if (text && !/\n[ \t]*\n/.test(text)) {
-      return { raw: src.slice(at, idx + closer.length), text };
+    if (src[i] === '{' && !isEscaped(src, i)) braceDepth += 1;
+    else if (src[i] === '}' && !isEscaped(src, i) && braceDepth > 0) braceDepth -= 1;
+    i += 1;
+  }
+  return undefined;
+}
+
+/**
+ * Locate the next line that starts a display-math block (`$$` or `\[`) so
+ * `marked` ends a preceding paragraph there even without a blank line in
+ * between. Lines inside fenced code blocks are skipped.
+ */
+function findBlockMathStart(src: string): number | undefined {
+  let i = 0;
+  let fenceChar: string | null = null;
+  while (i < src.length) {
+    const lineEnd = src.indexOf('\n', i);
+    const end = lineEnd < 0 ? src.length : lineEnd;
+    const line = src.slice(i, end);
+    if (fenceChar) {
+      if (line.trimStart().startsWith(fenceChar)) fenceChar = null;
+    } else {
+      const fence = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+      if (fence) {
+        fenceChar = fence[1][0];
+      } else {
+        const leading = line.length - line.trimStart().length;
+        if (leading <= 3 && (src.startsWith('$$', i + leading) || src.startsWith('\\[', i + leading))) {
+          return i + leading;
+        }
+      }
     }
-    i = idx + closer.length;
+    if (lineEnd < 0) break;
+    i = lineEnd + 1;
   }
   return undefined;
 }
@@ -189,6 +249,12 @@ function findMathStart(src: string): number | undefined {
     }
     if (ch === '\\') {
       if (src[i + 1] === '(' && !isEscaped(src, i) && matchInlineMath(src, i)) return i;
+      // `\$$` escapes the whole display opener: skip both dollars so the
+      // second one cannot be mistaken for a single-$ inline opener.
+      if (src.startsWith('$$', i + 1) && !isEscaped(src, i)) {
+        i += 3;
+        continue;
+      }
       i += 2;
       continue;
     }
@@ -205,6 +271,9 @@ function findMathStart(src: string): number | undefined {
 const blockMathExtension = {
   name: 'mathBlock',
   level: 'block' as const,
+  start(src: string) {
+    return findBlockMathStart(src);
+  },
   tokenizer(src: string) {
     const match = matchBlockMath(src, 0);
     if (!match) return undefined;
@@ -224,10 +293,10 @@ const inlineMathExtension = {
   tokenizer(src: string) {
     const match = matchInlineMath(src, 0);
     if (!match) return undefined;
-    return { type: 'mathInline', raw: match.raw, text: match.text };
+    return { type: 'mathInline', raw: match.raw, text: match.text, display: match.display };
   },
-  renderer(token: { raw: string; text: string }) {
-    return renderMath(token.text, false);
+  renderer(token: { raw: string; text: string; display?: boolean }) {
+    return renderMath(token.text, Boolean(token.display));
   },
 };
 

@@ -3,6 +3,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   WIDGET_CSP_HEADER,
   buildWidgetViewerHtml,
+  resolveValidatedSavePath,
   safeWidgetId,
   writeStandaloneWidgetHtml,
 } from './widget-store.mjs';
@@ -121,8 +122,12 @@ export function createSseServer({
   }
 
   function resolveWorkspaceRoots(body, sessionId) {
-    const roots = [];
+    // When the host supplies a resolver it is authoritative: a [] result or a
+    // throw means "no trusted roots", never "trust the caller's body paths"
+    // (that would let any token holder widen savePath confinement at will).
+    // Body cwd values are trusted only when no resolver was provided at all.
     if (typeof getWorkspaceRoots === 'function') {
+      const roots = [];
       try {
         const provided = getWorkspaceRoots({
           sessionId: sessionId || null,
@@ -137,15 +142,13 @@ export function createSseServer({
           roots.push(provided);
         }
       } catch {
-        // Fall through to the body-derived roots below.
+        return [];
       }
+      return roots;
     }
-    // Body cwd values are only trusted when the host supplied no resolver;
-    // otherwise a caller could widen the savePath confinement at will.
-    if (roots.length === 0) {
-      if (typeof body.workspaceCwd === 'string' && body.workspaceCwd) roots.push(body.workspaceCwd);
-      if (typeof body.cwd === 'string' && body.cwd) roots.push(body.cwd);
-    }
+    const roots = [];
+    if (typeof body.workspaceCwd === 'string' && body.workspaceCwd) roots.push(body.workspaceCwd);
+    if (typeof body.cwd === 'string' && body.cwd) roots.push(body.cwd);
     return roots;
   }
 
@@ -202,7 +205,9 @@ export function createSseServer({
       return;
     }
 
-    const hasHtml = typeof body.html === 'string';
+    // Empty/whitespace html counts as omitted, so open_dashboard({ id, html: "" })
+    // reopens the stored widget instead of overwriting it with "".
+    const hasHtml = typeof body.html === 'string' && body.html.trim().length > 0;
     const sessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : null;
     const explicitId = typeof body.id === 'string' && body.id ? body.id : null;
 
@@ -227,21 +232,19 @@ export function createSseServer({
       height: body.height !== undefined ? body.height : existing?.height,
     };
 
-    // Standalone mirror first: a rejected savePath must not persist or emit.
-    let mirroredPath;
-    if (body.savePath !== undefined && body.savePath !== null && body.savePath !== '') {
+    // Validate savePath confinement BEFORE persisting, but write the
+    // standalone file only AFTER widgetStore.save succeeds — so a rejected
+    // savePath never persists a widget and an oversize/invalid payload
+    // never leaves an orphaned .html file on disk.
+    const hasSavePath = body.savePath !== undefined && body.savePath !== null && body.savePath !== '';
+    const saveWorkspaceRoots = hasSavePath ? resolveWorkspaceRoots(body, candidate.sessionId) : [];
+    if (hasSavePath) {
       if (typeof body.savePath !== 'string') {
         writeJson(res, 400, { error: 'savePath must be a string' });
         return;
       }
       try {
-        mirroredPath = writeStandaloneWidgetHtml({
-          savePath: body.savePath,
-          workspaceRoots: resolveWorkspaceRoots(body, candidate.sessionId),
-          html: candidate.html,
-          libraries: candidate.libraries,
-          title: candidate.title,
-        });
+        resolveValidatedSavePath({ savePath: body.savePath, workspaceRoots: saveWorkspaceRoots });
       } catch (err) {
         writeJson(res, 400, { error: err?.message || 'Invalid savePath' });
         return;
@@ -255,6 +258,22 @@ export function createSseServer({
     } catch (err) {
       writeJson(res, 400, { error: err?.message || 'Invalid widget' });
       return;
+    }
+
+    let mirroredPath;
+    if (hasSavePath) {
+      try {
+        mirroredPath = writeStandaloneWidgetHtml({
+          savePath: body.savePath,
+          workspaceRoots: saveWorkspaceRoots,
+          html: record.html,
+          libraries: record.libraries,
+          title: record.title,
+        });
+      } catch (err) {
+        writeJson(res, 400, { error: err?.message || 'Invalid savePath' });
+        return;
+      }
     }
 
     try {

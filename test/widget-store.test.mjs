@@ -417,10 +417,17 @@ test('#157 buildWidgetViewerHtml embeds a safe JSON payload, presets, theme, and
     'acp-widget:open-link',
     'acp-widget:open-file',
     'acp-widget:theme',
+    'acp-widget:close',
     'ResizeObserver',
   ]) {
     assert.ok(viewer.includes(needle), `viewer runtime must include ${needle}`);
   }
+  assert.ok(
+    viewer.includes("if (!event.source || event.source !== window.parent) return;"),
+    'viewer runtime must reject messages from any source that is not window.parent',
+  );
+  assert.match(viewer, /keydown/, 'expanded viewer must listen for Escape keydown');
+  assert.match(viewer, /event\.key === 'Escape'/, 'Escape inside the iframe must post acp-widget:close');
   assert.match(viewer, /blockedURI\s*===\s*'eval'/, 'benign eval CSP probes are ignored');
   for (const variable of ['--background', '--card', '--foreground', '--primary', '--chart-1', '--chart-6', '--color-primary']) {
     assert.ok(viewer.includes(variable), `viewer theme CSS must define ${variable}`);
@@ -440,6 +447,10 @@ test('#157 buildWidgetViewerHtml embeds a safe JSON payload, presets, theme, and
   const defaults = buildWidgetViewerHtml(record);
   assert.ok(defaults.includes('data-theme="light"'));
   assert.ok(defaults.includes('data-mode="inline"'));
+
+  // No explicit mode: pane records default to expanded, inline stays inline.
+  const paneDefaults = buildWidgetViewerHtml({ ...record, mode: 'pane' });
+  assert.ok(paneDefaults.includes('data-mode="expanded"'), 'pane records default to expanded viewer mode');
 });
 
 test('#157 buildWidgetViewerHtml escapes </script> so widget HTML cannot break out of the JSON payload', () => {

@@ -12,7 +12,12 @@ import { createEventBus } from '../src/server/event-bus.mjs';
 import { createAcpHub } from '../src/server/acp-hub.mjs';
 import { APP_URI, createAcpServer } from '../src/server/mcp-server.mjs';
 import { createSseServer } from '../src/server/sse-server.mjs';
-import { WIDGET_CSP_HEADER, createWidgetStore, safeWidgetId } from '../src/server/widget-store.mjs';
+import {
+  WIDGET_CSP_HEADER,
+  createWidgetStore,
+  resolveValidatedSavePath,
+  safeWidgetId,
+} from '../src/server/widget-store.mjs';
 
 function setupWidgetEnv() {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-genui-'));
@@ -472,6 +477,17 @@ test('#157 acp-genui stdio MCP server advertises guarded instructions and forwar
     assert.equal(openedLatest.isError, undefined);
     assert.match(openedLatest.content?.[0]?.text || '', /in expanded view\./);
 
+    // Empty/whitespace html counts as omitted: reopen by id, never overwrite.
+    const openedEmpty = await client.callTool({ name: 'open_dashboard', arguments: { id: widgetId, html: '' } });
+    assert.equal(openedEmpty.isError, undefined);
+    assert.match(openedEmpty.content?.[0]?.text || '', new RegExp(`Opened "Parabola" \\(${widgetId}\\) in expanded view\\.`));
+    assert.equal(env.widgetStore.get(widgetId).html, '<div>ok</div>', 'empty html must not overwrite the stored widget');
+
+    const openedWhitespace = await client.callTool({ name: 'open_dashboard', arguments: { id: widgetId, html: '   ' } });
+    assert.equal(openedWhitespace.isError, undefined);
+    assert.equal(env.widgetStore.get(widgetId).html, '<div>ok</div>', 'whitespace html must not overwrite the stored widget');
+    assert.equal(env.widgetStore.get(widgetId).mode, 'pane');
+
     const missingHtml = await client.callTool({ name: 'render_widget', arguments: { title: 'Broken' } });
     assert.equal(missingHtml.isError, true);
     assert.match(missingHtml.content?.[0]?.text || '', /html/i);
@@ -538,4 +554,142 @@ test('#157 src/server/index.mjs wires the widget store, SSE endpoints, and hub.r
     await client.close().catch(() => {});
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('#157 POST /widgets treats empty/whitespace html as omitted and reopens the stored widget', async () => {
+  const env = setupWidgetEnv();
+  try {
+    const session = env.sessionStore.create({ sessionId: 'sess_widget_empty', agentId: 'mock', cwd: env.repo });
+    const info = await env.sseServer.start();
+    const createdRes = await postWidget(info.origin, info.token, {
+      sessionId: session.sessionId,
+      title: 'Keep me',
+      html: '<div>original</div>',
+    });
+    assert.equal(createdRes.status, 200);
+    const widgetId = (await createdRes.json()).widget.id;
+
+    for (const html of ['', '   ']) {
+      const reopened = await postWidget(info.origin, info.token, {
+        id: widgetId,
+        sessionId: session.sessionId,
+        mode: 'pane',
+        html,
+      });
+      assert.equal(reopened.status, 200);
+      const body = await reopened.json();
+      assert.equal(body.widget.id, widgetId);
+      assert.equal(body.widget.mode, 'pane');
+      assert.equal(env.widgetStore.get(widgetId).html, '<div>original</div>', 'empty html must not overwrite the stored widget');
+    }
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('#157 host getWorkspaceRoots returning [] rejects savePath even when body.workspaceCwd is provided', async () => {
+  for (const getWorkspaceRoots of [() => [], () => { throw new Error('roots boom'); }]) {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-genui-roots-'));
+    const repo = path.join(dir, 'repo');
+    mkdirSync(repo, { recursive: true });
+    const widgetStore = createWidgetStore(dir);
+    const created = [];
+    const sseServer = createSseServer({
+      hub: {},
+      eventBus: createEventBus({ wakeDelayMs: 10 }),
+      heartbeatMs: 100,
+      widgetStore,
+      onWidgetCreated: (record) => created.push(record),
+      getWorkspaceRoots,
+    });
+    try {
+      const info = await sseServer.start();
+      const saveTarget = path.join(repo, 'exports', 'dashboard.html');
+      const res = await postWidget(info.origin, info.token, {
+        sessionId: 'sess_roots',
+        workspaceCwd: repo,
+        cwd: repo,
+        title: 'Confined',
+        html: '<div>confined</div>',
+        savePath: 'exports/dashboard.html',
+      });
+      assert.equal(res.status, 400, 'body workspaceCwd must not widen confinement when the host returned no roots');
+      assert.ok(!existsSync(saveTarget), 'no standalone file may be written');
+      assert.equal(created.length, 0, 'a rejected savePath must not persist or emit a widget');
+    } finally {
+      await sseServer.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('#157 savePath is validated before save and the file is written only after the store accepts the payload', async () => {
+  const env = setupWidgetEnv();
+  try {
+    const session = env.sessionStore.create({ sessionId: 'sess_widget_order', agentId: 'mock', cwd: env.repo });
+    const info = await env.sseServer.start();
+
+    // resolveValidatedSavePath is pure: it resolves inside the roots and
+    // creates nothing on disk.
+    const resolvedTarget = resolveValidatedSavePath({
+      savePath: 'exports/validated.html',
+      workspaceRoots: [env.repo],
+    });
+    assert.equal(resolvedTarget, path.join(env.repo, 'exports', 'validated.html'));
+    assert.ok(!existsSync(resolvedTarget), 'validation alone must not create the file');
+    assert.throws(
+      () => resolveValidatedSavePath({ savePath: path.join(env.dir, 'outside.html'), workspaceRoots: [env.repo] }),
+      /outside/i,
+    );
+
+    // An invalid savePath must not persist the widget either.
+    const first = await postWidget(info.origin, info.token, {
+      sessionId: session.sessionId,
+      title: 'Original',
+      html: '<div>original</div>',
+    });
+    assert.equal(first.status, 200);
+    const widgetId = (await first.json()).widget.id;
+    const createdBefore = env.created.length;
+    const badSave = await postWidget(info.origin, info.token, {
+      id: widgetId,
+      sessionId: session.sessionId,
+      mode: 'pane',
+      savePath: path.join(env.dir, 'escape.html'),
+    });
+    assert.equal(badSave.status, 400);
+    assert.equal(env.widgetStore.get(widgetId).mode, 'inline', 'invalid savePath must not persist the update');
+    assert.equal(env.created.length, createdBefore, 'invalid savePath must not emit a transcript widget');
+
+    // An oversize payload (> store maxBytes, under the raw body cap) with a
+    // valid savePath returns 400 and leaves NO .html file on disk.
+    const hugeTarget = path.join(env.repo, 'exports', 'huge.html');
+    const huge = await postWidget(info.origin, info.token, {
+      sessionId: session.sessionId,
+      title: 'Huge',
+      html: `<div>${'x'.repeat(1_580_000)}</div>`,
+      savePath: 'exports/huge.html',
+    });
+    assert.equal(huge.status, 400);
+    assert.match((await huge.json()).error || '', /too large|maxBytes/i);
+    assert.ok(!existsSync(hugeTarget), 'oversize payload must not leave an orphaned .html file');
+    assert.equal(env.created.length, createdBefore, 'oversize payload must not emit a transcript widget');
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('#157 src/server/index.mjs scopes getWorkspaceRoots strictly to the known session', () => {
+  const indexSrc = readFileSync(path.resolve('src/server/index.mjs'), 'utf8');
+  assert.match(indexSrc, /const session = sessionId \? sessionStore\.get\(sessionId\) : null;/);
+  assert.match(indexSrc, /if \(session\) \{[\s\S]*?add\(session\.cwd\);/);
+  assert.match(
+    indexSrc,
+    /session\.conversationId && active\.conversationId === session\.conversationId/,
+    'conversation paths are added only when the active workspace is that session conversation',
+  );
+  assert.ok(
+    !indexSrc.includes('add(sessionId ? sessionStore.get(sessionId)?.cwd : null)'),
+    'the active workspace must not be appended unconditionally alongside a session cwd',
+  );
 });

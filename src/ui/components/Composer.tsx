@@ -801,7 +801,7 @@ export function Composer({
       )}
 
       <div className="composer-card">
-        {(attachedFiles.length > 0 || Boolean(widgetContext)) && (
+        {(attachedFiles.length > 0 || Boolean(widgetContext?.trim())) && (
           <div className="composer-chips">
             {attachedFiles.map((fp) => (
               <span key={fp} className="attached-chip">
@@ -815,7 +815,7 @@ export function Composer({
                 </button>
               </span>
             ))}
-            {widgetContext && (
+            {Boolean(widgetContext?.trim()) && widgetContext && (
               <span className="widget-context-chip" title={widgetContext}>
                 <span className="widget-context-chip-label">Widget context</span>
                 <span className="widget-context-chip-text">{widgetContextPreview}</span>

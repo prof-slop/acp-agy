@@ -153,6 +153,8 @@ test('#157 Composer renders one dismissible widget context chip inside .composer
     assert.equal(chipsRow(), null);
     h.render({ widgetContext: null });
     assert.equal(chipsRow(), null);
+    h.render({ widgetContext: '   ' });
+    assert.equal(chipsRow(), null, 'whitespace-only context must not render the chip');
 
     // Sending passes the typed text through untouched; App wraps the context.
     h.render({ widgetContext: 'temp=21' });
@@ -446,6 +448,31 @@ test('#157 App keeps one replaceable per-tab widget context slot, wraps it into 
     dispatchWidget(context(''), fakeFrame);
     app.render();
     assert.equal(app.getComposerProps().widgetContext, null);
+
+    // A widget must not invoke local /widgets commands via askAgent.
+    const promptsBefore = calls.filter((c) => c.name === 'acp_prompt_send').length;
+    const widgetToolBefore = calls.filter((c) => c.name === 'acp_workspace_widgets').length;
+    dispatchWidget({ type: 'acp-widget:ask', widgetId: 'w1', prompt: '/widgets on' }, fakeFrame);
+    await flushMicrotasks();
+    app.render();
+    assert.equal(
+      calls.filter((c) => c.name === 'acp_prompt_send').length,
+      promptsBefore,
+      'widget ask of /widgets must not send a prompt',
+    );
+    assert.equal(
+      calls.filter((c) => c.name === 'acp_workspace_widgets').length,
+      widgetToolBefore,
+      'widget ask of /widgets must not run the local command',
+    );
+
+    // A normal widget ask still sends its prompt.
+    dispatchWidget({ type: 'acp-widget:ask', widgetId: 'w1', prompt: 'summarize this chart' }, fakeFrame);
+    await flushMicrotasks();
+    app.render();
+    const promptsAfter = calls.filter((c) => c.name === 'acp_prompt_send');
+    assert.equal(promptsAfter.length, promptsBefore + 1, 'normal widget ask must send');
+    assert.equal(promptsAfter.at(-1).args.text, 'summarize this chart');
   } finally {
     app.unmount();
     if (prevWindow === undefined) delete globalThis.window;

@@ -69,6 +69,10 @@ test('dogfood UI host serves host shell, app HTML with CSP, and proxies MCP tool
     const csp = appRes.headers.get('content-security-policy') || '';
     assert.match(csp, /default-src 'none'/);
     assert.ok(host.sseOrigin && csp.includes(host.sseOrigin), 'CSP should allow SSE loopback origin');
+    assert.ok(
+      host.sseOrigin && csp.includes(`frame-src ${host.sseOrigin}`),
+      'CSP should allow widget iframes from the SSE loopback origin',
+    );
     const appHtml = await appRes.text();
     assert.match(appHtml, /<div id="root">hello<\/div>/);
 
@@ -91,6 +95,21 @@ test('dogfood UI host serves host shell, app HTML with CSP, and proxies MCP tool
     const boot = await bootRes.json();
     assert.equal(boot.structuredContent.prefs.agent, 'mock');
     assert.ok(boot.structuredContent.sse?.url?.startsWith(host.sseOrigin));
+
+    // #157: the dogfood host wires the widget store into the SSE server, so
+    // POST /widgets persists a widget and serves its sandboxed viewer.
+    const sseToken = boot.structuredContent.sse.token;
+    const widgetRes = await fetch(`${host.sseOrigin}/widgets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-ACP-Token': sseToken },
+      body: JSON.stringify({ title: 'Dogfood widget', html: '<div>dogfood</div>' }),
+    });
+    assert.equal(widgetRes.status, 200, 'dogfood widget host must accept POST /widgets');
+    const dogfoodWidgetId = (await widgetRes.json()).widget.id;
+    assert.ok(dogfoodWidgetId);
+    const viewerRes = await fetch(`${host.sseOrigin}/widget/${dogfoodWidgetId}?token=${sseToken}`);
+    assert.equal(viewerRes.status, 200, 'dogfood widget host must serve the widget viewer');
+    assert.match(viewerRes.headers.get('content-security-policy') || '', /frame-src 'none'/);
   } finally {
     const tempDataDir = host.dataDir;
     await host.close();

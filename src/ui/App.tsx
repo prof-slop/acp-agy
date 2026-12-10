@@ -187,6 +187,7 @@ export function App() {
   // Live-only auto-expand bookkeeping: session that owns the overlay + the
   // transcript item ids already auto-expanded (redeliveries must not reopen).
   const expandedWidgetSessionRef = useRef<string | null>(null);
+  const expandedWidgetIdRef = useRef<string | null>(null);
   const autoExpandedWidgetItemIdsRef = useRef<Set<string>>(new Set());
   const [sseFailedKey, setSseFailedKey] = useState<string | null>(null);
   const [toolInitSeq, setToolInitSeq] = useState(0);
@@ -582,6 +583,18 @@ export function App() {
       // Each transcript item id auto-expands at most once, so a redelivered
       // batch cannot reopen an overlay the user already closed.
       if (Array.isArray(res.events)) {
+        // #157: a deleted session's widget context slot must not linger.
+        for (const evt of res.events as Array<{ type?: string; payload?: any }>) {
+          if (!evt || evt.type !== 'session/deleted') continue;
+          const deletedId = typeof evt.payload?.sessionId === 'string' ? evt.payload.sessionId : null;
+          if (!deletedId) continue;
+          setWidgetContextBySession((prev) => {
+            if (!(deletedId in prev)) return prev;
+            const pruned = { ...prev };
+            delete pruned[deletedId];
+            return pruned;
+          });
+        }
         const targetSessionId = next.activeSession?.sessionId || null;
         let widgetToExpand: { widgetId: string; title: string } | null = null;
         for (const evt of res.events as Array<{ type?: string; payload?: any }>) {
@@ -601,6 +614,7 @@ export function App() {
         }
         if (widgetToExpand) {
           expandedWidgetSessionRef.current = targetSessionId;
+          expandedWidgetIdRef.current = widgetToExpand.widgetId;
           setExpandedWidget(widgetToExpand);
         }
       }
@@ -814,6 +828,12 @@ export function App() {
         { sessionId },
       );
       delete transcriptCacheRef.current[sessionId];
+      setWidgetContextBySession((prev) => {
+        if (!(sessionId in prev)) return prev;
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
       keptTabsRef.current = forgetKeptTab(keptTabsRef.current, sessionId);
       setClosedTabIds((prev) => reopenClosedTab(prev, sessionId));
       const remaining = sessions.filter((s) => s.sessionId !== sessionId);
@@ -1588,10 +1608,12 @@ export function App() {
   const handleExpandWidget = useCallback((widgetId: string, title: string) => {
     if (!widgetId) return;
     expandedWidgetSessionRef.current = activeSessionRef.current?.sessionId || null;
+    expandedWidgetIdRef.current = widgetId;
     setExpandedWidget({ widgetId, title: title.trim() || 'Widget' });
   }, []);
   const handleCloseWidgetOverlay = useCallback(() => {
     expandedWidgetSessionRef.current = null;
+    expandedWidgetIdRef.current = null;
     setExpandedWidget(null);
   }, []);
   const postWidgetTheme = useCallback((win: Window) => {
@@ -1675,7 +1697,17 @@ export function App() {
           );
           break;
         case 'acp-widget:ask':
+          // A widget must never invoke local /widgets /genui commands.
+          if (parseLocalWidgetCommand(parsed.prompt)) {
+            showToast('Widgets cannot run local commands');
+            break;
+          }
           void stableHandleSend(parsed.prompt, []);
+          break;
+        case 'acp-widget:close':
+          if (!expandedWidgetIdRef.current || expandedWidgetIdRef.current === parsed.widgetId) {
+            handleCloseWidgetOverlay();
+          }
           break;
         case 'acp-widget:context': {
           const sessionId = activeSessionRef.current?.sessionId;
@@ -1701,7 +1733,7 @@ export function App() {
     };
     window.addEventListener('message', onWidgetMessage);
     return () => window.removeEventListener('message', onWidgetMessage);
-  }, [postWidgetTheme, stableHandleSend, stableOpenFile, stableOpenLink]);
+  }, [postWidgetTheme, stableHandleSend, stableOpenFile, stableOpenLink, showToast, handleCloseWidgetOverlay]);
 
   // #157: switching sessions closes the overlay (manual or auto-expanded) for
   // the previous session; it must never carry over or reopen on switch.
@@ -1712,6 +1744,7 @@ export function App() {
     if (prev === undefined || prev === activeSessionId) return;
     if (expandedWidgetSessionRef.current && expandedWidgetSessionRef.current !== activeSessionId) {
       expandedWidgetSessionRef.current = null;
+      expandedWidgetIdRef.current = null;
       setExpandedWidget(null);
     }
   }, [activeSessionId]);

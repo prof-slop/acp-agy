@@ -719,11 +719,15 @@ export function createSessionConfig(ctx) {
 
   // #157: persist the per-workspace Generative UI widgets opt-in and, when the
   // target session is idle and bound to an agent that advertises loadSession,
-  // clear its runtime and rebind via session/load so the acp-genui MCP server
-  // set changes immediately. A streaming turn is never aborted or rebound.
+  // rebind it via session/load directly so the acp-genui MCP server set changes
+  // immediately. The runtime is NEVER deleted first: if loadSession rejects,
+  // the existing binding (and its conversation context) stays intact instead
+  // of falling through to a context-losing session/new. A streaming turn is
+  // never aborted or rebound.
   async function setWorkspaceWidgets({ cwd, enabled, sessionId, callerConversationId = null } = {}) {
     const ws = workspaceStore.getActiveState({ conversationId: callerConversationId });
-    const explicitSession = sessionId ? sessionStore.get(sessionId) : null;
+    const hasExplicitSessionId = typeof sessionId === 'string' && sessionId.trim().length > 0;
+    const explicitSession = hasExplicitSessionId ? sessionStore.get(sessionId) : null;
     const rawCwd =
       (typeof cwd === 'string' && cwd.trim() ? cwd.trim() : null) || explicitSession?.cwd || ws.cwd;
     const resolvedCwd = path.resolve(rawCwd);
@@ -734,12 +738,14 @@ export function createSessionConfig(ctx) {
     else delete nextWidgets[resolvedCwd];
     const prefs = prefsStore.save({ widgetsEnabledByCwd: nextWidgets });
 
+    // An explicit but unknown sessionId must not fall back to the focused
+    // session or any other session.
     let targetSession = explicitSession;
-    if (!targetSession) {
+    if (!targetSession && !hasExplicitSessionId) {
       const focusedId = ctx.getFocusedSessionId?.(callerConversationId);
       targetSession = focusedId ? sessionStore.get(focusedId) : null;
     }
-    if (!targetSession) {
+    if (!targetSession && !hasExplicitSessionId) {
       for (const boundId of sessionRuntime.keys()) {
         const candidate = sessionStore.get(boundId);
         if (candidate && path.resolve(candidate.cwd || '') === resolvedCwd) {
@@ -758,41 +764,99 @@ export function createSessionConfig(ctx) {
     }
 
     const result = (rebound, notice) => ({ enabled: nextEnabled, cwd: resolvedCwd, prefs, rebound, notice });
+
+    // Rebind one idle bound session via conn.loadSession directly. Returns
+    // { status: 'rebound' | 'failed' | 'skipped', reason? }. On success the
+    // runtime is refreshed in place; on failure it is left untouched.
+    async function tryRebindSession(candidate) {
+      const currentRt = sessionRuntime.get(candidate.sessionId);
+      const acpSessionId = currentRt?.acpSessionId || candidate.acpSessionId;
+      if (!acpSessionId) return { status: 'skipped', reason: 'unbound' };
+      if (
+        activeTurns.has(candidate.sessionId) ||
+        loadingSessions.has(candidate.sessionId) ||
+        bindingPromises.has(candidate.sessionId)
+      ) {
+        return { status: 'skipped', reason: 'busy' };
+      }
+      const connKey = currentRt?.connectionKey || resolveConnectionKey(candidate.agentId, candidate);
+      const conn = connections.get(connKey);
+      const canLoad = Boolean(conn?.getCapabilities?.()?.loadSession ?? conn?.agentCapabilities?.loadSession);
+      if (!conn || !canLoad) return { status: 'skipped', reason: 'no-load' };
+
+      loadingSessions.add(candidate.sessionId);
+      let bound;
+      try {
+        bound = await conn.loadSession({
+          acpSessionId,
+          cwd: candidate.cwd,
+          localSessionId: candidate.sessionId,
+          mcpServers: buildGenuiMcpServers(candidate),
+        });
+      } catch (err) {
+        return { status: 'failed', reason: 'load-failed', error: err };
+      } finally {
+        loadingSessions.delete(candidate.sessionId);
+      }
+      // Only update the runtime after a successful load, preserving fields
+      // the load response did not report.
+      const latestRt = sessionRuntime.get(candidate.sessionId);
+      if (latestRt) {
+        const refreshed = { ...latestRt, acpSessionId: bound?.acpSessionId || acpSessionId, cwd: candidate.cwd };
+        if (bound?.currentModelId) refreshed.modelId = bound.currentModelId;
+        if (Array.isArray(bound?.configOptions) && bound.configOptions.length > 0) {
+          refreshed.configOptions = bound.configOptions;
+        }
+        if (
+          bound &&
+          'effort' in bound &&
+          Array.isArray(bound.configOptions) &&
+          bound.configOptions.length > 0
+        ) {
+          refreshed.effort = bound.effort;
+        }
+        sessionRuntime.set(candidate.sessionId, refreshed);
+      }
+      return { status: 'rebound' };
+    }
+
+    // Best-effort rebind of every OTHER idle bound session in this workspace.
+    async function rebindOtherSessionsInWorkspace() {
+      for (const boundId of Array.from(sessionRuntime.keys())) {
+        if (boundId === targetSession.sessionId) continue;
+        const candidate = sessionStore.get(boundId);
+        if (!candidate || !candidate.cwd || path.resolve(candidate.cwd) !== resolvedCwd) continue;
+        await tryRebindSession(candidate).catch(() => {});
+      }
+    }
+
     const rt = sessionRuntime.get(targetSession.sessionId);
-    if (!rt?.acpSessionId) {
+    if (!rt?.acpSessionId && !targetSession.acpSessionId) {
       // Not bound yet: the next bind picks up the new preference automatically.
+      await rebindOtherSessionsInWorkspace();
       return result(false, null);
     }
-    if (
-      activeTurns.has(targetSession.sessionId) ||
-      loadingSessions.has(targetSession.sessionId) ||
-      bindingPromises.has(targetSession.sessionId)
-    ) {
+    const targetAttempt = await tryRebindSession(sessionStore.get(targetSession.sessionId) || targetSession);
+    await rebindOtherSessionsInWorkspace();
+    if (targetAttempt.status === 'rebound') {
+      return result(true, null);
+    }
+    if (targetAttempt.reason === 'busy') {
       return result(
         false,
         'Generative UI widgets preference saved for this workspace; it will take effect on the next new session after the current turn finishes.',
       );
     }
-    const connKey = rt.connectionKey || resolveConnectionKey(targetSession.agentId, targetSession);
-    const conn = connections.get(connKey);
-    const canLoad = Boolean(conn?.getCapabilities?.()?.loadSession ?? conn?.agentCapabilities?.loadSession);
-    if (!canLoad) {
+    if (targetAttempt.reason === 'no-load') {
       return result(
         false,
         'Generative UI widgets preference saved for this workspace; this agent does not support session/load, so it will take effect on the next new session.',
       );
     }
-
-    sessionRuntime.delete(targetSession.sessionId);
-    try {
-      await ensureAcpSessionBound(sessionStore.get(targetSession.sessionId) || targetSession);
-      return result(true, null);
-    } catch (err) {
-      return result(
-        false,
-        `Generative UI widgets preference saved for this workspace, but rebinding the current session failed (${err?.message || String(err)}); it will take effect on the next new session.`,
-      );
-    }
+    return result(
+      false,
+      'Widgets preference saved — applies to new sessions (active session could not be rebound without losing context).',
+    );
   }
 
   async function configureSession({ sessionId, agentId, modelId: requestedModelId, mode, configId, value, callerConversationId = null } = {}) {

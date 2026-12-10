@@ -153,6 +153,16 @@ test('#157 parseWidgetBridgeMessage accepts ready and file paths but rejects oth
     { type: 'acp-widget:ready', widgetId: 'w1' },
   );
   assert.deepEqual(
+    parseWidgetBridgeMessage(ev(knownWindow, { type: 'acp-widget:close', widgetId: 'w1' }), knownWindows),
+    { type: 'acp-widget:close', widgetId: 'w1' },
+    'Escape inside the expanded iframe posts acp-widget:close',
+  );
+  assert.equal(
+    parseWidgetBridgeMessage(ev(knownWindow, { type: 'acp-widget:close' }), knownWindows),
+    null,
+    'close without a widgetId is rejected',
+  );
+  assert.deepEqual(
     parseWidgetBridgeMessage(ev(knownWindow, { type: 'acp-widget:open-file', widgetId: 'w1', uri: 'file:///tmp/ws/a.txt' }), knownWindows),
     { type: 'acp-widget:open-file', widgetId: 'w1', uri: 'file:///tmp/ws/a.txt' },
   );
@@ -196,6 +206,9 @@ test('#157 WidgetRow/WidgetOverlay are memoized, sandboxed with allow-scripts on
   assert.match(appSrc, /widgetContextBySession/, 'App must keep the per-session widget context slot (Task 6 consumes it)');
   assert.match(appSrc, /expandedWidget/, 'App must track the expanded overlay widget');
   assert.match(appSrc, /widgetMode === 'pane'/, 'App must auto-expand only pane widgets');
+  assert.match(appSrc, /acp-widget:close/, 'App must handle acp-widget:close from the expanded iframe');
+  assert.match(appSrc, /parseLocalWidgetCommand\(parsed\.prompt\)/, 'widget ask must be guarded against local /widgets//genui commands');
+  assert.match(appSrc, /evt\.type !== 'session\/deleted'/, 'App must prune widget context when a session is deleted');
   assert.doesNotMatch(rowSrc + appSrc + transcriptSrc, /allow-same-origin/);
 
   // Auto-expand is live-only: it lives in applyEventBatch, never in bootstrap

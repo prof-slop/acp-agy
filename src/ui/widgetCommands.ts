@@ -35,7 +35,7 @@ export function parseLocalWidgetCommand(input: string): { action: LocalWidgetAct
  * context returns the prompt unchanged; the user's typed text is never
  * mutated before send (the chip state lives outside the textarea).
  */
-export function formatPromptWithWidgetContext(prompt: string, widgetContext: string | null): string {
+export function formatPromptWithWidgetContext(prompt: string, widgetContext?: string | null): string {
   if (!widgetContext || !widgetContext.trim()) return prompt;
   return `[Widget context]\n${widgetContext}\n\n${prompt}`;
 }
