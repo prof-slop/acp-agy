@@ -12,6 +12,7 @@ import { createEventBus } from './event-bus.mjs';
 import { createAcpHub } from './acp-hub.mjs';
 import { createAcpServer } from './mcp-server.mjs';
 import { createSseServer } from './sse-server.mjs';
+import { createWidgetStore } from './widget-store.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, '..', '..');
@@ -92,8 +93,40 @@ if (isMain && process.env.ACP_AGY_NESTED === '1') {
   const sessionStore = createSessionStore(dataDir);
   const agentRegistry = createAgentRegistry({ pluginRoot: PLUGIN_ROOT, dataDir });
   const eventBus = createEventBus();
-  const hub = createAcpHub({ prefsStore, workspaceStore, sessionStore, agentRegistry, eventBus, dataDir });
-  const sseServer = createSseServer({ hub, eventBus });
+  // #157: the SSE server hosts widget records on loopback and emits them into
+  // transcripts through the hub; the hub reads the live widget endpoint config
+  // back (for acp-genui injection) once the SSE server is listening.
+  const widgetStore = createWidgetStore(dataDir);
+  const getWorkspaceRoots = ({ sessionId } = {}) => {
+    const roots = [];
+    const add = (candidate) => {
+      if (typeof candidate !== 'string' || !candidate) return;
+      const resolved = path.resolve(candidate);
+      if (!roots.includes(resolved)) roots.push(resolved);
+    };
+    add(sessionId ? sessionStore.get(sessionId)?.cwd : null);
+    const active = workspaceStore.getActiveState();
+    add(active.cwd);
+    for (const workspacePath of active.workspacePaths || []) add(workspacePath);
+    return roots;
+  };
+  let sseServer = null;
+  const hub = createAcpHub({
+    prefsStore,
+    workspaceStore,
+    sessionStore,
+    agentRegistry,
+    eventBus,
+    dataDir,
+    getWidgetServerConfig: () => sseServer?.getClientConfig() ?? null,
+  });
+  sseServer = createSseServer({
+    hub,
+    eventBus,
+    widgetStore,
+    onWidgetCreated: (record) => hub.recordWidget(record),
+    getWorkspaceRoots,
+  });
   try {
     await sseServer.start();
   } catch {

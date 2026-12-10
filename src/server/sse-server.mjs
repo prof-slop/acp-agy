@@ -1,5 +1,38 @@
 import http from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import {
+  WIDGET_CSP_HEADER,
+  buildWidgetViewerHtml,
+  safeWidgetId,
+  writeStandaloneWidgetHtml,
+} from './widget-store.mjs';
+
+// #157: POST /widgets bodies are bounded (widget records themselves are capped
+// at 1.5 MiB by the store; the raw JSON envelope gets a little headroom).
+const MAX_WIDGET_BODY_BYTES = Math.floor(1.6 * 1024 * 1024);
+
+function widgetUnavailableHtml() {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Widget unavailable</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: #f8fafc; color: #0f172a; }
+  main { padding: 16px; }
+  h1 { font-size: 14px; margin: 0 0 6px; }
+  p { font-size: 12px; line-height: 1.5; margin: 0; color: #475569; }
+</style>
+</head>
+<body>
+<main>
+<h1>Widget no longer cached</h1>
+<p>This widget is no longer available. Ask the agent to render it again.</p>
+</main>
+</body>
+</html>`;
+}
 
 function isValidToken(provided, expected) {
   if (typeof provided !== 'string' || !provided) return false;
@@ -30,6 +63,9 @@ export function createSseServer({
   port = 0,
   heartbeatMs = 8_000,
   maxStreams = 32,
+  widgetStore = null,
+  onWidgetCreated = null,
+  getWorkspaceRoots = null,
 } = {}) {
   if (host !== '127.0.0.1') {
     throw new Error(`SSE server must bind strictly to 127.0.0.1 (got ${host})`);
@@ -49,10 +85,248 @@ export function createSseServer({
     });
   }
 
+  // #157: loopback widget host. The X-ACP-Token is the same secret handed to
+  // the ACP pane (SSE bootstrap) and to the injected acp-genui MCP server;
+  // every comparison goes through isValidToken (timingSafeEqual).
+  function headerToken(req) {
+    const value = req.headers?.['x-acp-token'];
+    return typeof value === 'string' ? value : '';
+  }
+
+  function anyToken(req, reqUrl) {
+    return headerToken(req) || reqUrl.searchParams.get('token') || '';
+  }
+
+  function decodeSegment(segment) {
+    try {
+      return decodeURIComponent(segment);
+    } catch {
+      return segment;
+    }
+  }
+
+  function normalizeWidgetMode(raw, fallback = 'inline') {
+    if (raw === 'pane' || raw === 'expanded' || raw === 'dashboard') return 'pane';
+    if (raw === 'inline') return 'inline';
+    return fallback === 'pane' ? 'pane' : 'inline';
+  }
+
+  function writeHtml(res, statusCode, html) {
+    res.writeHead(statusCode, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': WIDGET_CSP_HEADER,
+      'Cache-Control': 'no-store',
+    });
+    res.end(html);
+  }
+
+  function resolveWorkspaceRoots(body, sessionId) {
+    const roots = [];
+    if (typeof getWorkspaceRoots === 'function') {
+      try {
+        const provided = getWorkspaceRoots({
+          sessionId: sessionId || null,
+          cwd: typeof body.cwd === 'string' ? body.cwd : null,
+          workspaceCwd: typeof body.workspaceCwd === 'string' ? body.workspaceCwd : null,
+        });
+        if (Array.isArray(provided)) {
+          for (const root of provided) {
+            if (typeof root === 'string' && root) roots.push(root);
+          }
+        } else if (typeof provided === 'string' && provided) {
+          roots.push(provided);
+        }
+      } catch {
+        // Fall through to the body-derived roots below.
+      }
+    }
+    // Body cwd values are only trusted when the host supplied no resolver;
+    // otherwise a caller could widen the savePath confinement at will.
+    if (roots.length === 0) {
+      if (typeof body.workspaceCwd === 'string' && body.workspaceCwd) roots.push(body.workspaceCwd);
+      if (typeof body.cwd === 'string' && body.cwd) roots.push(body.cwd);
+    }
+    return roots;
+  }
+
+  async function handlePostWidget(req, res) {
+    if (!isValidToken(headerToken(req), token)) {
+      writeJson(res, 401, { error: 'Unauthorized' });
+      return;
+    }
+    if (closed) {
+      writeJson(res, 503, { error: 'Server closing' });
+      return;
+    }
+    if (!widgetStore) {
+      writeJson(res, 503, { error: 'Widget store unavailable' });
+      return;
+    }
+
+    let body;
+    {
+      const chunks = [];
+      let total = 0;
+      let tooLarge = false;
+      try {
+        for await (const chunk of req) {
+          total += chunk.length;
+          if (total > MAX_WIDGET_BODY_BYTES) {
+            tooLarge = true;
+            chunks.length = 0;
+          } else if (!tooLarge) {
+            chunks.push(chunk);
+          }
+        }
+      } catch {
+        if (!res.headersSent) writeJson(res, 400, { error: 'Bad request' });
+        return;
+      }
+      if (tooLarge) {
+        writeJson(res, 413, { error: 'Widget payload too large' });
+        return;
+      }
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      } catch {
+        writeJson(res, 400, { error: 'Invalid JSON' });
+        return;
+      }
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      writeJson(res, 400, { error: 'Widget payload must be a JSON object' });
+      return;
+    }
+    if (typeof body.id === 'string' && body.id && !safeWidgetId(body.id)) {
+      writeJson(res, 400, { error: `invalid widget id: ${body.id}` });
+      return;
+    }
+
+    const hasHtml = typeof body.html === 'string';
+    const sessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : null;
+    const explicitId = typeof body.id === 'string' && body.id ? body.id : null;
+
+    // Reopen requests (open_dashboard) carry no html: resolve by explicit id,
+    // falling back to the latest widget for the session only when no id is given.
+    let existing = null;
+    if (!hasHtml) {
+      existing = explicitId ? widgetStore.get(explicitId) : sessionId ? widgetStore.latestForSession(sessionId) : null;
+      if (!existing) {
+        writeJson(res, 404, { error: 'Widget not found' });
+        return;
+      }
+    }
+
+    const candidate = {
+      id: explicitId || existing?.id,
+      sessionId: sessionId || existing?.sessionId || null,
+      mode: normalizeWidgetMode(body.mode, existing?.mode || 'inline'),
+      title: typeof body.title === 'string' && body.title ? body.title : existing?.title,
+      html: hasHtml ? body.html : existing.html,
+      libraries: Array.isArray(body.libraries) ? body.libraries : existing?.libraries,
+      height: body.height !== undefined ? body.height : existing?.height,
+    };
+
+    // Standalone mirror first: a rejected savePath must not persist or emit.
+    let mirroredPath;
+    if (body.savePath !== undefined && body.savePath !== null && body.savePath !== '') {
+      if (typeof body.savePath !== 'string') {
+        writeJson(res, 400, { error: 'savePath must be a string' });
+        return;
+      }
+      try {
+        mirroredPath = writeStandaloneWidgetHtml({
+          savePath: body.savePath,
+          workspaceRoots: resolveWorkspaceRoots(body, candidate.sessionId),
+          html: candidate.html,
+          libraries: candidate.libraries,
+          title: candidate.title,
+        });
+      } catch (err) {
+        writeJson(res, 400, { error: err?.message || 'Invalid savePath' });
+        return;
+      }
+    }
+
+    let record;
+    try {
+      // Reopens keep the original createdAt; new/updated payloads get a fresh one.
+      record = widgetStore.save(hasHtml ? candidate : { ...candidate, createdAt: existing.createdAt });
+    } catch (err) {
+      writeJson(res, 400, { error: err?.message || 'Invalid widget' });
+      return;
+    }
+
+    try {
+      onWidgetCreated?.(record);
+    } catch {
+      // Transcript emission is best-effort; the widget itself is already saved.
+    }
+
+    writeJson(res, 200, {
+      ok: true,
+      widget: {
+        id: record.id,
+        mode: record.mode,
+        title: record.title,
+        libraries: record.libraries,
+        height: record.height,
+        createdAt: record.createdAt,
+        ...(mirroredPath ? { mirroredPath } : {}),
+      },
+    });
+  }
+
+  function handleGetWidgetJson(req, res, reqUrl, id) {
+    if (!isValidToken(anyToken(req, reqUrl), token)) {
+      writeJson(res, 401, { error: 'Unauthorized' });
+      return;
+    }
+    if (!widgetStore) {
+      writeJson(res, 503, { error: 'Widget store unavailable' });
+      return;
+    }
+    const record = widgetStore.get(id);
+    if (!record) {
+      writeJson(res, 404, { error: 'Widget not found' });
+      return;
+    }
+    writeJson(res, 200, { ok: true, widget: record });
+  }
+
+  function handleGetWidgetViewer(req, res, reqUrl, id) {
+    if (!isValidToken(anyToken(req, reqUrl), token)) {
+      writeJson(res, 401, { error: 'Unauthorized' });
+      return;
+    }
+    const record = widgetStore ? widgetStore.get(id) : null;
+    if (!record) {
+      writeHtml(res, 404, widgetUnavailableHtml());
+      return;
+    }
+    const mode = reqUrl.searchParams.get('mode') || (record.mode === 'pane' ? 'expanded' : 'inline');
+    const theme = reqUrl.searchParams.get('theme') || 'light';
+    writeHtml(res, 200, buildWidgetViewerHtml(record, { theme, mode }));
+  }
+
   const httpServer = http.createServer(async (req, res) => {
     let streamHandle = null;
     try {
       const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      if (req.method === 'POST' && reqUrl.pathname === '/widgets') {
+        await handlePostWidget(req, res);
+        return;
+      }
+      const widgetsMatch = reqUrl.pathname.match(/^\/widgets\/([^/]+)$/);
+      if (req.method === 'GET' && widgetsMatch) {
+        handleGetWidgetJson(req, res, reqUrl, decodeSegment(widgetsMatch[1]));
+        return;
+      }
+      const widgetMatch = reqUrl.pathname.match(/^\/widget\/([^/]+)$/);
+      if (req.method === 'GET' && widgetMatch) {
+        handleGetWidgetViewer(req, res, reqUrl, decodeSegment(widgetMatch[1]));
+        return;
+      }
       if (req.method !== 'GET' || reqUrl.pathname !== '/events') {
         writeJson(res, 404, { error: 'Not found' });
         return;

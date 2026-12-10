@@ -151,8 +151,8 @@ export function createAcpHub({
     draftStore,
     promptQueue,
     cleanAgyConversation,
-    // #157: Task 4 wires this to the SSE widget endpoint config in index.mjs;
-    // until then it defaults to null and no acp-genui server is injected.
+    // #157: wired to the SSE widget endpoint config in index.mjs; null (no
+    // acp-genui injection) until that loopback server is listening.
     getWidgetServerConfig: typeof getWidgetServerConfig === 'function' ? getWidgetServerConfig : () => null,
     shared,
     getFocusedSessionId,
@@ -949,6 +949,8 @@ export function createAcpHub({
     moveQueueItem: ctx.moveQueueItem,
     removeQueueItem: ctx.removeQueueItem,
     readSession: ctx.readSession,
+    // #157: loopback widget host callback — appends the widget transcript item.
+    recordWidget: ctx.recordWidget,
     getSessionChangeset({ sessionId, cwd, callerConversationId } = {}) {
       const session = sessionId ? sessionStore.get(sessionId) : null;
       const targetCwd = session?.cwd || cwd || workspaceStore.getActiveState({ conversationId: callerConversationId }).cwd;

@@ -209,7 +209,7 @@ test('SSE streams live session/item and session/delta events while blocking asyn
   }
 });
 
-test('MCP server exposes connectDomains CSP and acp_bootstrap sse config when SSE is started, and omits them otherwise (#30)', async () => {
+test('MCP server exposes connectDomains/frameDomains CSP and acp_bootstrap sse config when SSE is started, and omits them otherwise (#30)', async () => {
   const ctx = setupHub();
   const sseServer = createSseServer({ hub: ctx.hub, eventBus: ctx.eventBus, heartbeatMs: 100 });
   const info = await sseServer.start();
@@ -240,14 +240,14 @@ test('MCP server exposes connectDomains CSP and acp_bootstrap sse config when SS
     assert.deepEqual(listed1.resources[0]._meta, {
       ui: {
         prefersBorder: false,
-        csp: { connectDomains: [info.origin], resourceDomains: ['https://cdn.jsdelivr.net'] },
+        csp: { connectDomains: [info.origin], frameDomains: [info.origin], resourceDomains: ['https://cdn.jsdelivr.net'] },
       },
     });
     const read1 = await clientWithSse.readResource({ uri: APP_URI });
     assert.deepEqual(read1.contents[0]._meta, {
       ui: {
         prefersBorder: false,
-        csp: { connectDomains: [info.origin], resourceDomains: ['https://cdn.jsdelivr.net'] },
+        csp: { connectDomains: [info.origin], frameDomains: [info.origin], resourceDomains: ['https://cdn.jsdelivr.net'] },
       },
     });
     const boot1 = await clientWithSse.callTool({ name: 'acp_bootstrap', arguments: {} });

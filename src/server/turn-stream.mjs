@@ -566,6 +566,50 @@ export function createTurnStream({
     if (isBackground && handled) scheduleBackgroundFinalize(localSessionId);
   }
 
+  // #157: append a generative-UI widget transcript item for a loopback-hosted
+  // widget record. During an active turn the open assistant bubble (and any
+  // open thought) is finalized first — exactly like a tool_call — so prose
+  // before the widget stays above it and later prose starts a fresh bubble
+  // below it. Idle/background sessions append cleanly with turnId: null.
+  function recordWidget(record) {
+    if (!record || typeof record !== 'object' || typeof record.id !== 'string' || !record.id) return null;
+    const sessionId = typeof record.sessionId === 'string' && record.sessionId.trim() ? record.sessionId.trim() : null;
+    if (!sessionId) return null;
+
+    const turn = activeTurns.get(sessionId);
+    const background = turn ? null : backgroundStreams.get(sessionId);
+    let turnId = null;
+    if (turn) {
+      turnId = turn.turnId;
+      if (turn.currentAssistantId) {
+        finalizeCurrentAssistant(turn, sessionId, turn.agentId, { flush: false, touchIndex: false });
+      }
+      closeOpenThought(turn, { flush: false, touchIndex: false });
+    } else if (background) {
+      turnId = background.turnId ?? null;
+      if (background.currentAssistantId) {
+        finalizeCurrentAssistant(background, sessionId, background.agentId, { flush: false, touchIndex: false });
+      }
+      closeOpenThought(background, { flush: false, touchIndex: false });
+    }
+
+    const item = {
+      id: `widget_${turnId || 'idle'}_${record.id}_${randomUUID().replace(/-/g, '').slice(0, 10)}`,
+      turnId,
+      kind: 'widget',
+      widgetId: record.id,
+      widgetMode: record.mode === 'pane' ? 'pane' : 'inline',
+      title: typeof record.title === 'string' && record.title.trim() ? record.title : 'Widget',
+      libraries: Array.isArray(record.libraries) ? [...record.libraries] : [],
+      height: record.height ?? null,
+      createdAt: typeof record.createdAt === 'number' && Number.isFinite(record.createdAt) ? record.createdAt : Date.now(),
+    };
+    const streaming = Boolean(turn || background);
+    updateTranscriptItem(sessionId, item, streaming ? { flush: false, touchIndex: false } : {});
+    if (background) scheduleBackgroundFinalize(sessionId);
+    return item;
+  }
+
   function handleFileWritten(evt) {
     const turn = activeTurns.get(evt.localSessionId);
     let stream = null;
@@ -627,5 +671,6 @@ export function createTurnStream({
     finalizeBackgroundStream,
     handleSessionUpdate,
     handleFileWritten,
+    recordWidget,
   };
 }

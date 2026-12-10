@@ -39,7 +39,8 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
   const getResourceMeta = () => {
     const origin = sseServer?.getClientConfig()?.origin;
     const csp = {
-      ...(origin ? { connectDomains: [origin] } : {}),
+      // #157: frameDomains lets the app iframe nest the loopback widget viewer.
+      ...(origin ? { connectDomains: [origin], frameDomains: [origin] } : {}),
       resourceDomains: [...RESOURCE_DOMAINS],
     };
     return {
