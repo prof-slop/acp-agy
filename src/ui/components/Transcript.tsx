@@ -49,6 +49,7 @@ interface TranscriptProps {
 
 type WorkStep =
   | { type: 'thought'; item: TranscriptItem }
+  | { type: 'widget'; item: TranscriptItem }
   | { type: 'permission'; item: TranscriptItem }
   | { type: 'tool-group'; id: string; items: TranscriptItem[] };
 
@@ -75,12 +76,16 @@ function groupItems(items: TranscriptItem[], isStreaming = false): RenderBlock[]
       finishTurn(index);
       turnStart = index;
     }
+    let run = blocks[blocks.length - 1];
+    if (item.kind === 'widget' && run?.type === 'work' && items[index - 1].turnId === item.turnId) {
+      run.steps.push({ type: 'widget', item });
+      continue;
+    }
     const isWork = item.kind === 'tool' || item.kind === 'thought' || item.kind === 'permission';
     if (!isWork) {
       blocks.push({ type: 'single', item });
       continue;
     }
-    let run = blocks[blocks.length - 1];
     if (!run || run.type !== 'work') {
       run = { type: 'work', id: `work_${item.id}`, steps: [] };
       blocks.push(run);
@@ -99,6 +104,7 @@ function groupItems(items: TranscriptItem[], isStreaming = false): RenderBlock[]
 
 /** #165: the timeline dot for a step: running, failed, done, or a thought. */
 function workStepClass(step: WorkStep): string {
+  if (step.type === 'widget') return 'work-step is-widget is-done';
   if (step.type === 'thought') {
     const shape = briefThoughtText(step.item.text) ? 'is-brief' : 'is-card';
     return `work-step is-thought ${shape}${step.item.streaming ? ' is-running' : ''}`;
@@ -1158,6 +1164,19 @@ export function Transcript({
     );
   }
 
+  const renderWidget = (item: TranscriptItem) => (
+    <WidgetRow
+      key={item.id}
+      item={item}
+      sse={sse}
+      theme={widgetTheme}
+      height={item.widgetId ? widgetHeights?.[item.widgetId] : undefined}
+      onExpand={onExpandWidget}
+      onRegisterWindow={onRegisterWidgetWindow}
+      onUnregisterWindow={onUnregisterWidgetWindow}
+    />
+  );
+
   const blocks = groupItems(items, isStreaming);
   // Recovery actions belong to the latest turn so Retry cannot resend a later prompt.
   let lastErrorId: string | null = null;
@@ -1212,6 +1231,9 @@ export function Transcript({
                       </div>
                     );
                   }
+                  if (step.type === 'widget') {
+                    return <div key={step.item.id} className={workStepClass(step)}>{renderWidget(step.item)}</div>;
+                  }
                   if (step.type === 'permission') {
                     return (
                       <div key={step.item.id} className={workStepClass(step)}>
@@ -1243,20 +1265,7 @@ export function Transcript({
           const item = block.item;
           if (item.kind === 'user') return <UserRow key={item.id} item={item} onCopyText={onCopyText} />;
           if (item.kind === 'plan') return <PlanRow key={item.id} item={item} />;
-          if (item.kind === 'widget') {
-            return (
-              <WidgetRow
-                key={item.id}
-                item={item}
-                sse={sse}
-                theme={widgetTheme}
-                height={item.widgetId ? widgetHeights?.[item.widgetId] : undefined}
-                onExpand={onExpandWidget}
-                onRegisterWindow={onRegisterWidgetWindow}
-                onUnregisterWindow={onUnregisterWidgetWindow}
-              />
-            );
-          }
+          if (item.kind === 'widget') return renderWidget(item);
           if (item.kind === 'stopped') return <div key={item.id} className="turn-stopped">{item.text}</div>;
           if (item.kind === 'error') {
             const latest = item.id === lastErrorId;

@@ -408,3 +408,29 @@ test('#157 App auto-expands only newly arrived live pane widgets, never bootstra
     app.unmount();
   }
 });
+
+test('#169 inline widgets join only an adjacent work run in their turn', () => {
+  const user = { id: 'u1', turnId: 't1', kind: 'user', text: 'show me' };
+  const tool = { id: 'tc1', turnId: 't1', kind: 'tool', title: 'Read chart', status: 'completed' };
+  const widget = { id: 'w1', turnId: 't1', kind: 'widget', widgetId: 'chart' };
+  const reply = { id: 'a1', turnId: 't1', kind: 'assistant', text: 'Done.' };
+  const render = (items) => renderTranscript({ ...transcriptProps, items });
+  const run = render([user, tool, widget, reply]);
+  assert.match(run, /<div class="work-run"><div class="work-step is-tools is-done">/);
+  assert.match(run, /<div class="work-step is-widget is-done"><div class="widget-card"/);
+  const beforeWidget = run.split('<div class="work-run">')[1].split('<div class="work-step is-widget')[0];
+  assert.equal((beforeWidget.match(/<div\b/g) || []).length, (beforeWidget.match(/<\/div>/g) || []).length,
+    'the widget step starts directly inside the still-open work run');
+
+  const standalone = render([user, widget]);
+  assert.match(standalone, /class="widget-card"/);
+  assert.doesNotMatch(standalone, /class="work-run"/);
+  assert.doesNotMatch(render([user, tool, { ...widget, turnId: 't2' }]), /work-step is-widget/);
+});
+
+test('#169 inline widget actions appear on hover, keyboard focus and touch', () => {
+  const css = readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+  assert.match(css, /\.widget-card \.widget-head-btn \{[^}]*opacity: 0;/);
+  assert.match(css, /\.widget-card:hover \.widget-head-btn,\s*\.widget-card:focus-within \.widget-head-btn \{[^}]*opacity: 1;/);
+  assert.match(css, /@media \(hover: none\) \{\s*\.widget-card \.widget-head-btn \{[^}]*opacity: 1;/);
+});
