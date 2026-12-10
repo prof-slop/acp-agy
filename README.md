@@ -38,6 +38,8 @@ OpenCode uses a dedicated agent process for each session with widgets enabled. T
 
 Inline widget frames grow and shrink as their content reflows. The viewer can use the widget’s initial height hint to recover a percentage-height plot that starts at zero height.
 
+For inline widgets, use intrinsic sizing, update charts in place, and render equations with KaTeX. Make `render_widget` the final tool call before the explanatory reply. Use `open_dashboard` when the layout needs more room.
+
 ### Workspace sync
 
 A `hooks.json` configuration (`SessionStart` and `PreInvocation`) tracks the active Antigravity conversation's working directory in `${PLUGIN_DATA}/active-workspace.json` and ignores subagent invocations and ephemeral agent worktrees. Antigravity tags pane calls with `_meta["antigravity.google/conversation_id"]`, and the hook keeps a per-conversation map for the last 200 conversations so each conversation's pane follows its own project and a turn in one conversation never moves another.
