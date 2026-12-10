@@ -756,6 +756,8 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
       effortValue: normalizeNonEmpty(input.effortValue),
       ...(sanitizeReviewSource(input.reviewSource) ? { reviewSource: sanitizeReviewSource(input.reviewSource) } : {}),
       ...(input.isolateProcess ? { isolateProcess: true } : {}),
+      // #158: shell created without an ACP bind; binds lazily on first prompt.
+      ...(input.bindDeferred ? { bindDeferred: true } : {}),
       ...(normalizeNonEmpty(input.worktreePath) ? { worktreePath: path.resolve(input.worktreePath) } : {}),
       ...(normalizeNonEmpty(input.worktreeBranch) ? { worktreeBranch: normalizeNonEmpty(input.worktreeBranch) } : {}),
       ...(normalizeNonEmpty(input.worktreeRepoRoot) ? { worktreeRepoRoot: path.resolve(input.worktreeRepoRoot) } : {}),
@@ -829,6 +831,10 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
       ...(patch.batchId !== undefined
         ? (normalizeNonEmpty(patch.batchId) ? { batchId: normalizeNonEmpty(patch.batchId) } : {})
         : {}),
+      // #158: cleared (explicit undefined, like reviewSource) when the deferred bind happens.
+      ...(patch.bindDeferred !== undefined
+        ? (patch.bindDeferred ? { bindDeferred: true } : { bindDeferred: undefined })
+        : (current.bindDeferred ? { bindDeferred: true } : {})),
       lastSource: patch.lastSource !== undefined ? (normalizeNonEmpty(patch.lastSource) || current.lastSource) : current.lastSource,
       updatedAt: Date.now(),
     };

@@ -597,6 +597,8 @@ export function createDelegation(ctx) {
     }
 
     if (!session) {
+      // #158: defer the ACP bind — a stageOnly drop-off may never be sent, and a prompted
+      // turn binds lazily in runTurn. Eager binding leaves blank agent-side sessions.
       const created = await createSession({
         agentId: targetAgent,
         cwd: targetCwd,
@@ -605,6 +607,7 @@ export function createDelegation(ctx) {
         isolateProcess: Boolean(isolateProcess),
         focus: !focusedSessionId,
         persistPrefs: false,
+        deferBind: true,
         callerConversationId,
       });
       session = created.session;

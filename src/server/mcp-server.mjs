@@ -806,8 +806,10 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       }
 
       if (name === 'acp_session_create') {
-        // #85: return the new tab immediately; the agent binds in the background.
-        const data = await hub.createSession({ ...args, focus: true, persistPrefs: true, backgroundBind: true, callerConversationId });
+        // #85/#158: return the new tab immediately as an unbound shell. Binding eagerly
+        // writes a permanent blank session into the agent's own store for tabs that are
+        // never prompted; the first prompt binds lazily.
+        const data = await hub.createSession({ ...args, focus: true, persistPrefs: true, deferBind: true, callerConversationId });
         return {
           content: [{ type: 'text', text: `Created session ${data.session.sessionId}.` }],
           structuredContent: data,

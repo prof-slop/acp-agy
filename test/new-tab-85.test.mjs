@@ -89,9 +89,13 @@ test('background create bind failure surfaces as agent/status error (#85)', asyn
   }
 });
 
-test('acp_session_create uses backgroundBind and the + handler guards double clicks and stale opens (#85)', () => {
+test('acp_session_create defers the ACP bind and the + handler guards double clicks and stale opens (#85, #158)', () => {
   const serverSrc = readFileSync(path.resolve('src/server/mcp-server.mjs'), 'utf8');
-  assert.match(serverSrc, /createSession\(\{[^}]*backgroundBind:\s*true[^}]*\}\)/);
+  // #158: backgroundBind still returns instantly, but eagerly binding left permanent
+  // blank sessions in the agent's store, so the MCP create path now defers the bind
+  // to the first prompt instead.
+  assert.match(serverSrc, /createSession\(\{[^}]*deferBind:\s*true[^}]*\}\)/);
+  assert.doesNotMatch(serverSrc, /createSession\(\{[^}]*backgroundBind:\s*true[^}]*\}\)/);
 
   const appSrc = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
   const body = appSrc.slice(

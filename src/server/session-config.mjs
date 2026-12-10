@@ -226,6 +226,37 @@ export function createSessionConfig(ctx) {
   // never spawn duplicate session/load or session/new RPCs.
   const bindingPromises = new Map();
 
+  // #158: remove an ACP session orphaned by a load-failure rebind (its local id was
+  // overwritten by a fresh session/new). Mirrors deleteSession's agent cleanup:
+  // session/delete first, session/close as fallback, then local meta only. Never
+  // throws — orphan cleanup must not fail the replacement bind.
+  async function removeOrphanedAcpSession(conn, acpSessionId) {
+    if (!conn || !acpSessionId) return;
+    try {
+      const caps = conn.getCapabilities?.() || {};
+      let removed = false;
+      if (caps.sessionCapabilities?.delete && typeof conn.deleteSession === 'function') {
+        const d = await conn.deleteSession(acpSessionId);
+        removed = Boolean(d?.ok);
+      }
+      if (!removed && caps.sessionCapabilities?.close && typeof conn.closeSession === 'function') {
+        const c = await conn.closeSession(acpSessionId);
+        removed = Boolean(c?.ok);
+      }
+      if (!removed) {
+        conn.sessionMeta?.delete(acpSessionId);
+        conn.acpToLocalSession?.delete(acpSessionId);
+      }
+    } catch {
+      try {
+        conn.sessionMeta?.delete(acpSessionId);
+        conn.acpToLocalSession?.delete(acpSessionId);
+      } catch {
+        // Best-effort only.
+      }
+    }
+  }
+
   async function ensureAcpSessionBound(session, { modeOverride, modelOverride, effortOverride } = {}) {
     const isolateProcess = Boolean(
       session.isolateProcess || (session.agentId === 'opencode' && isWidgetsEnabledForCwd(session.cwd)),
@@ -334,6 +365,7 @@ export function createSessionConfig(ctx) {
       let contextReset = false;
       let bound;
       let loadedFromAgent = false;
+      const priorAcpSessionId = session.acpSessionId || null;
       if (session.acpSessionId) {
         try {
           await conn.ensureStarted();
@@ -375,6 +407,12 @@ export function createSessionConfig(ctx) {
           ...(desiredEffort ? { effort: desiredEffort } : {}),
           mcpServers: buildGenuiMcpServers(session),
         });
+        sessionStore.update(session.sessionId, { acpSessionId: bound.acpSessionId, bindDeferred: false });
+        // #158: the replacement bind orphaned the previous ACP session (failed load);
+        // remove it agent-side instead of leaving a permanent blank thread behind.
+        if (priorAcpSessionId && priorAcpSessionId !== bound.acpSessionId) {
+          await removeOrphanedAcpSession(conn, priorAcpSessionId);
+        }
         if (bound.requestedEffort) desiredEffort = bound.requestedEffort;
         effortAppliedInCreate = Boolean(desiredEffort);
         modelNormalized = Boolean(effectiveModel && bound.currentModelId && effectiveModel !== bound.currentModelId);
@@ -507,6 +545,7 @@ export function createSessionConfig(ctx) {
     focus = true,
     persistPrefs = false,
     backgroundBind = false,
+    deferBind = false,
     callerConversationId = null,
     reviewSource = null,
   } = {}) {
@@ -531,6 +570,7 @@ export function createSessionConfig(ctx) {
       ...(isolateProcess || (resolvedAgent === 'opencode' && isWidgetsEnabledForCwd(resolvedCwd))
         ? { isolateProcess: true }
         : {}),
+      ...(deferBind ? { bindDeferred: true } : {}),
     });
 
     if (persistPrefs) {
@@ -547,25 +587,30 @@ export function createSessionConfig(ctx) {
     // for the agent to spawn and answer session/new. Bind in the background with no
     // overrides (the session already stores the resolved mode/model), so the promise is
     // registered in bindingPromises and a prompt sent before it settles reuses it.
-    if (backgroundBind) {
+    // #158: deferBind returns the same shell without binding at all — session/new writes
+    // a permanent row into the agent's own store, so an unprompted tab must not create
+    // one. The first prompt binds lazily via ensureAcpSessionBound in runTurn.
+    if (backgroundBind || deferBind) {
       const connKey = resolveConnectionKey(resolvedAgent, session);
       const existingStatus = connections.get(connKey)?.getStatus?.();
       const agentError =
         existingStatus?.state === 'error' && existingStatus.lastError ? existingStatus.lastError : null;
-      void ensureAcpSessionBound(session)
-        .then((bound) => {
-          if (bound?.modelWarning && bound.modelId !== session.modelId) {
-            sessionStore.update(session.sessionId, { modelId: bound.modelId });
-          }
-        })
-        .catch((err) => {
-          if (shared.closed) return;
-          eventBus.push('agent/status', {
-            agentId: resolvedAgent,
-            state: 'error',
-            error: err?.message || String(err),
+      if (!deferBind) {
+        void ensureAcpSessionBound(session)
+          .then((bound) => {
+            if (bound?.modelWarning && bound.modelId !== session.modelId) {
+              sessionStore.update(session.sessionId, { modelId: bound.modelId });
+            }
+          })
+          .catch((err) => {
+            if (shared.closed) return;
+            eventBus.push('agent/status', {
+              agentId: resolvedAgent,
+              state: 'error',
+              error: err?.message || String(err),
+            });
           });
-        });
+      }
       if (focus) ctx.setFocusedSessionId(callerConversationId, session.sessionId);
       const hydrated = ctx.hydrateSessionUsage ? ctx.hydrateSessionUsage(session) : session;
       eventBus.push('session/created', { session: hydrated });
@@ -606,6 +651,16 @@ export function createSessionConfig(ctx) {
     if (!session) throw new Error(`Session not found: ${sessionId}`);
     if (focus) ctx.setFocusedSessionId(callerConversationId, session.sessionId);
     const transcript = sessionStore.readTranscript(session.sessionId);
+    // #158: a deferred shell (created with deferBind, flag persisted on the record) has
+    // no ACP session to load; binding on open would recreate the blank agent-side
+    // session deferBind avoided. It binds lazily on its first prompt instead. Sessions
+    // whose bind merely failed have no flag, so open still retries and surfaces errors.
+    // An in-flight binding still joins via bindingPromises.
+    const bindDeferred =
+      Boolean(session.bindDeferred) &&
+      !session.acpSessionId &&
+      !sessionRuntime.get(session.sessionId)?.acpSessionId &&
+      !bindingPromises.has(session.sessionId);
 
     // #82: interactive UI tab switches must return the persisted transcript immediately
     // instead of stalling for seconds while the agent spawns or replays session/load.
@@ -615,15 +670,17 @@ export function createSessionConfig(ctx) {
       const existingStatus = existingConn?.getStatus?.();
       const agentError =
         existingStatus?.state === 'error' && existingStatus.lastError ? existingStatus.lastError : null;
-      void ensureAcpSessionBound(session).catch((err) => {
-        if (shared.closed) return;
-        const msg = err?.message || String(err);
-        eventBus.push('agent/status', {
-          agentId: session.agentId,
-          state: 'error',
-          error: msg,
+      if (!bindDeferred) {
+        void ensureAcpSessionBound(session).catch((err) => {
+          if (shared.closed) return;
+          const msg = err?.message || String(err);
+          eventBus.push('agent/status', {
+            agentId: session.agentId,
+            state: 'error',
+            error: msg,
+          });
         });
-      });
+      }
       const hydrated = ctx.hydrateSessionUsage ? ctx.hydrateSessionUsage(session) : session;
       return {
         session: hydrated,
@@ -637,12 +694,14 @@ export function createSessionConfig(ctx) {
 
     let contextReset = false;
     let agentError = null;
-    try {
-      const bound = await ensureAcpSessionBound(session);
-      contextReset = bound.contextReset;
-    } catch (err) {
-      // Still return persisted transcript if agent cannot start yet, and surface the error
-      agentError = err?.message || String(err);
+    if (!bindDeferred) {
+      try {
+        const bound = await ensureAcpSessionBound(session);
+        contextReset = bound.contextReset;
+      } catch (err) {
+        // Still return persisted transcript if agent cannot start yet, and surface the error
+        agentError = err?.message || String(err);
+      }
     }
     const capabilities = buildSessionCapabilities(session.sessionId, session.agentId);
     const rawSession = sessionStore.get(session.sessionId) || session;
