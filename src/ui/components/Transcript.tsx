@@ -47,25 +47,60 @@ interface TranscriptProps {
   onUnregisterWidgetWindow?: (win: Window) => void;
 }
 
-type RenderBlock =
-  | { type: 'single'; item: TranscriptItem }
+type WorkStep =
+  | { type: 'thought'; item: TranscriptItem }
+  | { type: 'permission'; item: TranscriptItem }
   | { type: 'tool-group'; id: string; items: TranscriptItem[] };
 
+type RenderBlock =
+  | { type: 'single'; item: TranscriptItem }
+  | { type: 'work'; id: string; steps: WorkStep[] };
+
+/**
+ * #165: everything the agent does between two pieces of prose (thoughts, tool
+ * calls, permission decisions) renders as one step timeline instead of a
+ * stack of separate cards. Consecutive tools still share one collapsible group.
+ */
 function groupItems(items: TranscriptItem[]): RenderBlock[] {
   const blocks: RenderBlock[] = [];
   for (const item of items) {
-    if (item.kind === 'tool') {
-      const prev = blocks[blocks.length - 1];
-      if (prev && prev.type === 'tool-group') {
-        prev.items.push(item);
-      } else {
-        blocks.push({ type: 'tool-group', id: item.id, items: [item] });
-      }
-    } else {
+    const isWork = item.kind === 'tool' || item.kind === 'thought' || item.kind === 'permission';
+    if (!isWork) {
       blocks.push({ type: 'single', item });
+      continue;
+    }
+    let run = blocks[blocks.length - 1];
+    if (!run || run.type !== 'work') {
+      run = { type: 'work', id: `work_${item.id}`, steps: [] };
+      blocks.push(run);
+    }
+    if (item.kind === 'tool') {
+      const prev = run.steps[run.steps.length - 1];
+      if (prev && prev.type === 'tool-group') prev.items.push(item);
+      else run.steps.push({ type: 'tool-group', id: item.id, items: [item] });
+    } else {
+      run.steps.push({ type: item.kind === 'thought' ? 'thought' : 'permission', item });
     }
   }
   return blocks;
+}
+
+/** #165: the timeline dot for a step: running, failed, done, or a thought. */
+function workStepClass(step: WorkStep): string {
+  if (step.type === 'thought') {
+    const shape = briefThoughtText(step.item.text) ? 'is-brief' : 'is-card';
+    return `work-step is-thought ${shape}${step.item.streaming ? ' is-running' : ''}`;
+  }
+  if (step.type === 'permission') {
+    const state = step.item.decision === 'allowed' ? ' is-done' : step.item.decision === 'denied' ? ' is-failed' : '';
+    return `work-step is-permission${state}`;
+  }
+  const state = step.items.some((t) => isToolRunning(t.status))
+    ? 'is-running'
+    : step.items.some((t) => t.status === 'failed')
+      ? 'is-failed'
+      : 'is-done';
+  return `work-step is-tools ${state}`;
 }
 
 /**
@@ -1144,29 +1179,47 @@ export function Transcript({
         onWheel={handleWheel}
       >
         {blocks.map((block) => {
-          if (block.type === 'tool-group') {
-            if (block.items.length === 1) {
-              const only = block.items[0];
-              return (
-                <div key={block.id} className="tool-group">
-                  <ToolRow key={only.id} tool={only} workspaceCwd={workspaceCwd} canOpenFiles={canOpenFiles} onOpenFile={onOpenFile} />
-                </div>
-              );
-            }
+          if (block.type === 'work') {
             return (
-              <ToolGroupBlock
-                key={block.id}
-                items={block.items}
-                workspaceCwd={workspaceCwd}
-                canOpenFiles={canOpenFiles}
-                onOpenFile={onOpenFile}
-              />
+              <div key={block.id} className="work-run">
+                {block.steps.map((step) => {
+                  if (step.type === 'thought') {
+                    return (
+                      <div key={step.item.id} className={workStepClass(step)}>
+                        <ThoughtRow item={step.item} settled={!liveTurnThoughtIds.has(step.item.id)} />
+                      </div>
+                    );
+                  }
+                  if (step.type === 'permission') {
+                    return (
+                      <div key={step.item.id} className={workStepClass(step)}>
+                        <PermissionRecordRow item={step.item} />
+                      </div>
+                    );
+                  }
+                  return (
+                    <div key={step.id} className={workStepClass(step)}>
+                      {step.items.length === 1 ? (
+                        <div className="tool-group">
+                          <ToolRow tool={step.items[0]} workspaceCwd={workspaceCwd} canOpenFiles={canOpenFiles} onOpenFile={onOpenFile} />
+                        </div>
+                      ) : (
+                        <ToolGroupBlock
+                          items={step.items}
+                          workspaceCwd={workspaceCwd}
+                          canOpenFiles={canOpenFiles}
+                          onOpenFile={onOpenFile}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             );
           }
 
           const item = block.item;
           if (item.kind === 'user') return <UserRow key={item.id} item={item} onCopyText={onCopyText} />;
-          if (item.kind === 'thought') return <ThoughtRow key={item.id} item={item} settled={!liveTurnThoughtIds.has(item.id)} />;
           if (item.kind === 'plan') return <PlanRow key={item.id} item={item} />;
           if (item.kind === 'widget') {
             return (
@@ -1182,7 +1235,6 @@ export function Transcript({
               />
             );
           }
-          if (item.kind === 'permission') return <PermissionRecordRow key={item.id} item={item} />;
           if (item.kind === 'stopped') return <div key={item.id} className="turn-stopped">{item.text}</div>;
           if (item.kind === 'error') {
             const latest = item.id === lastErrorId;

@@ -1,6 +1,9 @@
 :root {
   color-scheme: light dark;
   --conversation-max-width: 1120px;
+  /* #165: prose, thoughts and tool steps read best around 90 characters per line;
+     only wide content (widgets) uses the full conversation width. */
+  --reading-max-width: 760px;
   --bg: var(--color-background-primary, light-dark(#ffffff, #141518));
   --bg-2: var(--color-background-secondary, light-dark(#f6f7f9, #1b1d22));
   --bg-3: var(--color-background-tertiary, light-dark(rgba(15, 23, 42, 0.06), rgba(255, 255, 255, 0.06)));
@@ -772,8 +775,12 @@ button:disabled {
 .transcript > * {
   flex-shrink: 0;
   width: 100%;
-  max-width: var(--conversation-max-width);
+  max-width: var(--reading-max-width);
   margin-inline: auto;
+}
+
+.transcript > .widget-card {
+  max-width: var(--conversation-max-width);
 }
 
 .working-row {
@@ -1785,7 +1792,7 @@ button:disabled {
 
 /* #139: share the transcript's centered reading column in wide/Global views. */
 .composer-wrap > * {
-  max-width: var(--conversation-max-width);
+  max-width: var(--reading-max-width);
   margin-inline: auto;
 }
 
@@ -3379,4 +3386,125 @@ button:disabled {
 .preset-unavailable .popover-item-title,
 .preset-unavailable .popover-item-sub {
   opacity: 0.55;
+}
+
+/* #165: step timeline. A thin rail runs down each run of agent work; every
+   step (thought, tool group, permission decision) hangs a status dot on it.
+   Rows are flat and quiet, and a failure is signalled once: a red dot plus
+   the auto-opened error output. */
+.work-run {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-left: 18px;
+}
+.work-run::before {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 12px;
+  bottom: 12px;
+  width: 1px;
+  background: color-mix(in srgb, var(--fg) 14%, transparent);
+}
+.work-step {
+  position: relative;
+  min-width: 0;
+}
+.work-step::before {
+  content: '';
+  position: absolute;
+  left: -16px;
+  top: 10px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--fg-3);
+  box-shadow: 0 0 0 3px var(--bg);
+  z-index: 1;
+}
+.work-step.is-done::before { background: var(--success); }
+.work-step.is-failed::before { background: var(--danger); }
+.work-step.is-running::before { background: var(--info); }
+.work-step.is-thought::before {
+  background: var(--bg);
+  border: 1px solid var(--fg-3);
+  width: 5px;
+  height: 5px;
+}
+.work-step.is-thought.is-running::before { border-color: var(--info); background: var(--bg); }
+.work-step.is-thought.is-card::before { top: 13px; }
+.work-step.is-permission::before { top: 9px; }
+
+/* Tool groups lose their card chrome inside the timeline. */
+.work-run .tool-group,
+.work-run .tool-group.has-failed {
+  border: 0;
+  background: transparent;
+  border-radius: 6px;
+  overflow: visible;
+}
+.work-run .tool-group-toggle,
+.work-run .tool-summary {
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+.work-run .tool-group-list {
+  border-top: 0;
+  margin-left: 6px;
+  padding-left: 10px;
+  border-left: 1px dashed var(--border-2);
+}
+.work-run .tool-item + .tool-item { border-top: 0; }
+
+/* Status sits right after the title instead of across the column. */
+.work-run .tool-summary,
+.work-run .tool-group-toggle { justify-content: flex-start; }
+.work-run .tool-title { flex: 0 1 auto; }
+.work-run .tool-group-toggle-left { flex: 0 1 auto; }
+.work-run .tool-meta { margin-left: 4px; flex: 0 0 auto; }
+
+/* The rail dot carries the group's status and a failed row keeps its own ✗,
+   so the group header's glyph and every ✓ stay for screen readers only. */
+.work-run .status-glyph.completed,
+.work-run .tool-group-toggle .status-glyph {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* One failure signal: no red tint, red title or red border on the row. */
+.work-run .tool-item.failed > .tool-summary { background: transparent; }
+.work-run .tool-item.failed > .tool-summary:hover { background: var(--bg-3); }
+.work-run .tool-item.failed .tool-title,
+.work-run .tool-item.failed .tool-title-text { color: var(--fg-3); }
+.work-run .tool-item.failed .tool-path-base { color: var(--fg); }
+.work-run .tool-item.failed .tool-output { color: var(--danger); }
+
+.work-run .tool-detail {
+  margin: 2px 0 4px 6px;
+  border: 1px solid var(--border-2);
+  border-radius: 6px;
+}
+
+/* Brief thoughts and permission decisions sit on the rail without their own chrome. */
+.work-run .thought-brief { padding: 4px 6px; }
+.work-run .thought-brief-mark,
+.work-run .thought-brief > .dot { display: none; }
+.work-run .perm-record {
+  background: transparent;
+  border: 0;
+  padding: 4px 6px;
+}
+
+/* The pending-permission banner shares the reading column with the composer. */
+.perm-card {
+  width: 100%;
+  max-width: var(--reading-max-width);
+  margin-inline: auto;
+  box-sizing: border-box;
 }
