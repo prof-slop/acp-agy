@@ -506,8 +506,26 @@ test('#157 buildWidgetViewerHtml escapes </script> so widget HTML cannot break o
   );
   assert.ok(payloadMatch, 'payload extraction must stop at the real closing tag');
   assert.ok(!/<\/script/i.test(payloadMatch[1]), 'no literal </script may appear inside the payload');
-  assert.ok(payloadMatch[1].includes('<\\/script>'), 'closing script tags are escaped in the JSON text');
-  assert.ok(payloadMatch[1].includes('<\\/SCRIPT'), 'escaping is case-insensitive and preserves case');
+  assert.ok(payloadMatch[1].includes('\\u003c/script>'), 'closing script tags are escaped in the JSON text');
+  assert.ok(payloadMatch[1].includes('\\u003c/SCRIPT'), 'escaping is case-insensitive and preserves case');
   assert.equal(JSON.parse(payloadMatch[1]).html, evilHtml, 'escaped payload still round-trips exactly');
   assert.equal((viewer.match(/id="acp-widget-payload"/g) || []).length, 1);
+});
+
+test('#169 viewer uses host theme tokens and shows an escaped loading title before the widget', () => {
+  const title = '<b>Forecast</b>';
+  const viewer = buildWidgetViewerHtml({ id: 'forecast', title, html: '<p>Ready</p>' });
+  const css = viewer.match(/<style>([\s\S]*?)<\/style>/)[1];
+  assert.match(css, /--background: var\(--color-background-primary, #ffffff\)/);
+  assert.match(css, /html\.dark\s*\{[^}]*--background: var\(--color-background-primary, #141518\)/);
+  assert.match(css, /--link: var\(--color-text-info,/);
+  assert.match(css, /--placeholder: var\(--color-text-tertiary,/);
+  assert.match(css, /--chart-6: #6366f1;/);
+  assert.match(css, /html, body\s*\{[^}]*font-size: 14px;/);
+  assert.match(css, /#widget-root\s*\{[^}]*padding: 0;/);
+  assert.doesNotMatch(css, /(--[\w-]+)\s*:[^;{}]*var\(\s*\1\s*[,)]/);
+  assert.match(viewer, /<div id="acp-widget-loading"[^>]*>Preparing &lt;b&gt;Forecast&lt;\/b&gt;…<\/div>\s*<main id="widget-root">/);
+  assert.ok(!viewer.includes(title));
+  const payload = viewer.match(/<script id="acp-widget-payload" type="application\/json">([\s\S]*?)<\/script>/)[1];
+  assert.equal(JSON.parse(payload).title, title);
 });

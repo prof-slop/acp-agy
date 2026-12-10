@@ -10,6 +10,38 @@ import {
 
 let sessionCounter = 1;
 const sessions = new Map();
+// #169: env the host injects for the built-in acp-genui MCP server, so the
+// [widget] trigger can post a widget exactly like render_widget does.
+function genuiEnv(mcpServers) {
+  for (const server of Array.isArray(mcpServers) ? mcpServers : []) {
+    const env = Object.fromEntries((server?.env || []).map((e) => [e.name, e.value]));
+    if (env.ACP_AGY_WIDGET_ENDPOINT) return env;
+  }
+  return null;
+}
+
+const SAMPLE_WIDGET_HTML = `<div style="font-family:inherit;display:flex;flex-direction:column;gap:10px">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+    <strong style="font-size:14px">Damped wave</strong>
+    <span id="lbl" style="color:var(--muted-foreground);font-size:12px">damping 0.30</span>
+  </div>
+  <input id="k" type="range" min="0" max="1" step="0.01" value="0.3" style="width:100%;accent-color:var(--primary)">
+  <canvas id="c" style="width:100%;height:200px;background:var(--card);border:1px solid var(--border);border-radius:8px"></canvas>
+  <div style="display:flex;gap:8px">
+    <button id="ask" style="background:var(--primary);color:var(--primary-foreground);border:0;border-radius:6px;padding:6px 12px">Explain this curve</button>
+    <button style="background:var(--secondary);color:var(--foreground);border:1px solid var(--border);border-radius:6px;padding:6px 12px">Reset</button>
+  </div>
+</div>
+<script>
+const c=document.getElementById('c'),k=document.getElementById('k'),lbl=document.getElementById('lbl');
+function css(n){return getComputedStyle(document.documentElement).getPropertyValue(n).trim()}
+function draw(){const r=c.getBoundingClientRect();c.width=r.width*devicePixelRatio;c.height=r.height*devicePixelRatio;const g=c.getContext('2d');g.scale(devicePixelRatio,devicePixelRatio);
+g.strokeStyle=css('--border');g.beginPath();g.moveTo(0,r.height/2);g.lineTo(r.width,r.height/2);g.stroke();
+[['--chart-1',1],['--chart-2',0.5]].forEach(([col,f])=>{g.strokeStyle=css(col);g.lineWidth=2;g.beginPath();for(let x=0;x<=r.width;x++){const t=x/r.width*12;const y=r.height/2-Math.exp(-k.value*f*t)*Math.sin(t*2)*r.height*0.4;x?g.lineTo(x,y):g.moveTo(x,y)}g.stroke()});
+lbl.textContent='damping '+Number(k.value).toFixed(2)}
+k.oninput=draw;addEventListener('resize',draw);addEventListener('themechange',draw);document.getElementById('ask').onclick=()=>askAgent('Explain the damped wave');draw();
+</script>`;
+
 const activeSessions = new Map();
 const cancelledSessions = new Set();
 
@@ -192,6 +224,7 @@ const app = agent({ name: 'mock-acp-agent' })
   .onRequest(AGENT_METHODS.session_new, async ({ params }) => {
     const sessionId = `acp_sess_${sessionCounter++}`;
     const state = initialState(sessionId, params.cwd);
+    state.genuiEnv = genuiEnv(params.mcpServers);
     sessions.set(sessionId, state);
     activeSessions.set(sessionId, state);
     const models = legacyModels(state);
@@ -207,6 +240,7 @@ const app = agent({ name: 'mock-acp-agent' })
   })
   .onRequest(AGENT_METHODS.session_load, async ({ params, client: clientCtx }) => {
     const state = sessions.get(params.sessionId) || initialState(params.sessionId, params.cwd);
+    state.genuiEnv = genuiEnv(params.mcpServers) || state.genuiEnv;
     sessions.set(params.sessionId, state);
     // Simulate real ACP agents replaying historical tool_call updates during session/load
     await clientCtx.notify(CLIENT_METHODS.session_update, {
@@ -365,6 +399,40 @@ const app = agent({ name: 'mock-acp-agent' })
         });
         await sleep(stepMs);
       }
+      return { stopReason: 'end_turn' };
+    }
+
+    // #169: [widget] — call render_widget the way acp-genui does (needs
+    // Generative UI widgets enabled for the workspace).
+    if (text.includes('[widget]')) {
+      const env = sessions.get(sessionId)?.genuiEnv;
+      await clientCtx.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: { sessionUpdate: 'tool_call', toolCallId: 'tc_widget_1', title: 'acp-genui: render_widget', kind: 'other', status: 'in_progress' },
+      });
+      let note = 'Widgets are off for this workspace; run /widgets on first.';
+      let ok = false;
+      if (env) {
+        try {
+          const res = await fetch(env.ACP_AGY_WIDGET_ENDPOINT, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-ACP-Token': env.ACP_AGY_WIDGET_TOKEN || '' },
+            body: JSON.stringify({ mode: 'inline', sessionId: env.ACP_AGY_SESSION_ID, workspaceCwd: env.ACP_AGY_WORKSPACE_CWD, title: 'Damped wave explorer', height: 320, html: SAMPLE_WIDGET_HTML }),
+          });
+          ok = res.ok;
+          note = ok ? 'Rendered the damped wave widget.' : `Widget endpoint returned ${res.status}.`;
+        } catch (err) {
+          note = `Widget post failed: ${err.message}`;
+        }
+      }
+      await clientCtx.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc_widget_1', status: ok ? 'completed' : 'failed', content: [{ type: 'content', content: { type: 'text', text: note } }] },
+      });
+      await clientCtx.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Mock reply: ${note}` } },
+      });
       return { stopReason: 'end_turn' };
     }
 

@@ -515,57 +515,61 @@ export function createWidgetStore(
   return { save, get, latestForSession, listForSession, deleteForSession };
 }
 
-// Escape closing script tags inside the JSON payload so untrusted widget
-// HTML can never terminate the <script type="application/json"> element.
-// The case of the matched text is preserved so JSON.parse round-trips.
+// Keep markup out of the JSON script element while preserving payload text.
 function escapeJsonForScriptTag(value) {
-  return JSON.stringify(value).replace(/<\/script/gi, (match) => `<\\${match.slice(1)}`);
+  return JSON.stringify(value).replace(/</g, '\\u003c');
 }
 
 const VIEWER_CSS = `
 :root {
   color-scheme: light;
-  --background: #ffffff;
-  --card: #ffffff;
-  --secondary: #f1f5f9;
-  --border: #e2e8f0;
-  --card-border: #e2e8f0;
-  --foreground: #020617;
-  --muted-foreground: #64748b;
-  --primary: #0f172a;
-  --primary-foreground: #f8fafc;
-  --accent: #f1f5f9;
-  --success: #16a34a;
-  --warning: #d97706;
-  --error: #dc2626;
-  --chart-1: #2563eb;
-  --chart-2: #16a34a;
-  --chart-3: #d97706;
-  --chart-4: #9333ea;
-  --chart-5: #0891b2;
-  --chart-6: #db2777;
+  --background: var(--color-background-primary, #ffffff);
+  --content: var(--color-background-primary, #ffffff);
+  --card: var(--color-background-secondary, #f6f7f9);
+  --sidebar: var(--color-background-secondary, #f6f7f9);
+  --secondary: var(--color-background-tertiary, rgba(15, 23, 42, 0.06));
+  --border: var(--color-border-primary, rgba(15, 23, 42, 0.12));
+  --card-border: var(--color-border-primary, rgba(15, 23, 42, 0.12));
+  --foreground: var(--color-text-primary, #111827);
+  --code-foreground: var(--color-text-primary, #111827);
+  --secondary-foreground: var(--color-text-primary, #111827);
+  --muted-foreground: var(--color-text-secondary, #4b5563);
+  --placeholder: var(--color-text-tertiary, #5b6472);
+  --primary: var(--color-ring-primary, #2563eb);
+  --primary-foreground: var(--color-text-inverse, #ffffff);
+  --accent: var(--color-ring-primary, #7c3aed);
+  --link: var(--color-text-info, #2563eb);
+  --success: var(--color-text-success, #15803d);
+  --warning: var(--color-text-warning, #b45309);
+  --error: var(--color-text-danger, #dc2626);
+  --chart-1: #38bdf8;
+  --chart-2: #a855f7;
+  --chart-3: #10b981;
+  --chart-4: #f59e0b;
+  --chart-5: #f43f5e;
+  --chart-6: #6366f1;
 }
 html.dark {
   color-scheme: dark;
-  --background: #020617;
-  --card: #0f172a;
-  --secondary: #1e293b;
-  --border: #1e293b;
-  --card-border: #334155;
-  --foreground: #f8fafc;
-  --muted-foreground: #94a3b8;
-  --primary: #f8fafc;
-  --primary-foreground: #0f172a;
-  --accent: #1e293b;
-  --success: #22c55e;
-  --warning: #f59e0b;
-  --error: #ef4444;
-  --chart-1: #60a5fa;
-  --chart-2: #4ade80;
-  --chart-3: #fbbf24;
-  --chart-4: #c084fc;
-  --chart-5: #22d3ee;
-  --chart-6: #f472b6;
+  --background: var(--color-background-primary, #141518);
+  --content: var(--color-background-primary, #141518);
+  --card: var(--color-background-secondary, #1b1d22);
+  --sidebar: var(--color-background-secondary, #1b1d22);
+  --secondary: var(--color-background-tertiary, rgba(255, 255, 255, 0.06));
+  --border: var(--color-border-primary, rgba(255, 255, 255, 0.1));
+  --card-border: var(--color-border-primary, rgba(255, 255, 255, 0.1));
+  --foreground: var(--color-text-primary, #e8eaed);
+  --code-foreground: var(--color-text-primary, #e8eaed);
+  --secondary-foreground: var(--color-text-primary, #e8eaed);
+  --muted-foreground: var(--color-text-secondary, #a0a8b5);
+  --placeholder: var(--color-text-tertiary, #8b94a5);
+  --primary: var(--color-ring-primary, #60a5fa);
+  --primary-foreground: var(--color-text-inverse, #ffffff);
+  --accent: var(--color-ring-primary, #a78bfa);
+  --link: var(--color-text-info, #93c5fd);
+  --success: var(--color-text-success, #34d399);
+  --warning: var(--color-text-warning, #fbbf24);
+  --error: var(--color-text-danger, #f87171);
 }
 :root {
   --color-background: var(--background);
@@ -587,16 +591,38 @@ html, body {
   padding: 0;
   background: var(--background);
   color: var(--foreground);
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
 }
-#widget-root { padding: 8px; box-sizing: border-box; min-height: 160px; }
+#widget-root { padding: 0; box-sizing: border-box; min-height: 160px; }
 html[data-mode="expanded"] #widget-root { min-height: 100vh; }
+#acp-widget-loading {
+  padding: 10px 2px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+#acp-widget-loading::before {
+  content: "";
+  display: inline-block;
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  margin-right: 6px;
+  vertical-align: -2px;
+  border: 2px solid var(--border);
+  border-top-color: var(--primary);
+  border-radius: 50%;
+  animation: acp-widget-spin 1s linear infinite;
+}
+@keyframes acp-widget-spin { to { transform: rotate(360deg); } }
 #acp-widget-error {
-  margin: 8px;
+  margin: 8px 0;
   padding: 8px 10px;
   border-radius: 6px;
-  background: var(--error);
-  color: #ffffff;
+  background: color-mix(in srgb, var(--error) 12%, transparent);
+  color: var(--error);
+  border: 1px solid color-mix(in srgb, var(--error) 35%, transparent);
   font-size: 12px;
   line-height: 1.4;
   white-space: pre-wrap;
@@ -613,11 +639,13 @@ const VIEWER_RUNTIME = String.raw`
   var payloadElement = document.getElementById('acp-widget-payload');
   var root = document.getElementById('widget-root');
   var banner = document.getElementById('acp-widget-error');
+  var loading = document.getElementById('acp-widget-loading');
   var payload = {};
   var resizeObserver = null;
   var cleanupDone = false;
 
   function showError(message) {
+    if (loading) loading.hidden = true;
     if (!banner) return;
     var text = String(message == null ? 'Widget error' : message);
     if (!text) text = 'Widget error';
@@ -854,6 +882,7 @@ const VIEWER_RUNTIME = String.raw`
 
   mountAndRun()
     .then(function () {
+      if (loading) loading.hidden = true;
       applyTheme(
         document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light',
         null
@@ -895,6 +924,7 @@ ${tags}
 </head>
 <body>
 <div id="acp-widget-error" role="alert" hidden></div>
+<div id="acp-widget-loading" role="status">Preparing ${escapeHtml(normalized.title)}…</div>
 <main id="widget-root"></main>
 <script id="acp-widget-payload" type="application/json">${payloadJson}</script>
 <script>${VIEWER_RUNTIME}</script>
