@@ -445,7 +445,7 @@ test('#157 acp-genui stdio MCP server advertises guarded instructions and forwar
     }
 
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map((t) => t.name).sort(), ['open_dashboard', 'render_widget']);
+    assert.deepEqual(tools.map((t) => t.name).sort(), ['open_dashboard', 'render_widget', 'widget_guide']);
     const renderTool = tools.find((t) => t.name === 'render_widget');
     assert.deepEqual(renderTool.inputSchema.required, ['html']);
     const dashboardTool = tools.find((t) => t.name === 'open_dashboard');

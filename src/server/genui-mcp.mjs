@@ -10,19 +10,24 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { ALLOWED_LIBRARIES } from './widget-store.mjs';
+import { WIDGET_GUIDE_TOPICS, widgetGuide } from './genui-guide.mjs';
+
+export { WIDGET_GUIDE_TOPICS };
 
 // Concise authoring guardrails. Coding sessions only pay for this
 // when widgets are enabled, because the server is only injected then.
 export const GENUI_INSTRUCTIONS = [
   'Use render_widget inline and open_dashboard for expanded or reopened widgets.',
   'Pass an HTML fragment and request preset libraries only: jsxgraph, plotly, three, chartjs, jstat, mermaid, d3, katex, tailwind. The host loads their assets.',
-  'For inline widgets, set a meaningful height hint (<= 430px), use fluid-width/flush layout, and avoid nested scrollers. Never use height:100%, 100vh, or h-screen on a top-level inline container. Use open_dashboard for tall or multi-tab views.',
+  'Never hand-draw math or charts in raw SVG or canvas with guessed coordinates; use the matching preset: JSXGraph for 2D math, vectors and draggable geometry; Plotly for 3D and scientific plots; Chart.js with jStat for statistics; Mermaid for flowcharts; D3 for force graphs and trees; Three.js for custom 3D; KaTeX for equations.',
+  'Before using a library, call widget_guide with its name (or "layout" / "bridge") for a short CSP-safe recipe.',
+  'For inline widgets, set a meaningful height hint (<= 430px) that matches the real content, use fluid-width/flush layout, and avoid nested scrollers. The host already draws the card: no outer border, background, shadow or max-width wrapper. To stay under 430px, put the plot and controls in two columns instead of stacking. Never use height:100%, 100vh, or h-screen on a top-level inline container. Use open_dashboard for tall or multi-tab views.',
   'Call render_widget last, then write concise explanatory prose directly.',
   'Strict CSP: no eval, new Function, fetch(), XHR, WebSockets, workers, nested iframes, or JessieCode strings. Use function/array parents for JSXGraph curves (avoid functiongraph), [x,y] for points, and existing points for arrow endpoints.',
   'For math, never leave raw $...$ in HTML. Render KaTeX with throwOnError:true inside try/catch and provide a semantic HTML fallback.',
   'For interactive updates, coalesce input with requestAnimationFrame and mutate existing charts/points in place; do not recreate charts while dragging.',
-  'Use semantic theme variables (--background, --card, --foreground, --primary, --chart-1..6) and listen for themechange when drawing to canvas.',
-  'Call window.askAgent(prompt) for a follow-up and window.updateModelContext(text) to share widget state. Set window.__GENUI_CLEANUP__ to release timers, listeners, and WebGL resources. Pass savePath only when the user explicitly requests a standalone HTML copy or snapshot.',
+  'Use semantic theme variables (--background, --card, --foreground, --muted-foreground, --border, --primary, --chart-1..6) and font: inherit, and listen for themechange when drawing to canvas.',
+  'Connect the widget to the chat: call window.updateModelContext(text) after every state change (debounced) so the user can ask about what they see, and add a window.askAgent(prompt) button for the obvious follow-up question. window.openExternalLink(url) opens a web link and window.openFileInSidePane(uri) opens a workspace file. Set window.__GENUI_CLEANUP__ to release timers, listeners, and WebGL resources. Pass savePath only when the user explicitly requests a standalone HTML copy or snapshot.',
 ].join(' ');
 
 const LIBRARY_ENUM = [...ALLOWED_LIBRARIES];
@@ -119,6 +124,19 @@ export function createGenuiServer() {
           properties: WIDGET_PROPERTIES,
         },
       },
+      {
+        name: 'widget_guide',
+        title: 'Widget Guide',
+        description:
+          'Get a short CSP-safe recipe for building a widget with one library (jsxgraph, plotly, three, chartjs, mermaid, d3, katex) or for layout and the chat bridge. Call it before writing a widget with that library. Read-only; renders nothing.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            topic: { type: 'string', enum: WIDGET_GUIDE_TOPICS, description: 'Recipe to return. Omit for the topic list plus layout and bridge basics.' },
+          },
+        },
+        annotations: { readOnlyHint: true },
+      },
     ],
   }));
 
@@ -146,6 +164,12 @@ export function createGenuiServer() {
           content: [{ type: 'text', text: `Opened "${title}" (${widget.id}) in expanded view.${mirror}` }],
           structuredContent: widget,
         };
+      }
+      if (name === 'widget_guide') {
+        const topic = typeof args.topic === 'string' ? args.topic.trim().toLowerCase() : '';
+        const text = widgetGuide(topic);
+        if (!text) return errorResult(`Unknown topic "${args.topic}". Topics: ${WIDGET_GUIDE_TOPICS.join(', ')}.`);
+        return { content: [{ type: 'text', text }] };
       }
       return errorResult(`Unknown tool: ${name}`);
     } catch (err) {

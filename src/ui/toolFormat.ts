@@ -291,6 +291,8 @@ export function toolTarget(item: ToolSummaryItem): string {
  * #170: OpenCode wraps MCP calls in a generic `execute` tool. Name the call by
  * what it did when its JSON output is a widget result or a tool lookup.
  */
+const WIDGET_GUIDE_TOPICS = new Set(['jsxgraph', 'plotly', 'three', 'chartjs', 'mermaid', 'd3', 'katex', 'layout', 'bridge']);
+
 function wrappedToolLabel(item: ToolSummaryItem): string {
   if (leadingWord(flattenTitle(item.title)) !== 'execute') return '';
   const raw = item.output ?? item.rawOutput;
@@ -306,6 +308,11 @@ function wrappedToolLabel(item: ToolSummaryItem): string {
   const obj = data as Record<string, unknown>;
   if (typeof obj.id === 'string' && obj.id.startsWith('widget_') && typeof obj.mode === 'string' && typeof obj.title === 'string') {
     return `Render widget · ${flattenTitle(obj.title)}`;
+  }
+  // #173: widget_guide output is keyed by guide topic.
+  const keys = Object.keys(obj);
+  if (keys.length > 0 && keys.every((key) => WIDGET_GUIDE_TOPICS.has(key) && typeof obj[key] === 'string')) {
+    return `Read widget guide · ${keys.join(', ')}`;
   }
   if (Array.isArray(obj.items) && obj.items.length > 0) {
     const first = obj.items[0] as Record<string, unknown> | null;
