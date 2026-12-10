@@ -475,6 +475,42 @@ export class AcpConnection {
         }
         return { outcome: { outcome: 'cancelled' } };
       })
+      // #156: form elicitation. Mirrors the permission flow above: delegated
+      // sessions with no UI watching cancel immediately (the agent continues
+      // without an answer) instead of hanging; interactive sessions queue
+      // for the pane and settle with the user's response.
+      .onRequest(CLIENT_METHODS.elicitation_create, async ({ params }) => {
+        if (!params || params.mode !== 'form' || !params.sessionId) {
+          return { action: 'cancel' };
+        }
+        const ctx = this.getContextForAcpSession(params.sessionId);
+        if (!ctx.sessionId) {
+          return { action: 'cancel' };
+        }
+        if (ctx.isDelegated && !this.eventBus.hasActiveUiPoller()) {
+          this.eventBus.push('elicitation/headless_blocked', {
+            sessionId: ctx.sessionId,
+            agentId: this.agent?.id,
+            message: params.message || '',
+          });
+          return { action: 'cancel' };
+        }
+        const { promise } = this.eventBus.enqueueElicitation({
+          sessionId: ctx.sessionId,
+          agentId: this.agent?.id,
+          toolCallId: params.toolCallId || null,
+          message: params.message || '',
+          requestedSchema: params.requestedSchema || null,
+        });
+        const response = await promise;
+        if (response?.action === 'accept') {
+          return { action: 'accept', content: response.content || {} };
+        }
+        return { action: response?.action === 'decline' ? 'decline' : 'cancel' };
+      })
+      // URL-mode completion notifications: url elicitation is not advertised,
+      // so there is nothing to settle from them.
+      .onNotification(CLIENT_METHODS.elicitation_complete, () => {})
       .onRequest(CLIENT_METHODS.fs_read_text_file, async ({ params }) => fsHandler.readTextFile(params))
       .onRequest(CLIENT_METHODS.fs_write_text_file, async ({ params }) => fsHandler.writeTextFile(params))
       .onRequest(CLIENT_METHODS.terminal_create, async ({ params }) => {
@@ -512,6 +548,7 @@ export class AcpConnection {
 
     for (const localSessionId of boundSessions) {
       this.eventBus.cancelSessionPermissions(localSessionId, `agent exited (${reason})`);
+      this.eventBus.cancelSessionElicitations?.(localSessionId, `agent exited (${reason})`);
       this.terminalManager.killAllForSession(localSessionId);
     }
 
@@ -598,6 +635,9 @@ export class AcpConnection {
         clientCapabilities: {
           fs: { readTextFile: true, writeTextFile: true },
           terminal: true,
+          // #156: form elicitation lets agents (e.g. OpenCode's question tool)
+          // ask structured questions that render as a form in the pane.
+          elicitation: { form: {} },
         },
         clientInfo: {
           name: 'acp-agy',
@@ -766,6 +806,7 @@ export class AcpConnection {
     const localSessionId = this.acpToLocalSession.get(acpSessionId);
     if (localSessionId) {
       this.eventBus.cancelSessionPermissions(localSessionId, 'turn cancelled');
+      this.eventBus.cancelSessionElicitations?.(localSessionId, 'turn cancelled');
       this.terminalManager.killAllForSession(localSessionId);
     }
     await this.conn.agent.notify(AGENT_METHODS.session_cancel, { sessionId: acpSessionId });
@@ -889,6 +930,7 @@ export class AcpConnection {
     this.startPromise = null;
     for (const localSessionId of new Set(this.acpToLocalSession.values())) {
       this.eventBus.cancelSessionPermissions(localSessionId, 'connection closed');
+      this.eventBus.cancelSessionElicitations?.(localSessionId, 'connection closed');
     }
     this.acpToLocalSession.clear();
     this.sessionMeta.clear();

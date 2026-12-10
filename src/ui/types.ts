@@ -210,6 +210,55 @@ export interface PendingPermission {
   createdAt: number;
 }
 
+/** #156: one titled option of a single/multi-select elicitation field. */
+export interface ElicitationEnumOption {
+  const: string;
+  title: string;
+  description?: string;
+}
+
+/** #156: a JSON-schema-like elicitation form field (ACP requestedSchema). */
+export interface ElicitationProperty {
+  type: string;
+  title?: string;
+  description?: string;
+  default?: unknown;
+  enum?: string[];
+  oneOf?: ElicitationEnumOption[];
+  items?: { enum?: string[]; anyOf?: ElicitationEnumOption[] };
+  minimum?: number;
+  maximum?: number;
+  minLength?: number;
+  maxLength?: number;
+  format?: string;
+  [key: string]: unknown;
+}
+
+export interface ElicitationSchema {
+  type: 'object';
+  title?: string;
+  description?: string;
+  properties: Record<string, ElicitationProperty>;
+  required?: string[];
+}
+
+export type ElicitationContentValue = string | number | boolean | string[];
+
+export type ElicitationResponse =
+  | { action: 'accept'; content: Record<string, ElicitationContentValue> }
+  | { action: 'decline' | 'cancel' };
+
+/** #156: an agent question form waiting for the user, mirrored from the server queue. */
+export interface PendingElicitation {
+  elicitationId: string;
+  sessionId: string;
+  agentId: string;
+  toolCallId?: string | null;
+  message: string;
+  requestedSchema: ElicitationSchema | null;
+  createdAt: number;
+}
+
 export interface BackgroundRun {
   sessionId: string;
   turnId: string;
@@ -377,6 +426,8 @@ export interface BootstrapPayload {
   /** #99: queued prompts keyed by sessionId (only tabs with a queue). */
   queues?: Record<string, QueueState>;
   pendingPermissions: PendingPermission[];
+  /** #156: agent question forms still awaiting an answer. */
+  pendingElicitations?: PendingElicitation[];
   backgroundRuns: BackgroundRun[];
   seq: number;
   sse?: { url: string; token: string } | null;

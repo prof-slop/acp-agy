@@ -579,6 +579,34 @@ async function checkPermissionRecord(appFrame) {
   log('  ok: Allowed once record renders once, fits the 360px transcript, banner clears');
 }
 
+async function checkElicitationForm(appFrame) {
+  log('check 5b/5: agent question form renders and answers (#156)');
+  await sendPrompt(appFrame, '[question]');
+  const card = appFrame.locator('form.perm-card', { hasText: 'Which package manager?' }).first();
+  await card.waitFor({ state: 'visible', timeout: 20_000 });
+  const answerBtn = card.locator('.elicit-actions .perm-btn.primary');
+  ok(await answerBtn.isDisabled(), 'Answer is disabled before a required choice is made');
+  await card.locator('.elicit-option', { hasText: 'npm' }).first().locator('input[type="radio"]').click();
+  ok(await answerBtn.isEnabled(), 'Answer enables once the required choice is made');
+  ok((await card.locator('.elicit-input').count()) >= 1, 'custom-answer input renders next to the options');
+  await answerBtn.click();
+  const answered = appFrame.locator('.assistant-prose', { hasText: 'Question answered:' }).first();
+  await answered.waitFor({ state: 'visible', timeout: 20_000 });
+  ok((await answered.textContent())?.includes('"pm":"npm"'), 'the selected option reaches the model');
+  ok((await appFrame.locator('form.perm-card').count()) === 0, 'question form clears after answering');
+
+  // Cancel path: the model continues without an answer.
+  await sendPrompt(appFrame, '[question]');
+  const card2 = appFrame.locator('form.perm-card', { hasText: 'Which package manager?' }).first();
+  await card2.waitFor({ state: 'visible', timeout: 20_000 });
+  await card2.locator('.elicit-actions .perm-btn', { hasText: 'Cancel' }).click();
+  await appFrame
+    .locator('.assistant-prose', { hasText: 'Question cancelled.' })
+    .first()
+    .waitFor({ state: 'visible', timeout: 20_000 });
+  log('  ok: question form renders options + custom input, answers and cancels');
+}
+
 async function checkJumpPillClearance(appFrame) {
   log('check 4/5: jump-to-latest pill scroll clearance');
   // Grow the transcript until it overflows the pane.
@@ -879,6 +907,7 @@ async function main() {
     await checkJumpPillClearance(appFrame);
     await checkToolBurstAutoFollow(appFrame);
     await checkDraftTabLifecycle(appFrame);
+    await checkElicitationForm(appFrame);
 
     log('all dogfood E2E checks passed');
   } finally {

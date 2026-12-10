@@ -1665,6 +1665,94 @@ button:disabled {
   background: var(--bg-3);
 }
 
+/* #156: agent question forms (elicitation) — card chrome reuses .perm-* classes. */
+.elicit-schema-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.elicit-schema-desc {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--fg-2);
+}
+
+.elicit-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.elicit-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.elicit-field-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.elicit-field-hint {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--fg-3);
+}
+
+.elicit-options {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.elicit-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.elicit-option input {
+  margin-top: 2px;
+  accent-color: var(--fg);
+}
+
+.elicit-option-desc {
+  display: block;
+  font-size: 11px;
+  color: var(--fg-3);
+}
+
+.elicit-input {
+  width: 100%;
+  font: inherit;
+  font-size: 12px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border-card);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+
+.elicit-input:focus {
+  outline: 2px solid var(--border);
+  outline-offset: 0;
+}
+
+.elicit-actions .perm-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 /* #77: inline transcript record of a resolved permission decision —
    compact monochrome one-liner, success/danger glyphs only. */
 .perm-record {

@@ -6,6 +6,7 @@ import { TopBar, selectVisibleTabs, type TabCloseOptions } from './components/To
 import { StatusStrip } from './components/StatusStrip';
 import { Transcript } from './components/Transcript';
 import { PermissionBanner } from './components/PermissionBanner';
+import { ElicitationBanner } from './components/ElicitationBanner';
 import { runStatus } from './toolFormat';
 import { Composer } from './components/Composer';
 import { draftCreateArgs, draftEffort, draftWithAgent, isDraftSessionId, newDraftTab } from './draftTab';
@@ -23,6 +24,8 @@ import type {
   BootstrapPayload,
   ComposerDraft,
   EffortConfig,
+  ElicitationResponse,
+  PendingElicitation,
   PendingPermission,
   PrefsState,
   QueueMutationResult,
@@ -188,6 +191,8 @@ export function App() {
   const keptTabsRef = useRef<KeptTabs>({ scope: '', ids: [] });
   const [transcript, setTranscript] = useState<TranscriptItem[]>([]);
   const [pendingPermissions, setPendingPermissions] = useState<PendingPermission[]>([]);
+  // #156: agent question forms (elicitation) awaiting an answer, like permissions.
+  const [pendingElicitations, setPendingElicitations] = useState<PendingElicitation[]>([]);
   const [backgroundRuns, setBackgroundRuns] = useState<BackgroundRun[]>([]);
   const runsScope = keptTabScope(workspace);
   const runsScopeRef = useRef(runsScope);
@@ -290,9 +295,9 @@ export function App() {
 
   const activeRun = backgroundRuns.find((r) => r.sessionId === activeSession?.sessionId);
   const isStreaming = Boolean(activeRun);
-  const awaitingApproval = pendingPermissions.some(
-    (p) => !activeSession?.sessionId || p.sessionId === activeSession.sessionId,
-  );
+  const awaitingApproval =
+    pendingPermissions.some((p) => !activeSession?.sessionId || p.sessionId === activeSession.sessionId) ||
+    pendingElicitations.some((e) => !activeSession?.sessionId || e.sessionId === activeSession.sessionId);
   const status = runStatus(transcript, isStreaming, awaitingApproval);
   const isStopping = Boolean(activeRun && stoppingTurns.includes(activeRun.turnId));
 
@@ -466,9 +471,13 @@ export function App() {
         for (const p of data.pendingPermissions || []) {
           if (p.sessionId && p.sessionId !== data.activeSession?.sessionId) seeded[p.sessionId] = 'permission';
         }
+        for (const e of data.pendingElicitations || []) {
+          if (e.sessionId && e.sessionId !== data.activeSession?.sessionId) seeded[e.sessionId] = 'permission';
+        }
         return seeded;
       });
       setPendingPermissions(data.pendingPermissions || []);
+      setPendingElicitations(data.pendingElicitations || []);
       setBackgroundRuns(data.backgroundRuns || []);
       setDeferredWorkspaceCwd(null);
       // #73: a fresh bootstrap re-syncs everything — drop any stale crash banner.
@@ -556,6 +565,9 @@ export function App() {
   for (const p of pendingPermissions) {
     if (p.sessionId && p.sessionId !== activeSessionId) tabAttention[p.sessionId] = 'permission';
   }
+  for (const e of pendingElicitations) {
+    if (e.sessionId && e.sessionId !== activeSessionId) tabAttention[e.sessionId] = 'permission';
+  }
 
   useEffect(() => {
     if (isConnected && app) {
@@ -581,6 +593,7 @@ export function App() {
       }
       if (typeof res.seq === 'number') seqRef.current = res.seq;
       if (Array.isArray(res.pendingPermissions)) setPendingPermissions(res.pendingPermissions);
+      if (Array.isArray(res.pendingElicitations)) setPendingElicitations(res.pendingElicitations);
       if (Array.isArray(res.backgroundRuns)) setBackgroundRuns(res.backgroundRuns);
       // #80: the per-event if/else chain now lives in the pure, unit-tested
       // reducer (src/ui/sessionEventReducer.ts); this wrapper only applies the
@@ -1491,6 +1504,21 @@ export function App() {
     }
   };
 
+  // #156: answer an agent question form (accept content / cancel).
+  const handleRespondElicitation = async (elicitationId: string, response: ElicitationResponse) => {
+    try {
+      await callTool(
+        'acp_elicitation_respond',
+        response.action === 'accept'
+          ? { elicitationId, action: 'accept', content: response.content }
+          : { elicitationId, action: response.action },
+      );
+      setPendingElicitations((prev) => prev.filter((e) => e.elicitationId !== elicitationId));
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to answer agent question');
+    }
+  };
+
   const applyWorkspaceOverride = async (cwd: string, pin: boolean) => {
     try {
       setEphemeralCwd(null);
@@ -1999,6 +2027,15 @@ export function App() {
         sessions={sessions}
         agents={agents}
         onRespond={handleRespondPermission}
+        onJumpToSession={handleSelectSession}
+      />
+
+      <ElicitationBanner
+        elicitations={pendingElicitations}
+        activeSessionId={activeSession?.sessionId || null}
+        sessions={sessions}
+        agents={agents}
+        onRespond={handleRespondElicitation}
         onJumpToSession={handleSelectSession}
       />
 

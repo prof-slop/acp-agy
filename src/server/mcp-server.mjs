@@ -508,6 +508,21 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         _meta: APP_ONLY,
       },
       {
+        name: 'acp_elicitation_respond',
+        title: 'Respond to ACP Elicitation',
+        description: 'App-only: resolve a pending ACP elicitation (agent question form) with accept content, decline, or cancel.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            elicitationId: { type: 'string' },
+            action: { type: 'string', enum: ['accept', 'decline', 'cancel'] },
+            content: { type: 'object', additionalProperties: true },
+          },
+          required: ['elicitationId', 'action'],
+        },
+        _meta: APP_ONLY,
+      },
+      {
         name: 'acp_poll',
         title: 'Poll ACP Events',
         description: 'App-only: long-poll for streaming ACP updates, pending permissions, background runs, and workspace changes.',
@@ -955,6 +970,19 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         return {
           isError: result.ok ? undefined : true,
           content: [{ type: 'text', text: result.ok ? `Resolved permission ${args.permissionId}.` : result.error }],
+          structuredContent: result,
+        };
+      }
+
+      if (name === 'acp_elicitation_respond') {
+        const action = args.action === 'accept' || args.action === 'decline' ? args.action : 'cancel';
+        const result = eventBus.respondElicitation(args.elicitationId, {
+          action,
+          ...(action === 'accept' ? { content: args.content } : {}),
+        });
+        return {
+          isError: result.ok ? undefined : true,
+          content: [{ type: 'text', text: result.ok ? `Resolved elicitation ${args.elicitationId} (${action}).` : result.error }],
           structuredContent: result,
         };
       }

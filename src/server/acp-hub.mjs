@@ -733,6 +733,7 @@ export function createAcpHub({
       ),
       queues: Object.fromEntries(sessions.map((s) => [s.sessionId, promptQueue.state(s.sessionId)]).filter(([, q]) => q.count > 0)),
       pendingPermissions: eventBus.listPendingPermissions(),
+      pendingElicitations: eventBus.listPendingElicitations(),
       backgroundRuns: listBackgroundRuns({ workspace: effectiveWorkspace }),
       seq: eventBus.getSeq(),
     };

@@ -30,8 +30,10 @@ test('runStatus says waiting for approval while a permission is pending (#174)',
   assert.equal(runStatus(items, true, true).step, 'Waiting for your approval');
   assert.equal(runStatus(items, true).step, 'Working', 'default behavior is unchanged');
   assert.equal(runStatus(items, false, true), null, 'no strip once the turn ends');
-  assert.match(appSrc, /const awaitingApproval = pendingPermissions\.some\(/,
+  assert.match(appSrc, /const awaitingApproval =[\s\S]*?pendingPermissions\.some\(/,
     'App derives the pending-permission state');
+  assert.match(appSrc, /pendingElicitations\.some\(/,
+    'pending agent questions (#156) also count as waiting on the user');
   assert.match(appSrc, /runStatus\(transcript, isStreaming, awaitingApproval\)/,
     'App feeds it into runStatus');
 });

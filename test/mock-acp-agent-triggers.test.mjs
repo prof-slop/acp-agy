@@ -10,10 +10,17 @@ function startMock() {
   });
   const pending = new Map();
   const notes = [];
+  const elicitations = [];
   let id = 0;
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
     const msg = JSON.parse(line);
-    if (msg.id !== undefined && pending.has(msg.id) && !msg.method) {
+    if (msg.method === 'elicitation/create') {
+      // #156: the [question] trigger elicits; answer like a user picking an option.
+      elicitations.push(msg);
+      child.stdin.write(
+        JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { action: 'accept', content: { pm: 'bun' } } }) + '\n',
+      );
+    } else if (msg.id !== undefined && pending.has(msg.id) && !msg.method) {
       pending.get(msg.id)(msg);
       pending.delete(msg.id);
     } else if (msg.method === 'session/update') {
@@ -26,7 +33,7 @@ function startMock() {
       pending.set(i, resolve);
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: i, method, params }) + '\n');
     });
-  return { child, call, notes };
+  return { child, call, notes, elicitations };
 }
 
 async function setup() {
@@ -76,6 +83,35 @@ test('[longtool:<lines>:<chunks>] streams one growing tool output and honours [f
     assert.equal(lineCounts[lineCounts.length - 1], 120, 'the final update carries every line');
     assert.equal(updates[updates.length - 1].status, 'failed', '[fail] ends the tool call failed');
     assert.ok(m.notes.some((u) => u.sessionUpdate === 'agent_message_chunk'));
+  } finally {
+    m.child.kill();
+  }
+});
+
+test('[question] sends an elicitation/create form and the reply carries the answer (#156)', async () => {
+  const m = await setup();
+  try {
+    const res = await m.call('session/prompt', {
+      sessionId: m.sessionId,
+      prompt: [{ type: 'text', text: '[question]' }],
+    });
+    assert.equal(res.result.stopReason, 'end_turn');
+    assert.equal(m.elicitations.length, 1, 'one elicitation request');
+    const params = m.elicitations[0].params;
+    assert.equal(params.mode, 'form');
+    assert.equal(params.sessionId, m.sessionId);
+    assert.equal(params.toolCallId, 'tc_question_1');
+    assert.ok(
+      params.requestedSchema.properties.pm.oneOf.some((o) => o.const === 'bun'),
+      'pm offers bun as a oneOf option',
+    );
+    assert.equal(params.requestedSchema.properties.pm_custom.type, 'string', 'custom-answer companion field present');
+    assert.deepEqual(params.requestedSchema.required, ['pm']);
+    const text = m.notes
+      .filter((u) => u.sessionUpdate === 'agent_message_chunk')
+      .map((u) => u.content?.text || '')
+      .join('');
+    assert.ok(text.includes('"pm":"bun"'), `reply carries the accepted answer, got: ${text}`);
   } finally {
     m.child.kill();
   }

@@ -5,9 +5,11 @@ const COALESCED_EVENT_TYPES = new Set(['session/delta', 'session/item']);
 export function createEventBus({ maxEvents = 1000, wakeDelayMs = 40, pollerTtlMs = 5 * 60_000, onPermissionRecord } = {}) {
   let seq = 0;
   let nextPermId = 1;
+  let nextElicitId = 1;
   const events = [];
   const waiters = new Set();
   const pendingPermissions = new Map();
+  const pendingElicitations = new Map();
   const pollerLastSeen = new Map();
   // #77: optional hook (wired by the hub) that persists a compact transcript record
   // for each resolved permission and emits it as `session/item`.
@@ -231,6 +233,94 @@ export function createEventBus({ maxEvents = 1000, wakeDelayMs = 40, pollerTtlMs
     }
   }
 
+  // #156: pending ACP form elicitations (agent questions), queued for the UI
+  // exactly like permissions. The promise settles with the validated
+  // response ({ action: 'accept', content } | { action: 'decline' | 'cancel' })
+  // that the ACP handler returns to the agent verbatim.
+  function listPendingElicitations() {
+    return Array.from(pendingElicitations.values()).map(
+      ({ elicitationId, sessionId, agentId, toolCallId, message, requestedSchema, createdAt }) => ({
+        elicitationId,
+        sessionId,
+        agentId,
+        toolCallId,
+        message,
+        requestedSchema,
+        createdAt,
+      }),
+    );
+  }
+
+  function enqueueElicitation({ sessionId, agentId, toolCallId, message, requestedSchema }) {
+    const elicitationId = `elicit_${nextElicitId++}`;
+    let resolvePromise;
+    const promise = new Promise((resolve) => {
+      resolvePromise = resolve;
+    });
+    const entry = {
+      elicitationId,
+      sessionId: String(sessionId || ''),
+      agentId: String(agentId || ''),
+      toolCallId: toolCallId || null,
+      message: String(message || ''),
+      requestedSchema: requestedSchema && typeof requestedSchema === 'object' ? requestedSchema : null,
+      createdAt: Date.now(),
+      resolve: resolvePromise,
+    };
+    pendingElicitations.set(elicitationId, entry);
+    push('elicitation/requested', {
+      elicitationId: entry.elicitationId,
+      sessionId: entry.sessionId,
+      agentId: entry.agentId,
+      toolCallId: entry.toolCallId,
+      message: entry.message,
+      requestedSchema: entry.requestedSchema,
+      createdAt: entry.createdAt,
+    });
+    return { elicitationId, promise };
+  }
+
+  function sanitizeElicitationContent(content) {
+    if (!content || typeof content !== 'object' || Array.isArray(content)) return {};
+    const out = {};
+    for (const [key, value] of Object.entries(content)) {
+      if (typeof value === 'string' || typeof value === 'boolean') out[key] = value;
+      else if (typeof value === 'number' && Number.isFinite(value)) out[key] = value;
+      else if (Array.isArray(value)) {
+        out[key] = value
+          .filter((item) => ['string', 'number', 'boolean'].includes(typeof item))
+          .map((item) => String(item));
+      }
+    }
+    return out;
+  }
+
+  function respondElicitation(elicitationId, response) {
+    const key = String(elicitationId || '').trim();
+    const entry = pendingElicitations.get(key);
+    if (!entry) {
+      return { ok: false, error: `Elicitation request "${key}" not found or already resolved.` };
+    }
+    pendingElicitations.delete(key);
+    const action = response?.action === 'accept' ? 'accept' : response?.action === 'decline' ? 'decline' : 'cancel';
+    const normalized =
+      action === 'accept' ? { action, content: sanitizeElicitationContent(response.content) } : { action };
+    entry.resolve(normalized);
+    push('elicitation/resolved', { elicitationId: key, sessionId: entry.sessionId, action });
+    return { ok: true, response: normalized };
+  }
+
+  function cancelSessionElicitations(sessionId, reason = 'cancelled') {
+    const target = String(sessionId || '');
+    for (const [key, entry] of Array.from(pendingElicitations.entries())) {
+      if (entry.sessionId === target) {
+        pendingElicitations.delete(key);
+        entry.resolve({ action: 'cancel' });
+        push('elicitation/resolved', { elicitationId: key, sessionId: entry.sessionId, action: 'cancel', reason });
+      }
+    }
+  }
+
   async function poll(afterSeq = 0, timeoutMs = 12_000, viewId = 'default') {
     markPollerSeen(viewId);
     const cursor = Number.isFinite(Number(afterSeq)) ? Number(afterSeq) : 0;
@@ -251,6 +341,7 @@ export function createEventBus({ maxEvents = 1000, wakeDelayMs = 40, pollerTtlMs
         truncated: immediateMeta.truncated,
         events: immediate,
         pendingPermissions: listPendingPermissions(),
+        pendingElicitations: listPendingElicitations(),
       };
     }
 
@@ -275,6 +366,7 @@ export function createEventBus({ maxEvents = 1000, wakeDelayMs = 40, pollerTtlMs
       truncated: finalMeta.truncated,
       events: slice(),
       pendingPermissions: listPendingPermissions(),
+      pendingElicitations: listPendingElicitations(),
     };
   }
 
@@ -290,5 +382,9 @@ export function createEventBus({ maxEvents = 1000, wakeDelayMs = 40, pollerTtlMs
     respondPermission,
     cancelSessionPermissions,
     listPendingPermissions,
+    enqueueElicitation,
+    respondElicitation,
+    cancelSessionElicitations,
+    listPendingElicitations,
   };
 }

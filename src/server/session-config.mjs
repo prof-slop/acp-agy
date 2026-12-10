@@ -675,6 +675,7 @@ export function createSessionConfig(ctx) {
     finalizeBackgroundStream(sessionId);
 
     eventBus.cancelSessionPermissions(sessionId, 'session deleted');
+    eventBus.cancelSessionElicitations?.(sessionId, 'session deleted');
     if (connKey) {
       connections.get(connKey)?.terminalManager?.killAllForSession?.(sessionId);
     }

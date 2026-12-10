@@ -363,6 +363,41 @@ const app = agent({ name: 'mock-acp-agent' })
       return { stopReason: 'end_turn' };
     }
 
+    // #156: [question] asks via form elicitation, like OpenCode's question tool.
+    if (text.includes('[question]')) {
+      const res = await clientCtx.request(CLIENT_METHODS.elicitation_create, {
+        mode: 'form',
+        sessionId,
+        toolCallId: 'tc_question_1',
+        message: 'Which package manager?',
+        requestedSchema: {
+          type: 'object',
+          properties: {
+            pm: {
+              type: 'string',
+              oneOf: [
+                { const: 'bun', title: 'Bun' },
+                { const: 'npm', title: 'npm' },
+              ],
+            },
+            pm_custom: { type: 'string', title: 'Custom answer' },
+          },
+          required: ['pm'],
+        },
+      });
+      await clientCtx.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: {
+            type: 'text',
+            text: res?.action === 'accept' ? `Question answered: ${JSON.stringify(res.content || {})}` : 'Question cancelled.',
+          },
+        },
+      });
+      return { stopReason: 'end_turn' };
+    }
+
     const writeMatch = text.match(/\[write:([^\]]+)\]/);
     if (writeMatch) {
       const targetPath = writeMatch[1];

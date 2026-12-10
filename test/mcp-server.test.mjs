@@ -56,7 +56,7 @@ async function setupServer() {
   };
 }
 
-test('MCP server exposes 7 model-visible tools, 23 app-only tools, and single UI entrypoint on open_acp', async () => {
+test('MCP server exposes 7 model-visible tools, 24 app-only tools, and single UI entrypoint on open_acp', async () => {
   const ctx = await setupServer();
   try {
     const { tools } = await ctx.client.listTools();
@@ -68,7 +68,8 @@ test('MCP server exposes 7 model-visible tools, 23 app-only tools, and single UI
       ['acp_delegate', 'acp_list_agents', 'acp_read_session', 'acp_run_set', 'acp_run_set_status', 'acp_wait', 'open_acp'],
     );
     assert.match(tools.find((t) => t.name === 'acp_wait').inputSchema.properties.waitSec.description, /max 300/);
-    assert.equal(appOnlyTools.length, 23);
+    assert.equal(appOnlyTools.length, 24);
+    assert.ok(appOnlyTools.some((t) => t.name === 'acp_elicitation_respond'));
     assert.ok(appOnlyTools.some((t) => t.name === 'acp_workspace_widgets'));
     assert.ok(appOnlyTools.some((t) => t.name === 'acp_session_changeset'));
     assert.ok(appOnlyTools.some((t) => t.name === 'acp_run_set_list'));
