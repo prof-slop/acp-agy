@@ -77,6 +77,8 @@ For long turns, pass `waitSec: 0` to `acp_delegate` and run the returned `waitCm
 
 The pane starts in `Ask` mode. Whichever mode you pick (`Ask`, `Auto`, `Plan`, or an agent-specific mode) persists globally across sessions, chats, and restarts. Client-side writes outside the active workspace, including writes through symlinks, always ask for confirmation. When an agent asks a structured question (ACP form elicitation — for example OpenCode's `question` tool), it appears as a form above the composer with its options and an optional custom-answer field; answering sends the choice back to the model, and cancelling lets it continue without one. Headless/delegated runs with no pane open are cancelled immediately rather than left waiting.
 
+Links in agent replies open on click: web links open in your browser, and file links (`src/a.ts`, `src/a.ts:42`, `./out.png`, `file:///...`) open in a side-pane file tab. The global view has no side pane, so there a file link copies its path instead.
+
 ### Headless CLI (`acp-run`)
 
 You can run any configured ACP agent from the shell or via Antigravity `run_command` (`node scripts/acp-run.mjs --agent claude --model sonnet --effort high --mode auto --json "<prompt>"`). `--effort <level>` is applied after `--model`; the JSON output reports the resolved `effort` and an optional `effortWarning`. It prints live progress to `stderr` and structured JSON to `stdout`, enforces workspace write boundaries, and supports native background wakeup without blocking MCP stdio. The output includes a `resumeCommand` (`claude --resume <id>`, `codex resume <id>`, `opencode -s <id>`, `agy --conversation <id>`) to continue in the vendor's native TUI. The plugin also includes the `acp-headless` skill (`skills/acp-headless/SKILL.md`).
