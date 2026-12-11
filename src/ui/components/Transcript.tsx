@@ -22,6 +22,8 @@ interface TranscriptProps {
   onCopyText: (text: string) => void;
   onOpenFile: (filePath: string) => void;
   onOpenLink: (url: string) => void;
+  /** #177: open a file linked from agent prose (side pane, or copy the path on the global view). */
+  onOpenFileLink: (filePath: string) => void;
   sessionKey?: string | null;
   /** #46: chips shown in the empty state; clicking inserts text into the composer. */
   starterChips?: StarterChip[];
@@ -714,6 +716,7 @@ const AssistantRow = memo(function AssistantRow({
   onAttachToGemini,
   onCopyText,
   onOpenLink,
+  onOpenFileLink,
 }: {
   item: TranscriptItem;
   attribution?: string;
@@ -724,6 +727,7 @@ const AssistantRow = memo(function AssistantRow({
   onAttachToGemini: (text: string) => void;
   onCopyText: (text: string) => void;
   onOpenLink: (url: string) => void;
+  onOpenFileLink: (filePath: string) => void;
 }) {
   const html = useMemo(
     () => renderSafeMarkdownCached(item.text || '', { cache: !item.streaming }),
@@ -765,7 +769,17 @@ const AssistantRow = memo(function AssistantRow({
       e.preventDefault();
       const href = link.getAttribute('data-external-link');
       if (href && href !== '#') onOpenLink(href);
+      return;
     }
+    const fileLink = target.closest<HTMLAnchorElement>('[data-file-link]');
+    if (fileLink) {
+      e.preventDefault();
+      const filePath = fileLink.getAttribute('data-file-link');
+      if (filePath) onOpenFileLink(filePath);
+      return;
+    }
+    // Any other anchor (unsupported scheme, site-relative path) must not navigate the panel away.
+    if (target.closest('a')) e.preventDefault();
   };
 
   return (
@@ -890,6 +904,7 @@ export function Transcript({
   onCopyText,
   onOpenFile,
   onOpenLink,
+  onOpenFileLink,
   sessionKey,
   starterChips,
   onPickStarter,
@@ -1290,6 +1305,7 @@ export function Transcript({
               onAttachToGemini={onAttachToGemini}
               onCopyText={onCopyText}
               onOpenLink={onOpenLink}
+              onOpenFileLink={onOpenFileLink}
             />
           );
         })}

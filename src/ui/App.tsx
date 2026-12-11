@@ -1628,6 +1628,21 @@ export function App() {
     }
   };
 
+  // #177: file links in agent prose. The global view has no side pane, so the
+  // host would refuse to open the file; copy the path rather than do nothing.
+  const handleOpenFileLink = async (filePath: string) => {
+    if (!canOpenFiles) {
+      try {
+        await navigator.clipboard.writeText(filePath);
+        showToast('No side pane here, so the path was copied');
+      } catch {
+        showToast(`Can't open files in this view: ${filePath}`);
+      }
+      return;
+    }
+    await handleOpenFile(filePath);
+  };
+
   const handleOpenLink = async (url: string) => {
     if (!app) return;
     try {
@@ -1652,6 +1667,7 @@ export function App() {
   const stableCopyText = useStableCallback(handleCopyText);
   const stableOpenFile = useStableCallback(handleOpenFile);
   const stableOpenLink = useStableCallback(handleOpenLink);
+  const stableOpenFileLink = useStableCallback(handleOpenFileLink);
   const stableHandleSend = useStableCallback(handleSend);
 
   // #157: widget iframe window registry (WidgetRow/WidgetOverlay register on
@@ -2003,6 +2019,7 @@ export function App() {
         onCopyText={stableCopyText}
         onOpenFile={stableOpenFile}
         onOpenLink={stableOpenLink}
+        onOpenFileLink={stableOpenFileLink}
         sessionKey={activeSession?.sessionId || null}
         starterChips={starterChips}
         onPickStarter={(text) => setComposerInsert((prev) => ({ seq: prev.seq + 1, text }))}

@@ -300,6 +300,37 @@ const inlineMathExtension = {
   },
 };
 
+function safeDecode(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
+/**
+ * #177: the workspace path a markdown link points at, or null when it is not a
+ * file link. Agents link files as `src/a.ts`, `src/a.ts:42`, `./out.png` or
+ * `file:///...`, but they also copy site-relative web links out of docs
+ * (`/console/billing#x`), so a bare path only counts as a file when it starts
+ * with `./`/`../` or its last segment has an extension. Line suffixes
+ * (`:42`, `:42:7`, `#L42`) are dropped because the side pane opens whole files.
+ */
+export function fileLinkTarget(href: string | null | undefined): string | null {
+  let target = (href || '').trim();
+  if (!target) return null;
+  const isFileUri = /^file:\/\//i.test(target);
+  if (isFileUri) target = target.replace(/^file:\/\/(localhost)?/i, '');
+  target = target.replace(/#L\d+(?:-L?\d+)?$/, '').replace(/:\d+(?::\d+)?$/, '');
+  if (!target || /[?#]/.test(target)) return null;
+  if (!isFileUri && /^[a-z][a-z0-9+.-]*:/i.test(target)) return null;
+  const path = safeDecode(target);
+  if (isFileUri) return path.startsWith('/') ? path : null;
+  if (/^\.\.?\//.test(path)) return path;
+  const last = path.replace(/\/+$/, '').split('/').pop() || '';
+  return /[^.]\.[A-Za-z0-9]{1,10}$/.test(last) ? path : null;
+}
+
 const marked = new Marked({
   gfm: true,
   breaks: true,
@@ -324,6 +355,11 @@ marked.use({
     link({ href, title, tokens }) {
       const safeHref = href && /^https?:\/\//i.test(href) ? escapeHtml(href) : '#';
       const label = this.parser.parseInline(tokens);
+      const filePath = safeHref === '#' ? fileLinkTarget(href) : null;
+      if (filePath) {
+        const safePath = escapeHtml(filePath);
+        return `<a href="#" class="file-link" data-file-link="${safePath}" title="${title ? escapeHtml(title) : safePath}">${label}</a>`;
+      }
       const safeTitle = title ? ` title="${escapeHtml(title)}"` : '';
       return `<a href="${safeHref}" data-external-link="${safeHref}"${safeTitle}>${label}</a>`;
     },
