@@ -577,7 +577,9 @@ export function createDelegation(ctx) {
           touchedFiles: [],
         };
       }
-    } else if (!newSession && focusedSessionId) {
+    } else if (stageOnly && !newSession && focusedSessionId) {
+      // #179: only a passive stageOnly drop-off may land in the user's focused tab; every other
+      // delegation without a sessionId gets its own origin-'gemini' session.
       const focused = sessionStore.get(focusedSessionId);
       const focusedModel = focused ? focused.modelId || prefs.modelsByAgent[targetAgent] || null : null;
       const modelMatches = !explicitModel || explicitModel === focusedModel;

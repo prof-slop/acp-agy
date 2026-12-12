@@ -220,3 +220,30 @@ test('background runs expose a live step from streamed updates', async () => {
     await env.cleanup();
   }
 });
+
+test('delegation without sessionId starts a fresh gemini session instead of reusing the focused tab (#179)', async () => {
+  const env = makeEnv();
+  try {
+    const pane = await env.hub.createSession({ agentId: 'mock-a', cwd: env.repo, mode: 'auto', focus: true });
+    const res = await env.hub.delegatePrompt({ prompt: 'delegated work', agent: 'mock-a', waitSec: 5 });
+    assert.notEqual(res.sessionId, pane.session.sessionId);
+    assert.equal(env.sessionStore.get(res.sessionId).origin, 'gemini');
+    assert.equal(env.sessionStore.get(pane.session.sessionId).origin, 'user');
+    const again = await env.hub.delegatePrompt({ prompt: 'another', agent: 'mock-a', waitSec: 5 });
+    assert.notEqual(again.sessionId, res.sessionId);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('delegation with an explicit sessionId continues that session (#179)', async () => {
+  const env = makeEnv();
+  try {
+    const res = await env.hub.delegatePrompt({ prompt: 'first', agent: 'mock-a', waitSec: 5 });
+    const next = await env.hub.delegatePrompt({ prompt: 'follow up', sessionId: res.sessionId, waitSec: 5 });
+    assert.equal(next.sessionId, res.sessionId);
+    assert.equal(env.sessionStore.get(res.sessionId).origin, 'gemini');
+  } finally {
+    await env.cleanup();
+  }
+});

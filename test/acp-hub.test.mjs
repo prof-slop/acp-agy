@@ -156,11 +156,14 @@ function makeTestEnv() {
   };
 }
 
-test('delegatePrompt reuses idle focused session when agent/cwd match and never mutates prefs on overrides', async () => {
+test('delegatePrompt continues an explicit idle session (not the focused tab) and never mutates prefs on overrides', async () => {
   const ctx = makeTestEnv();
   try {
     const { session } = await ctx.hub.createSession({ agentId: 'mock-a', cwd: ctx.repoA, focus: true });
-    const res1 = await ctx.hub.delegatePrompt({ prompt: 'review server', waitSec: 5 });
+    // #179: without a sessionId a delegation never reuses the user's focused tab.
+    const fresh = await ctx.hub.delegatePrompt({ prompt: 'fresh delegation', waitSec: 5 });
+    assert.notEqual(fresh.sessionId, session.sessionId);
+    const res1 = await ctx.hub.delegatePrompt({ prompt: 'review server', sessionId: session.sessionId, waitSec: 5 });
     assert.equal(res1.status, 'completed');
     assert.equal(res1.sessionId, session.sessionId);
     assert.match(res1.responseText, /review server/);
@@ -1066,9 +1069,10 @@ test('delegatePrompt auto-forks when explicit model differs from focused session
       focus: true,
     });
 
-    // Explicit matching model reuses focused session
+    // Explicit sessionId with a matching model continues that session
     const sameModelRes = await ctx.hub.delegatePrompt({
       prompt: 'reuse same model',
+      sessionId: s1.sessionId,
       model: 'mock-sonnet',
       waitSec: 5,
     });

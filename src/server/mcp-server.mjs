@@ -91,7 +91,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         name: 'acp_delegate',
         title: 'Delegate Task to ACP Agent',
         description:
-          'Send a prompt, review, or edit task to an ACP agent (Claude Code, Codex, OpenCode, Antigravity, etc.) streaming live into the ACP side pane. Inherits the pane defaults unless overridden; overrides never mutate saved pane preferences.',
+          'Send a prompt, review, or edit task to an ACP agent (Claude Code, Codex, OpenCode, Antigravity, etc.) streaming live into the ACP side pane. Each call without sessionId starts a fresh session that appears in the Gemini space of the pane (never in the chat tabs); pass sessionId to continue an earlier delegated session. Inherits the pane defaults unless overridden; overrides never mutate saved pane preferences.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -101,8 +101,8 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             effort: { type: 'string', description: 'Optional reasoning effort / thought level override (e.g. low, medium, high), applied after the model. Must be one of the agent\'s advertised effort options (see acp_list_agents); unsupported values are reported via effortWarning.' },
             mode: { type: 'string', description: 'Optional mode override (ask, auto, plan, or raw agent mode ID).' },
             cwd: { type: 'string', description: 'Optional working directory override (scoped to this call).' },
-            sessionId: { type: 'string', description: 'Optional existing session ID to continue.' },
-            newSession: { type: 'boolean', description: 'Force starting a fresh session instead of reusing the active idle pane session.' },
+            sessionId: { type: 'string', description: 'Optional existing session ID to continue (a follow-up to the same agent). Omit to start a new session.' },
+            newSession: { type: 'boolean', description: 'Deprecated no-op kept for compatibility: a delegation without sessionId always starts a fresh session.' },
             isolateProcess: { type: 'boolean', description: 'Run this session in its own dedicated agent CLI process instead of sharing the default process for that agent.' },
             isolate: { type: 'string', enum: ['worktree'], description: 'Optional isolation mode. Pass "worktree" to run in a fresh isolated git worktree (branch acp/<sessionId>) with a dedicated agent process.' },
             baseRef: { type: 'string', description: 'Optional git ref (branch, tag, or commit) to base the isolated worktree on when isolate is "worktree" (defaults to HEAD).' },
