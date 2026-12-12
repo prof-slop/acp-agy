@@ -19,6 +19,8 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 
 ### Fixed
 
+- Close individual finished or idle agents in Gemini with **×** or **Delete**. **Clear done** now includes idle agents. Sessions remain in History and reappear when reopened or active again. [#181](https://github.com/prof-slop/acp-agy/issues/181)
+
 - Narrow Chats panes give tabs their own row. The Gemini dot reports failures when no agent is waiting or running, switching spaces closes menus, and **All** closes on Escape, widening or leaving Gemini. **Send for review** lists only other user chats. [#179](https://github.com/prof-slop/acp-agy/issues/179) (`58ea8dd`)
 
 - File links in agent replies now work. A link like `src/ui/App.tsx:42`, `./out.png` or `file:///...` opens the file in an Antigravity side-pane tab (line numbers are dropped, since the pane opens whole files). On the global view, which has no side pane, clicking copies the path and shows a toast instead of doing nothing. Site-relative web links agents copy from docs (like `/console/billing`) are not mistaken for files. [#177](https://github.com/prof-slop/acp-agy/issues/177) (`4da8333`)
