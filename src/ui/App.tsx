@@ -2117,7 +2117,8 @@ export function App() {
   // #79: server-side turn start keeps the live elapsed timer accurate across polls/reloads.
   const activeTurnStartedAt = activeRun?.startedAt ?? null;
   // #79: three most recently updated sessions for the empty tab (sessions are already sorted by updatedAt).
-  const recentSessions = sessions
+  // #179: only sessions the user started belong in the Chats space.
+  const recentSessions = chatSessions
     .slice()
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .filter((s) => s.sessionId !== activeSession?.sessionId)
