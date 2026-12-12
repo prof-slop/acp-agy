@@ -124,11 +124,12 @@ export function formatElapsed(ms: number): string {
   return `${Math.floor(min / 60)}h`;
 }
 
-export function spaceSummary(rows: AgentRow[]): { total: number; running: number; waiting: number } {
+export function spaceSummary(rows: AgentRow[]) {
   return {
     total: rows.length,
     running: rows.filter((r) => r.status === 'running').length,
     waiting: rows.filter((r) => r.status === 'waiting').length,
+    failed: rows.filter((r) => r.status === 'failed').length,
   };
 }
 
@@ -162,8 +163,9 @@ export function isFinishedStatus(status: AgentStatus): boolean {
 }
 
 /** Aggregate state shown by the dot on the Chats | Gemini switch. */
-export function summaryStatus(summary: { total: number; running: number; waiting: number }): AgentStatus | 'none' {
+export function summaryStatus(summary: { total: number; running: number; waiting: number; failed?: number }): AgentStatus | 'none' {
   if (summary.waiting > 0) return 'waiting';
   if (summary.running > 0) return 'running';
+  if ((summary.failed ?? 0) > 0) return 'failed';
   return summary.total > 0 ? 'done' : 'none';
 }

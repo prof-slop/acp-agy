@@ -74,7 +74,7 @@ button:disabled {
   position: relative;
 }
 
-/* Top Bar — minimal single line (~36px) */
+/* Top Bar — single line except for narrow Chats panes */
 .topbar {
   flex: 0 0 36px;
   display: flex;
@@ -2593,6 +2593,31 @@ button:disabled {
   white-space: nowrap;
 }
 .space-switch-btn:hover { color: var(--fg); }
+/* #179: reserve the full second row for Chats, including its scroll controls. */
+@media (max-width: 639px) {
+  .topbar:has(.topbar-left:not(.is-gemini) > .space-switch) {
+    flex-basis: 70px;
+    flex-direction: column-reverse;
+    align-items: stretch;
+    gap: 0;
+  }
+  .topbar:has(.space-switch) .topbar-right {
+    align-self: flex-end;
+    height: 35px;
+    gap: 4px;
+  }
+  .topbar-left:not(.is-gemini) > .space-switch {
+    position: absolute;
+    top: 4px;
+    left: 10px;
+  }
+  .topbar:has(.space-switch) .ws-chip { max-width: 100px; }
+}
+@media (max-width: 480px) {
+  .topbar:has(.space-switch) .history-label { display: none; }
+  .space-switch-btn { padding-inline: 5px; gap: 3px; }
+  .topbar:has(.space-switch) .ws-chip { max-width: clamp(64px, 100vw - 290px, 96px); }
+}
 .space-switch-btn.on {
   background: var(--bg);
   color: var(--fg);

@@ -68,7 +68,7 @@ interface TopBarProps {
   space?: Space;
   onSpaceChange?: (space: Space) => void;
   /** #179: Gemini-delegated agents in this conversation, for the switch's dot, count and badge. */
-  geminiSummary?: { total: number; running: number; waiting: number };
+  geminiSummary?: Parameters<typeof summaryStatus>[0];
 }
 
 function basename(p: string): string {
@@ -511,6 +511,11 @@ export function TopBar({
   geminiSummary = { total: 0, running: 0, waiting: 0 },
 }: TopBarProps) {
   const [openMenu, setOpenMenu] = useState<'sessions' | 'workspace' | null>(null);
+  useEffect(() => setOpenMenu(null), [space]);
+  const switchSpace = (next: Space) => {
+    setOpenMenu(null);
+    onSpaceChange?.(next);
+  };
   const [historyQuery, setHistoryQuery] = useState('');
   // #151: which Run-Set dashboard is expanded inside History.
   const [expandedRunSetId, setExpandedRunSetId] = useState<string | null>(null);
@@ -936,7 +941,7 @@ export function TopBar({
               type="button"
               className={`space-switch-btn${space === 'chats' ? ' on' : ''}`}
               aria-pressed={space === 'chats'}
-              onClick={() => onSpaceChange('chats')}
+              onClick={() => switchSpace('chats')}
             >
               Chats
             </button>
@@ -949,7 +954,7 @@ export function TopBar({
                   ? `Gemini, ${geminiSummary.total} agents, ${geminiSummary.waiting} waiting for you`
                   : `Gemini, ${geminiSummary.total} agents`
               }
-              onClick={() => onSpaceChange('gemini')}
+              onClick={() => switchSpace('gemini')}
             >
               <StatusDot status={summaryStatus(geminiSummary)} />
               Gemini

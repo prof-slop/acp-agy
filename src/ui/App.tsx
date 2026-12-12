@@ -1898,6 +1898,18 @@ export function App() {
   const geminiAnyLive = geminiSummary.running + geminiSummary.waiting > 0;
   const geminiRowsSignal = geminiRows.map((r) => `${r.sessionId}:${r.status}`).join('|');
   const wideLayout = shouldWideLayout(paneWidth);
+  useEffect(() => {
+    if (!geminiListOpen) return;
+    if (wideLayout || space !== 'gemini') {
+      setGeminiListOpen(false);
+      return;
+    }
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setGeminiListOpen(false);
+    };
+    window.addEventListener('keydown', dismiss);
+    return () => window.removeEventListener('keydown', dismiss);
+  }, [geminiListOpen, wideLayout, space]);
   const selectedGeminiRow =
     space === 'gemini' && activeSession ? geminiRows.find((r) => r.sessionId === activeSession.sessionId) || null : null;
 
@@ -2193,7 +2205,7 @@ export function App() {
                 refreshSeq: changesRefreshSeq,
                 canSendToHost,
                 canOpenFiles,
-                siblingSessions: sessions.filter((s) => s.sessionId !== activeSession?.sessionId),
+                siblingSessions: chatSessions.filter((s) => s.sessionId !== activeSession?.sessionId),
                 reviewAgents: agents,
                 onFetchChangeset: handleFetchChangeset,
                 onSendToGemini: handleSendToGemini,

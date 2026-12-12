@@ -121,10 +121,16 @@ test('formatElapsed', () => {
   assert.equal(G.formatElapsed(-5), '0s');
 });
 
-test('spaceSummary counts only running and waiting', () => {
+test('spaceSummary counts failures and prioritizes waiting, running, failed, done, none', () => {
   const rows = [{ status: 'running' }, { status: 'waiting' }, { status: 'done' }, { status: 'running' }];
-  assert.deepEqual(G.spaceSummary(rows), { total: 4, running: 2, waiting: 1 });
-  assert.deepEqual(G.spaceSummary([]), { total: 0, running: 0, waiting: 0 });
+  assert.deepEqual(G.spaceSummary(rows), { total: 4, running: 2, waiting: 1, failed: 0 });
+  const status = (...states) => G.summaryStatus(G.spaceSummary(states.map(status => ({ status }))));
+  assert.equal(status('failed', 'running', 'waiting'), 'waiting');
+  assert.equal(status('failed', 'running'), 'running');
+  assert.equal(status('failed', 'done'), 'failed');
+  assert.equal(status('failed'), 'failed');
+  assert.equal(G.summaryStatus({ total: 1, running: 0, waiting: 0 }), 'done');
+  assert.equal(status(), 'none');
 });
 
 test('nextFollowTarget branches', () => {

@@ -293,6 +293,8 @@ async function checkTabSlidingAt360(appFrame) {
     appFrame.evaluate(() => {
       const pick = (sel) => Array.from(document.querySelectorAll(sel)).map((el) => el.getBoundingClientRect());
       const groups = {
+        spaces: pick('.space-switch-btn'),
+        changes: pick('.changes-pill'),
         strip: pick('.tab-strip'),
         slide: pick('.tab-slide-btn'),
         add: pick('.tab-add-btn'),
@@ -363,6 +365,31 @@ async function checkTabSlidingAt360(appFrame) {
     activeCoverage.visible >= activeCoverage.need - 1,
     `the active tab must stay in view after the ‹ arrow appears (${JSON.stringify(activeCoverage)})`,
   );
+  // #179: exercise the real header at each viewport width with both counters populated.
+  for (const width of [1280, 560, 420, 360]) {
+    const error = await appFrame.evaluate((w) => {
+      const bar = document.querySelector('.topbar').cloneNode(true);
+      const fixture = document.createElement('iframe');
+      fixture.style.cssText = `position:fixed;width:${w}px;border:0`;
+      bar.querySelector('.changes-pill').innerHTML = '<span class="changes-pill-stat">+1074</span>';
+      bar.querySelector('.space-switch-btn:last-child').insertAdjacentHTML('beforeend',
+        '<span class="space-switch-count">4</span><span class="space-switch-badge">1</span>');
+      document.body.append(fixture);
+      try {
+        const doc = fixture.contentDocument;
+        for (const style of document.querySelectorAll('style')) doc.head.append(style.cloneNode(true));
+        doc.body.className = 'acp-shell';
+        doc.body.append(bar);
+        const boxes = [...bar.querySelectorAll('.space-switch-btn,.tab-strip,.tab-slide-btn,.tab-add-btn,.changes-pill,.history-trigger,.ws-chip')]
+          .map(el => el.getBoundingClientRect());
+        if (boxes.some((a, i) => a.left < 0 || a.right > w || boxes.slice(i + 1).some(b =>
+          a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom))) return 'overlap or clipping';
+        const label = bar.querySelector('[aria-selected="true"] .tab-pill-label');
+        if (!label.clientWidth || label.scrollWidth > label.clientWidth) return 'truncated active label';
+      } finally { fixture.remove(); }
+    }, width);
+    ok(!error, `${width}px header: ${error}`);
+  }
   let overlap = await noOverlapInTopbar();
   ok(overlap === null, `topbar controls must not overlap at 360px: ${overlap}`);
 
@@ -763,6 +790,12 @@ async function checkToolBurstAutoFollow(appFrame) {
   // is sticky, not merely sitting at the bottom).
   await sendPrompt(appFrame, 'control follow-up');
   await waitForReply(appFrame, 'Mock reply: control follow-up');
+  // The reply renders before the transcript's animation-frame scroll.
+  const waitForPin = () => appFrame.waitForFunction(() => {
+    const main = document.querySelector('main.transcript');
+    return main && main.scrollHeight - main.scrollTop - main.clientHeight <= 36;
+  }, null, { timeout: 5_000 });
+  await waitForPin();
   const control = await appFrame.evaluate(() => {
     const main = document.querySelector('main.transcript');
     return {
@@ -792,15 +825,7 @@ async function checkToolBurstAutoFollow(appFrame) {
   await waitForReply(appFrame, 'Mock reply: follow-up after nested wheel');
   // Scrolling a 600-line output box makes Chrome repaint slowly, so the
   // app's pin can land a few frames late — wait for it instead of sampling once.
-  await appFrame
-    .waitForFunction(
-      () => {
-        const main = document.querySelector('main.transcript');
-        return Boolean(main && main.scrollHeight - main.scrollTop - main.clientHeight <= 36);
-      },
-      null,
-      { timeout: 5_000 },
-    )
+  await waitForPin()
     .catch(() => fail('auto-follow must survive a wheel-up inside a nested scroller (never re-pinned)'));
   const after = await appFrame.evaluate(() => {
     const main = document.querySelector('main.transcript');

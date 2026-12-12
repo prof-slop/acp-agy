@@ -115,6 +115,19 @@ test('Chats tab strip lists only chat sessions; Gemini space hides the strip (#1
   }
 });
 
+test('space buttons dismiss History even on reselect (#179)', async () => {
+  const { h } = await mountBar();
+  try {
+    for (const index of [0, 1]) {
+      byClass(h, h.render(), 'history-trigger')[0].props.onClick();
+      const tree = h.render();
+      assert.equal(byClass(h, tree, 'history-popover').length, 1);
+      byClass(h, tree, 'space-switch-btn')[index].props.onClick();
+      assert.equal(byClass(h, h.render(), 'history-popover').length, 0);
+    }
+  } finally { h.cleanup(); }
+});
+
 // ---- GeminiSpace component ----------------------------------------------------------------
 
 function row(id, status, extra = {}) {
@@ -246,7 +259,7 @@ function memoryStorage() {
 }
 
 async function mountApp({ sessions, activeSession = null, backgroundRuns = [], pendingPermissions = [], storage = memoryStorage() } = {}) {
-  globalThis.window = { localStorage: storage };
+  globalThis.window = Object.assign(new EventTarget(), { localStorage: storage });
   const pollQueue = [];
   let pollWaiter = null;
   const pushPoll = (res) => {
@@ -293,7 +306,7 @@ test('App: Chats stays the default; the switch summarises Gemini agents and dele
   try {
     const bar = t.app.getComponentProps('TopBar');
     assert.equal(bar.space, 'chats');
-    assert.deepEqual(bar.geminiSummary, { total: 3, running: 1, waiting: 1 });
+    assert.deepEqual(bar.geminiSummary, { total: 3, running: 1, waiting: 1, failed: 0 });
     assert.equal(space(t.app).active, false);
     assert.equal(t.app.getComposerProps().sessionId, 'chat1', 'chat stays focused while Gemini works');
     assert.deepEqual(space(t.app).rows.map((r) => [r.sessionId, r.status]), [['g2', 'waiting'], ['g1', 'running'], ['g3', 'done']]);
@@ -411,16 +424,47 @@ test('App: Gemini composer steers a running agent and follows up with a finished
   }
 });
 
+test('review targets exclude active chat and delegated sessions (#179)', async () => {
+  const t = await mountApp({ sessions: [chat, g1, g3, sess('other')], activeSession: chat });
+  try {
+    const { siblingSessions } = t.app.getComponentProps('TopBar').changes;
+    assert.deepEqual(siblingSessions.map(s => s.sessionId), ['other']);
+  } finally { t.close(); }
+});
+
+test('All closes on Escape and leaving Gemini (#179)', async () => {
+  const t = await mountApp({ sessions: [g1] });
+  try {
+    t.app.getComponentProps('TopBar').onSpaceChange('gemini');
+    await t.settle();
+    for (const action of ['escape', 'leave']) {
+      space(t.app).onToggleList();
+      await t.settle();
+      assert.equal(space(t.app).listOpen, true);
+      if (action === 'escape') window.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+      else t.app.getComponentProps('TopBar').onSpaceChange('chats');
+      await t.settle();
+      assert.equal(space(t.app).listOpen, false);
+    }
+  } finally { t.close(); }
+});
+
 test('App: wide pane switches to the list column, narrow to the rail (#179)', async () => {
   const t = await mountApp({ sessions: [g1], activeSession: null, backgroundRuns: [run('g1')] });
   try {
     const shell = t.app.findAll((n) => n.props?.className === 'acp-shell')[0];
-    shell.props.ref({ clientWidth: 600, getBoundingClientRect: () => ({ width: 600 }) });
+    t.app.getComponentProps('TopBar').onSpaceChange('gemini');
+    await t.settle();
+    space(t.app).onToggleList();
+    await t.settle();
+    assert.equal(space(t.app).listOpen, true);
+    shell.props.ref({ clientWidth: 560 });
     await t.settle();
     assert.equal(space(t.app).wide, true);
     shell.props.ref({ clientWidth: 420, getBoundingClientRect: () => ({ width: 420 }) });
     await t.settle();
     assert.equal(space(t.app).wide, false);
+    assert.equal(space(t.app).listOpen, false);
   } finally {
     t.close();
   }
