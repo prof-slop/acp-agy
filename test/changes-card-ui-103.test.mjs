@@ -24,7 +24,7 @@ test('Transcript.tsx no longer renders ChangesCard (#106)', () => {
   assert.equal(src.includes('ChangesCard'), false, 'Transcript.tsx must not contain ChangesCard');
 });
 
-test('Composer ChangesDrawer stays lazy, opens upward dialog, handles Escape/tab-switch/stale-server (#103, #106)', async () => {
+test('Composer renders .composer-bar without the Changes drawer (#103, #106, #178)', async () => {
   let fetchCount = 0;
   let shouldFailNotFound = false;
   const sentToGemini = [];
@@ -65,18 +65,15 @@ test('Composer ChangesDrawer stays lazy, opens upward dialog, handles Escape/tab
 
   const h = await mountComposerHarness(baseProps);
   try {
-    // 1. Collapsed by default: zero fetches; Composer renders ChangesDrawer inside .composer-bar (no empty .composer-strip)
+    // #178: the Changes drawer moved to the top bar; the composer never fetches git.
     h.render(baseProps);
-    assert.equal(fetchCount, 0, 'collapsed ChangesDrawer must never fetch');
+    assert.equal(fetchCount, 0, 'Composer must never fetch the changeset');
     const strip = h.findOne((n) => n.props?.className === 'composer-strip');
     assert.equal(strip, null, 'Composer must not render empty .composer-strip when queue is empty');
     const bar = h.findOne((n) => n.props?.className === 'composer-bar');
     assert.ok(bar, 'Composer must render .composer-bar');
     const drawerNode = h.findOne((n) => n.props?.onFetchChangeset === baseProps.onFetchChangeset);
-    assert.ok(drawerNode, 'Composer must pass onFetchChangeset to ChangesDrawer');
-    assert.equal(drawerNode.props.sessionKey, 'sess-1');
-    assert.equal(drawerNode.props.canSendToHost, true);
-    assert.equal(drawerNode.props.canOpenFiles, true);
+    assert.equal(drawerNode, null, 'Composer must not render ChangesDrawer (#178)');
   } finally {
     h.cleanup();
   }

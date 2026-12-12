@@ -301,6 +301,15 @@ export function App() {
   const status = runStatus(transcript, isStreaming, awaitingApproval);
   const isStopping = Boolean(activeRun && stoppingTurns.includes(activeRun.turnId));
 
+  // #178: bump once when the active tab's turn finishes so the top-bar Changes
+  // button re-reads git exactly once per turn (no polling).
+  const [changesRefreshSeq, setChangesRefreshSeq] = useState(0);
+  const wasStreamingRef = useRef(false);
+  useEffect(() => {
+    if (wasStreamingRef.current && !isStreaming) setChangesRefreshSeq((n) => n + 1);
+    wasStreamingRef.current = isStreaming;
+  }, [isStreaming]);
+
   useEffect(() => {
     setStoppingTurns((prev) => {
       const running = prev.filter((id) => backgroundRuns.some((run) => run.turnId === id));
@@ -1965,6 +1974,24 @@ export function App() {
         onDeletePreset={handleDeleteWorkspacePreset}
         widgetsEnabled={workspaceWidgetsEnabled}
         onToggleWidgets={(enabled) => void applyWorkspaceWidgetsEnabled(enabled, workspace.cwd)}
+        changes={
+          workspace.cwd
+            ? {
+                sessionKey: activeSession?.sessionId || null,
+                refreshSeq: changesRefreshSeq,
+                canSendToHost,
+                canOpenFiles,
+                siblingSessions: sessions.filter((s) => s.sessionId !== activeSession?.sessionId),
+                reviewAgents: agents,
+                onFetchChangeset: handleFetchChangeset,
+                onSendToGemini: handleSendToGemini,
+                onStageReviewToTab: handleStageReviewToTab,
+                onStageReviewInNewTab: handleStageReviewInNewTab,
+                onCopyText: handleCopyText,
+                onOpenFile: handleOpenFile,
+              }
+            : undefined
+        }
       />
 
       <StatusStrip
@@ -2100,16 +2127,6 @@ export function App() {
         onResumeQueue={handleResumeQueue}
         hasMessages={transcript.length > 0}
         usage={activeSession?.usage ?? null}
-        sessionKey={activeSession?.sessionId || null}
-        canSendToHost={canSendToHost}
-        canOpenFiles={canOpenFiles}
-        siblingSessions={sessions.filter((s) => s.sessionId !== activeSession?.sessionId)}
-        onFetchChangeset={workspace.cwd ? handleFetchChangeset : undefined}
-        onSendToGemini={handleSendToGemini}
-        onStageReviewToTab={handleStageReviewToTab}
-        onStageReviewInNewTab={handleStageReviewInNewTab}
-        onCopyText={handleCopyText}
-        onOpenFile={handleOpenFile}
         widgetContext={activeSession?.sessionId ? widgetContextBySession[activeSession.sessionId] || null : null}
         onClearWidgetContext={handleClearWidgetContext}
       />

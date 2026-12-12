@@ -7,15 +7,11 @@ import type {
   AgentModel,
   ComposerDraft,
   EffortConfig,
-  GitChangeset,
   QueueState,
   QueuedPrompt,
-  ReviewSourceLink,
-  SessionRecord,
   SessionUsage,
   SlashCommand,
 } from '../types';
-import { ChangesDrawer } from './ChangesDrawer';
 import { AgentIcon, hasAgentIcon, ModelLabel } from './ProviderIcon';
 
 interface ComposerProps {
@@ -64,17 +60,6 @@ interface ComposerProps {
   onQueueUpdate?: (queueId: string, text: string) => Promise<boolean>;
   onQueueMove?: (queueId: string, direction: 'earlier' | 'later') => Promise<boolean>;
   onQueueRemove?: (queueId: string) => Promise<boolean>;
-  /** #106: workspace changes drawer props. */
-  sessionKey?: string | null;
-  canSendToHost?: boolean;
-  canOpenFiles?: boolean;
-  siblingSessions?: SessionRecord[];
-  onFetchChangeset?: () => Promise<GitChangeset>;
-  onSendToGemini?: (text: string) => void;
-  onStageReviewToTab?: (sessionId: string, prompt: string) => void;
-  onStageReviewInNewTab?: (agentId: string, prompt: string, source: ReviewSourceLink) => void;
-  onCopyText?: (text: string) => void;
-  onOpenFile?: (filePath: string) => void;
   /** #157: replaceable per-tab widget context; renders one chip in .composer-chips only (never in .composer-pills). */
   widgetContext?: string | null;
   /** #157: dismiss the widget context chip (clears the tab's context slot in App). */
@@ -250,16 +235,6 @@ export function Composer({
   onQueueUpdate,
   onQueueMove,
   onQueueRemove,
-  sessionKey = null,
-  canSendToHost = false,
-  canOpenFiles = false,
-  siblingSessions,
-  onFetchChangeset,
-  onSendToGemini,
-  onStageReviewToTab,
-  onStageReviewInNewTab,
-  onCopyText,
-  onOpenFile,
   widgetContext = null,
   onClearWidgetContext,
 }: ComposerProps) {
@@ -1206,21 +1181,6 @@ export function Composer({
             </button>
           </div>
 
-          {onFetchChangeset && (
-            <ChangesDrawer
-              sessionKey={sessionKey}
-              canSendToHost={canSendToHost}
-              canOpenFiles={canOpenFiles}
-              siblingSessions={siblingSessions}
-              reviewAgents={agents}
-              onFetchChangeset={onFetchChangeset}
-              onSendToGemini={onSendToGemini}
-              onStageReviewToTab={onStageReviewToTab}
-              onStageReviewInNewTab={onStageReviewInNewTab}
-              onCopyText={onCopyText}
-              onOpenFile={onOpenFile}
-            />
-          )}
 
           {isStreaming ? (
             <button

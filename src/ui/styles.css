@@ -3280,28 +3280,38 @@ button:disabled {
   margin-bottom: 6px;
 }
 
-/* #132: not positioned, so the drawer anchors to .composer-card instead of the ± button
-   (which sits beside Send and would push a right-aligned drawer off the left edge). */
+/* #132/#178: not positioned, so the drawer anchors to .topbar (position: relative)
+   and lines up with its right padding instead of hanging off the ± button. */
 .changes-drawer-anchor {
-  margin-left: auto;
+  flex: 0 0 auto;
 }
 
+/* #178: sits in the top bar beside History, so it reads like the other quiet
+   top-bar icon buttons until hovered or opened. */
 .changes-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 3px;
   min-width: 24px;
-  min-height: 24px;
-  padding: 0 5px;
-  border: 1px solid var(--border-card);
-  border-radius: 999px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
   background: transparent;
   color: var(--fg-3);
   font-size: 11px;
   font-weight: 500;
   flex: 0 0 auto;
   cursor: pointer;
+}
+
+.changes-pill-stat {
+  display: inline-flex;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
 
 .changes-pill:hover,
@@ -3324,9 +3334,9 @@ button:disabled {
 
 .changes-drawer {
   position: absolute;
-  right: -1px;
-  bottom: calc(100% + 8px);
-  width: min(380px, calc(100% + 2px));
+  right: 10px;
+  top: calc(100% + 6px);
+  width: min(380px, calc(100vw - 20px));
   max-height: min(420px, 60vh);
   display: flex;
   flex-direction: column;

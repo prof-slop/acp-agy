@@ -4,6 +4,7 @@ import { isDraftSessionId } from '../draftTab';
 import { sessionMetaLabel } from '../toolFormat';
 import { splitChipName } from '../truncate';
 import { RunsInbox } from './RunsInbox';
+import { ChangesDrawer, type ChangesDrawerProps } from './ChangesDrawer';
 import { dedupeRunsForOpenTabs } from '../runSets';
 import type { AgentDescriptor, BackgroundRun, RunActivity, RunSetSummary, SessionRecord, TabAttention, WorkspacePreset, WorkspaceState } from '../types';
 
@@ -58,6 +59,8 @@ interface TopBarProps {
   widgetsEnabled?: boolean;
   /** #157: toggle Generative UI widgets for the current workspace. */
   onToggleWidgets?: (enabled: boolean) => void;
+  /** #178: workspace Changes (±) button props; rendered just left of History when present. */
+  changes?: ChangesDrawerProps;
 }
 
 function basename(p: string): string {
@@ -494,6 +497,7 @@ export function TopBar({
   onDeletePreset,
   widgetsEnabled = false,
   onToggleWidgets,
+  changes,
 }: TopBarProps) {
   const [openMenu, setOpenMenu] = useState<'sessions' | 'workspace' | null>(null);
   const [historyQuery, setHistoryQuery] = useState('');
@@ -1110,6 +1114,7 @@ export function TopBar({
       </div>
 
       <div className="topbar-right">
+        {changes && <ChangesDrawer {...changes} />}
         <div className="popover-anchor">
           <button
             type="button"

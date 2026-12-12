@@ -26,6 +26,8 @@ export interface ChangesDrawerProps {
   onStageReviewInNewTab?: (agentId: string, prompt: string, source: ReviewSourceLink) => void;
   onCopyText?: (text: string) => void;
   onOpenFile?: (filePath: string) => void;
+  /** #178: bumped by App each time a turn finishes; each bump re-fetches once (0 = never fetched). */
+  refreshSeq?: number;
 }
 
 type ReviewTarget = { id: string; label: string; kind: 'gemini' | 'session' | 'agent' };
@@ -42,6 +44,7 @@ export const ChangesDrawer = memo(function ChangesDrawer({
   onStageReviewInNewTab,
   onCopyText,
   onOpenFile,
+  refreshSeq = 0,
 }: ChangesDrawerProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -122,6 +125,13 @@ export const ChangesDrawer = memo(function ChangesDrawer({
     }
   }, [onFetchChangeset]);
 
+  // #178: one quiet re-fetch per finished turn keeps the top-bar counts current
+  // without polling; mount (refreshSeq 0) still makes zero git calls.
+  useEffect(() => {
+    if (!refreshSeq) return;
+    void load();
+  }, [refreshSeq]);
+
   const handleToggle = useCallback(() => {
     const next = !isOpen;
     setIsOpen(next);
@@ -129,6 +139,8 @@ export const ChangesDrawer = memo(function ChangesDrawer({
       void load();
     }
   }, [isOpen, data, loading, load]);
+
+  const dirty = !!data?.isGitRepo && data.files.length > 0;
 
   const diffLines = useMemo(() => (isOpen && data?.patch ? parseDiffLines(data.patch) : []), [isOpen, data?.patch]);
   const diffCap = useMemo(
@@ -159,16 +171,23 @@ export const ChangesDrawer = memo(function ChangesDrawer({
       <button
         ref={triggerRef}
         type="button"
-        className={`changes-pill${isOpen ? ' is-open' : ''}`}
+        className={`changes-pill${isOpen ? ' is-open' : ''}${dirty ? ' is-dirty' : ''}`}
         aria-label="Workspace changes"
-        title="Workspace changes"
+        title={dirty ? `Workspace changes: ${data!.totalAdded} added, ${data!.totalRemoved} removed` : 'Workspace changes'}
         aria-expanded={isOpen}
         aria-haspopup="dialog"
         onClick={handleToggle}
       >
-        <span className="changes-pill-glyph" aria-hidden="true">±</span>
-        {data?.isGitRepo && data.files.length > 0 && (
-          <span className="changes-pill-count">{data.files.length}</span>
+        {dirty && (data!.totalAdded > 0 || data!.totalRemoved > 0) ? (
+          <span className="changes-pill-stat">
+            {data!.totalAdded > 0 && <span className="stat-add">+{data!.totalAdded}</span>}
+            {data!.totalRemoved > 0 && <span className="stat-del">−{data!.totalRemoved}</span>}
+          </span>
+        ) : (
+          <>
+            <span className="changes-pill-glyph" aria-hidden="true">±</span>
+            {dirty && <span className="changes-pill-count">{data!.files.length}</span>}
+          </>
         )}
       </button>
 

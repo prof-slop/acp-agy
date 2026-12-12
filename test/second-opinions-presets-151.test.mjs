@@ -341,7 +341,7 @@ test('staging a review creates a draft that only sends after the user presses Se
       truncated: false,
     };
     const prompt = 'Please review the captured diff:\n```diff\n+captured line\n```';
-    await app.getComposerProps().onStageReviewInNewTab('codex', prompt, link);
+    await app.getComponentProps('TopBar').changes.onStageReviewInNewTab('codex', prompt, link);
     app.render();
     await flushMicrotasks();
     app.render();
