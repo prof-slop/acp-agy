@@ -4,6 +4,10 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 
 ## [Unreleased]
 
+### Changed
+
+- Updated bundled Claude Agent ACP to 0.117.1, Codex ACP to 2.14.1 and the plugin's ACP SDK to 2.15.0. [#180](https://github.com/prof-slop/acp-agy/issues/180) (`5ef06eb`)
+
 ### Added
 
 - The pane has a **Chats | Gemini** switch at the left of the top bar. Chats keeps your own tabs; Gemini lists the agents Gemini delegated to in the current Antigravity conversation, with a dot that pulses while any run, the agent count and an amber count of agents waiting on you. In Gemini, a row of chips labelled by job title with a small agent icon (plus an **All** list with each agent's live step and elapsed time) picks the agent to watch; its transcript shows live under a "✦ From Gemini" header, with a **Following live** toggle that jumps to the agent that starts or needs you. The composer steers the selected agent (or follows up once it finished), **Clear done** hides finished agents (they stay in History), and panes 540px or wider show the list as a left column. The empty Chats screen's Recent sessions list only shows sessions you started. Sessions now carry a stable `origin` (user or gemini), and live steps stream in as `turn/step` events. [#179](https://github.com/prof-slop/acp-agy/issues/179) (`52ac253`, `d89447f`, `b9d7b38`, `194c579`)
