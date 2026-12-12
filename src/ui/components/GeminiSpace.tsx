@@ -104,6 +104,8 @@ export function AgentRail({ rows, agents, selectedId, onSelect, listOpen, onTogg
         <div className="gs-chips" role="tablist" aria-label="Gemini agents">
           {rows.map((row) => {
             const selected = row.sessionId === selectedId;
+            const name = agentName(agents, row.agentId);
+            const full = `${name} · ${row.title} · ${row.step}`;
             return (
               <button
                 key={row.sessionId}
@@ -111,11 +113,15 @@ export function AgentRail({ rows, agents, selectedId, onSelect, listOpen, onTogg
                 role="tab"
                 aria-selected={selected}
                 className={`gs-chip${selected ? ' on' : ''}${row.status === 'waiting' ? ' waiting' : ''}`}
+                title={full}
+                aria-label={full}
                 onClick={() => onSelect(row.sessionId)}
               >
                 <StatusDot status={row.status} />
-                {agentName(agents, row.agentId)}
-                {selected && <span className="gs-chip-title"> · {row.title}</span>}
+                <span className="gs-chip-avatar" aria-hidden="true">
+                  {hasAgentIcon(row.agentId) ? <AgentIcon agentId={row.agentId} label={name} /> : name.charAt(0).toUpperCase()}
+                </span>
+                <span className="gs-chip-title">{row.title}</span>
               </button>
             );
           })}

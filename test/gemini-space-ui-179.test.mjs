@@ -149,8 +149,14 @@ test('agent rail: chips with status dots, selected chip shows its title, All ope
     let tree = h.getTree();
     const chips = comp(h, (n) => hasClass(n, 'gs-chip'));
     assert.equal(chips.length, 3);
-    assert.match(textIn(chips[1]), /Codex · Title g1/);
-    assert.doesNotMatch(textIn(chips[0]), /Title g2/, 'only the selected chip shows its title');
+    assert.match(textIn(chips[1]), /Title g1/, 'chip label is the job title');
+    assert.doesNotMatch(textIn(chips[1]), /Codex/, 'chip label no longer repeats the agent name');
+    assert.match(textIn(chips[0]), /Title g2/, 'unselected chips show their title too');
+    assert.equal(chips[1].props.title, 'Codex · Title g1 · Running tests');
+    assert.equal(chips[1].props['aria-label'], 'Codex · Title g1 · Running tests');
+    assert.match(chips[0].props['aria-label'], /^Codex · Title g2 · Needs approval/);
+    assert.equal(findIn(expand(chips[1]), (n) => hasClass(n, 'gs-chip-title')).length, 1);
+    assert.equal(findIn(expand(chips[1]), (n) => hasClass(n, 'gs-chip-avatar')).length, 1, 'small agent icon / initial');
     assert.ok(chips[0].props.className.includes('waiting'));
     chips[2].props.onClick();
     assert.deepEqual(calls.select, ['g3']);
@@ -472,5 +478,7 @@ test('Gemini space CSS: list column 210px, chip fade, hidden strip, transparent 
   assert.match(css, /\.topbar-left\.is-gemini > \.tab-strip,/);
   assert.match(css, /\.gs-body, \.gs-view, \.gs-content \{ display: contents; \}/);
   assert.match(css, /\.gs-follow\.on \{[^}]*var\(--accent\)/);
+  assert.match(css, /\.gs-chip-title \{[^}]*max-width: 14ch;[^}]*text-overflow: ellipsis;/);
+  assert.match(css, /\.gs-chip\.on \.gs-chip-title \{[^}]*max-width: 26ch;/);
   assert.match(css, /\.gs-row-step\.warn \{ color: var\(--warning\); \}/);
 });
