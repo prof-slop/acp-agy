@@ -159,7 +159,7 @@ export function shouldWideLayout(paneWidth: number): boolean {
 }
 
 export function isFinishedStatus(status: AgentStatus): boolean {
-  return status === 'done' || status === 'failed' || status === 'stopped';
+  return status !== 'running' && status !== 'waiting';
 }
 
 /** Aggregate state shown by the dot on the Chats | Gemini switch. */

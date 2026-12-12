@@ -21,6 +21,39 @@ interface RowsProps {
   agents: AgentDescriptor[];
   selectedId: string | null;
   onSelect: (sessionId: string) => void;
+  onCloseAgent: (sessionId: string) => void;
+}
+
+function AgentButton({
+  row, kind, onCloseAgent, children, ...props
+}: React.ButtonHTMLAttributes<HTMLButtonElement> & {
+  row: AgentRow;
+  kind: 'chip' | 'row';
+  onCloseAgent: RowsProps['onCloseAgent'];
+}) {
+  const closeable = isFinishedStatus(row.status);
+  const close = () => onCloseAgent(row.sessionId);
+  return (
+    <div className={`gs-${kind}-wrap${closeable ? ' closeable' : ''}`}>
+      <button
+        type="button"
+        {...props}
+        onKeyDown={(event) => {
+          if (closeable && event.key === 'Delete') {
+            event.preventDefault();
+            close();
+          }
+        }}
+      >
+        {children}
+      </button>
+      {closeable && (
+        <button type="button" className={`gs-${kind}-close`} aria-label={`Close ${row.title}`} title="Close agent" onClick={close}>
+          ×
+        </button>
+      )}
+    </div>
+  );
 }
 
 function AgentRowItem({
@@ -28,16 +61,20 @@ function AgentRowItem({
   agents,
   selected,
   onSelect,
+  onCloseAgent,
 }: {
   row: AgentRow;
   agents: AgentDescriptor[];
   selected: boolean;
   onSelect: (sessionId: string) => void;
+  onCloseAgent: RowsProps['onCloseAgent'];
 }) {
   const name = agentName(agents, row.agentId);
   return (
-    <button
-      type="button"
+    <AgentButton
+      kind="row"
+      row={row}
+      onCloseAgent={onCloseAgent}
       className={`gs-row${selected ? ' on' : ''}`}
       aria-current={selected ? 'true' : undefined}
       onClick={() => onSelect(row.sessionId)}
@@ -51,7 +88,7 @@ function AgentRowItem({
         <span className={`gs-row-step${row.status === 'waiting' ? ' warn' : ''}`}>{row.step}</span>
       </span>
       <span className="gs-row-time">{formatElapsed(row.elapsedMs)}</span>
-    </button>
+    </AgentButton>
   );
 }
 
@@ -61,6 +98,7 @@ export function AgentList({
   agents,
   selectedId,
   onSelect,
+  onCloseAgent,
   onClearDone,
 }: RowsProps & { onClearDone: () => void }) {
   const summary = spaceSummary(rows);
@@ -84,6 +122,7 @@ export function AgentList({
           agents={agents}
           selected={row.sessionId === selectedId}
           onSelect={onSelect}
+          onCloseAgent={onCloseAgent}
         />
       ))}
     </div>
@@ -97,7 +136,7 @@ interface RailProps extends RowsProps {
 }
 
 /** Narrow layout: one row of chips plus an "All" button that opens the overlay list over the transcript. */
-export function AgentRail({ rows, agents, selectedId, onSelect, listOpen, onToggleList, onClearDone }: RailProps) {
+export function AgentRail({ rows, agents, selectedId, onSelect, onCloseAgent, listOpen, onToggleList, onClearDone }: RailProps) {
   return (
     <>
       <div className="gs-rail">
@@ -107,9 +146,11 @@ export function AgentRail({ rows, agents, selectedId, onSelect, listOpen, onTogg
             const name = agentName(agents, row.agentId);
             const full = `${name} · ${row.title} · ${row.step}`;
             return (
-              <button
+              <AgentButton
                 key={row.sessionId}
-                type="button"
+                kind="chip"
+                row={row}
+                onCloseAgent={onCloseAgent}
                 role="tab"
                 aria-selected={selected}
                 className={`gs-chip${selected ? ' on' : ''}${row.status === 'waiting' ? ' waiting' : ''}`}
@@ -122,7 +163,7 @@ export function AgentRail({ rows, agents, selectedId, onSelect, listOpen, onTogg
                   {hasAgentIcon(row.agentId) ? <AgentIcon agentId={row.agentId} label={name} /> : name.charAt(0).toUpperCase()}
                 </span>
                 <span className="gs-chip-title">{row.title}</span>
-              </button>
+              </AgentButton>
             );
           })}
         </div>
@@ -144,6 +185,7 @@ export function AgentRail({ rows, agents, selectedId, onSelect, listOpen, onTogg
             agents={agents}
             selectedId={selectedId}
             onSelect={onSelect}
+            onCloseAgent={onCloseAgent}
             onClearDone={onClearDone}
           />
         </div>
@@ -190,18 +232,14 @@ export function GeminiEmpty() {
   );
 }
 
-interface GeminiSpaceProps {
+interface GeminiSpaceProps extends RowsProps {
   /** True while the Gemini space is showing; false renders the children untouched (Chats). */
   active: boolean;
-  rows: AgentRow[];
-  agents: AgentDescriptor[];
-  selectedId: string | null;
   follow: boolean;
   /** Pane is wide enough for the list column instead of the rail + overlay. */
   wide: boolean;
   listOpen: boolean;
   onToggleList: () => void;
-  onSelect: (sessionId: string) => void;
   onToggleFollow: () => void;
   onClearDone: () => void;
   /** Transcript, banners and composer; kept mounted in the same place in both spaces. */
@@ -222,32 +260,27 @@ export function GeminiSpace({
   listOpen,
   onToggleList,
   onSelect,
+  onCloseAgent,
   onToggleFollow,
   onClearDone,
   children,
 }: GeminiSpaceProps) {
   const selected = active ? rows.find((r) => r.sessionId === selectedId) || null : null;
   const empty = active && rows.length === 0;
-  const pick = (id: string) => {
-    onSelect(id);
-  };
+  const listProps = { rows, agents, selectedId, onSelect, onCloseAgent, onClearDone };
   return (
     <div className={`gs-body${active ? ' is-active' : ''}${active && wide ? ' is-wide' : ''}`}>
       {active && wide && !empty && (
         <div className="gs-side">
-          <AgentList rows={rows} agents={agents} selectedId={selectedId} onSelect={pick} onClearDone={onClearDone} />
+          <AgentList {...listProps} />
         </div>
       )}
       <div className="gs-view">
         {active && !wide && !empty && (
           <AgentRail
-            rows={rows}
-            agents={agents}
-            selectedId={selectedId}
-            onSelect={pick}
+            {...listProps}
             listOpen={listOpen}
             onToggleList={onToggleList}
-            onClearDone={onClearDone}
           />
         )}
         {selected ? <LiveHeader row={selected} agents={agents} follow={follow} onToggleFollow={onToggleFollow} /> : null}

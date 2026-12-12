@@ -15,6 +15,11 @@ async function load() {
 }
 const G = await load();
 
+test('only non-live agents can be dismissed (#181)', () => {
+  for (const status of ['done', 'failed', 'stopped', 'idle']) assert.equal(G.isFinishedStatus(status), true, status);
+  for (const status of ['running', 'waiting']) assert.equal(G.isFinishedStatus(status), false, status);
+});
+
 const S = (id, extra = {}) => ({
   sessionId: id, agentId: 'mock', title: id, createdAt: 100, lastSource: 'user', ...extra,
 });

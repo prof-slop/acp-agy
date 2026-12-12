@@ -17,6 +17,7 @@ import type { KeptTabs } from './keptTabs';
 import { addClosedTab, loadClosedTabs, reopenClosedTab, saveClosedTabs } from './closedTabs';
 import {
   buildAgentRows,
+  type AgentRow,
   isFinishedStatus,
   nextFollowTarget,
   selectChatSessions,
@@ -1989,12 +1990,24 @@ export function App() {
     if (activeSessionRef.current?.sessionId !== sessionId) void handleSelectSession(sessionId, { focusComposer: false });
   };
 
-  const handleClearDoneAgents = () => {
-    const ids = geminiRows.filter((r) => isFinishedStatus(r.status)).map((r) => r.sessionId);
+  const dismissAgents = (ids: string[]) => {
     if (ids.length === 0) return;
+    const remembered = lastIdBySpaceRef.current.gemini;
+    if (remembered && ids.includes(remembered)) lastIdBySpaceRef.current.gemini = null;
     const next = addClearedAgents(clearedIds, ids);
     setClearedState({ key: convKey, ids: next });
     saveClearedAgents(convKey, next);
+    if (ids.length === geminiRows.length) setGeminiListOpen(false);
+  };
+
+  const canDismiss = (row: AgentRow) => isFinishedStatus(row.status) && !liveSessionIds.has(row.sessionId);
+  const handleCloseAgent = (sessionId: string) => {
+    const row = geminiRows.find((r) => r.sessionId === sessionId);
+    if (row && canDismiss(row)) dismissAgents([sessionId]);
+  };
+
+  const handleClearDoneAgents = () => {
+    dismissAgents(geminiRows.filter(canDismiss).map((r) => r.sessionId));
     setGeminiListOpen(false);
   };
 
@@ -2262,6 +2275,7 @@ export function App() {
         onSelect={handlePickAgent}
         onToggleFollow={() => setFollow((on) => !on)}
         onClearDone={handleClearDoneAgents}
+        onCloseAgent={handleCloseAgent}
       >
       <Transcript
         items={transcript}

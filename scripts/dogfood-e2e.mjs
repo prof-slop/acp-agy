@@ -891,6 +891,48 @@ async function checkDraftTabLifecycle(appFrame) {
   log('  ok: draft is local until the first prompt, closes without confirmation, then persists');
 }
 
+async function checkGeminiClose(page, url) {
+  // Present an existing mock session as a legacy delegation without a last turn.
+  await page.route('**/api/tools/call', async (route) => {
+    const { name } = route.request().postDataJSON();
+    if (!['acp_bootstrap', 'acp_session_open'].includes(name)) return route.continue();
+    const response = await route.fetch();
+    const json = await response.json();
+    const data = json.structuredContent;
+    const session = data.sessions?.[0] ?? data.session;
+    Object.assign(session, { origin: 'gemini', lastTurn: null, title: 'Check a long delegated task title for clipping' });
+    if (data.sessions) data.activeSession = null;
+    await route.fulfill({ response, json });
+  });
+  await page.setViewportSize({ width: 1800, height: 800 });
+  await page.goto(url);
+  const frame = await findAppFrame(page);
+  await frame.locator('.space-switch-btn').filter({ hasText: 'Gemini' }).click();
+  for (const theme of ['dark', 'light']) {
+    if (await page.locator('html').getAttribute('data-theme') !== theme) await page.click('#theme-toggle');
+    for (const width of [360, 420, 560, 1280]) {
+      await page.locator('#pane-wrap').evaluate((el, w) => {
+        el.style.transition = 'none';
+        el.style.width = `${w}px`;
+      }, width);
+      const narrow = width < 540;
+      const close = frame.locator(narrow ? '.gs-chip-close' : '.gs-side .gs-row-close');
+      await close.click({ trial: true, timeout: 5000 });
+      if (narrow) {
+        await frame.click('.gs-all');
+        await frame.locator('.gs-overlay .gs-row-close').click({ trial: true });
+        await frame.click('.gs-all');
+      }
+      ok(await frame.evaluate(() => [...document.querySelectorAll('.gs-chip-title, .gs-row-time')].every((label) =>
+        label.getBoundingClientRect().right <= label.closest('button').nextElementSibling.getBoundingClientRect().left
+      )), `close overlaps text at ${width}px (${theme})`);
+    }
+  }
+  await frame.click('.gs-side .gs-row-close');
+  await frame.locator('.gs-empty').waitFor({ timeout: 5000 });
+  log('Gemini close checked in both themes at 360, 420, 560 and 1280px');
+}
+
 async function main() {
   if (!existsSync(path.join(PLUGIN_ROOT, 'src', 'ui', 'sessionEventReducer.ts'))) {
     // Sanity guard: the script must run from the repo checkout.
@@ -933,6 +975,7 @@ async function main() {
     await checkToolBurstAutoFollow(appFrame);
     await checkDraftTabLifecycle(appFrame);
     await checkElicitationForm(appFrame);
+    await checkGeminiClose(page, host.url);
 
     log('all dogfood E2E checks passed');
   } finally {

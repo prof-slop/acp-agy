@@ -190,6 +190,25 @@ test('agent rail: chips with status dots, selected chip shows its title, All ope
   }
 });
 
+test('rail, overlay and sidebar close only non-live agents without selecting (#181)', async () => {
+  const closed = [];
+  const inactive = ['idle', 'failed', 'stopped', 'done'];
+  const rows = ['running', 'waiting', ...inactive].map((s) => row(s, s));
+  const { h, calls } = await mountSpace({ rows, listOpen: true, onCloseAgent: (id) => closed.push(id) });
+  try {
+    for (const [wide, kind] of [[false, 'chip'], [false, 'row'], [true, 'row']]) {
+      h.render({ wide });
+      const buttons = comp(h, (n) => hasClass(n, `gs-${kind}-close`));
+      assert.deepEqual(buttons.map((b) => b.props['aria-label']), inactive.map((s) => `Close Title ${s}`));
+      buttons[0].props.onClick();
+      const items = comp(h, (n) => hasClass(n, `gs-${kind}`));
+      for (const item of items.slice(0, 3)) item.props.onKeyDown?.({ key: 'Delete', preventDefault() {} });
+      assert.deepEqual(closed.splice(0), ['idle', 'idle']);
+      assert.deepEqual(calls.select, []);
+    }
+  } finally { h.cleanup(); }
+});
+
 test('agent list header counts agents and running, and Clear done is offered only with finished agents (#179)', async () => {
   const { h, calls } = await mountSpace({ listOpen: true });
   try {
@@ -377,6 +396,55 @@ test('App: follow moves to a waiting agent and picks the next running one when t
   } finally {
     t.close();
   }
+});
+
+test('App: close persists, preserves History and selection, then advances or empties (#181)', async () => {
+  const t = await mountApp({ sessions: [g1, g2, g3] });
+  const view = () => space(t.app);
+  const bar = () => t.app.getComponentProps('TopBar');
+  const saved = () => JSON.parse(t.storage.getItem('acp-agy:geminiCleared:conv-1'));
+  try {
+    bar().onSpaceChange('gemini');
+    await t.settle();
+    view().onSelect('g2');
+    await t.settle();
+    view().onCloseAgent('g3');
+    await t.settle();
+    assert.deepEqual(saved(), ['g3']);
+    assert.equal(view().selectedId, 'g2');
+    assert.equal(view().follow, false);
+    assert.ok(bar().sessions.some((s) => s.sessionId === 'g3'));
+    view().onCloseAgent('g2');
+    await t.settle();
+    assert.equal(view().selectedId, 'g1');
+    view().onCloseAgent('g1');
+    await t.settle();
+    assert.deepEqual(view().rows, []);
+    assert.equal(view().selectedId, null);
+    bar().onSelectSession('g3');
+    await t.settle();
+    assert.equal(view().selectedId, 'g3');
+    assert.ok(!saved().includes('g3'));
+    t.pushPoll({ seq: 2, events: [], backgroundRuns: [run('g1')], pendingPermissions: [perm('g2')] });
+    await t.settle();
+    assert.equal(view().rows.length, 3);
+    for (const id of ['g1', 'g2']) {
+      view().onCloseAgent(id);
+      await t.settle();
+      assert.ok(!saved()?.length);
+    }
+  } finally { t.close(); }
+});
+
+test('App: Clear done includes idle agents but preserves live agents (#181)', async () => {
+  const t = await mountApp({ sessions: [g1, g2, g3], backgroundRuns: [run('g1')], pendingPermissions: [perm('g3')] });
+  try {
+    t.app.getComponentProps('TopBar').onSpaceChange('gemini');
+    await t.settle();
+    space(t.app).onClearDone();
+    await t.settle();
+    assert.deepEqual(space(t.app).rows.map((r) => r.status), ['waiting', 'running']);
+  } finally { t.close(); }
 });
 
 test('App: Clear done hides finished agents for this conversation and persists it (#179)', async () => {
