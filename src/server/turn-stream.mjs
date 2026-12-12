@@ -4,6 +4,7 @@
 // `session/load` replay suppression window (#33), live plan cards (#75),
 // usage normalization (#76), and agent-provided titles (#71).
 import { randomUUID } from 'node:crypto';
+import { createStepReporter, describeToolStep } from './run-step.mjs';
 import path from 'node:path';
 import { extractSessionMeta } from './acp-connection.mjs';
 import { computeUnifiedDiff } from './fs-terminal.mjs';
@@ -105,6 +106,8 @@ export function createTurnStream({
     Number.isFinite(Number(backgroundIdleMs)) && Number(backgroundIdleMs) > 0
       ? Number(backgroundIdleMs)
       : 4000;
+
+  const stepReporter = createStepReporter({ eventBus });
 
   function updateTranscriptItem(sessionId, item, opts = {}) {
     sessionStore.appendItem(sessionId, item, opts);
@@ -455,6 +458,7 @@ export function createTurnStream({
           durationMs,
           streaming: true,
         });
+        if (!isBackground) stepReporter.set(stream, 'Thinking');
         handled = true;
       }
     } else if (kind === 'agent_message_chunk') {
@@ -496,6 +500,7 @@ export function createTurnStream({
           streaming: true,
         });
         stream.notifyProgress?.(`Streaming response (${stream.responseText.length} chars)`);
+        if (!isBackground) stepReporter.set(stream, 'Writing reply');
         handled = true;
       }
     } else {
@@ -565,6 +570,9 @@ export function createTurnStream({
       stream.tools.set(toolCallId, existing);
       updateTranscriptItem(localSessionId, { ...existing }, { touchIndex: false });
       stream.notifyProgress?.(`${existing.title} (${existing.status})`);
+      if (!isBackground) {
+        stepReporter.set(stream, describeToolStep(existing, sessionStore.get(localSessionId)?.cwd));
+      }
       handled = true;
     }
 
@@ -677,5 +685,7 @@ export function createTurnStream({
     handleSessionUpdate,
     handleFileWritten,
     recordWidget,
+    setRunStep: stepReporter.set,
+    flushRunStep: stepReporter.flush,
   };
 }

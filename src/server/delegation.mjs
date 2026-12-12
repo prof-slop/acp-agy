@@ -109,6 +109,7 @@ export function createDelegation(ctx) {
       acceptingUpdates: false,
       error: null,
       headlessBlockedReason: null,
+      step: null, // #179: live label for BackgroundRun.step
       progressListeners: new Set(),
       donePromise,
       resolveDone,
@@ -142,6 +143,7 @@ export function createDelegation(ctx) {
       // `backgroundRuns` payload from bootstrap/poll.
       cwd: session.cwd,
       conversationId: session.conversationId || null,
+      step: null,
     });
 
     const promptBlocks = [{ type: 'text', text }];
@@ -254,6 +256,17 @@ export function createDelegation(ctx) {
         turn.pendingPermission = null;
         turnJournal.writeTerminal(turn, turn.status);
         activeTurns.delete(session.sessionId);
+        ctx.flushRunStep?.(turn);
+        // #179: summary of the finished turn, kept on the record for the Gemini space.
+        const finishedSession = sessionStore.update(session.sessionId, {
+          lastTurn: {
+            status: turn.status === 'completed' ? 'done' : turn.status === 'cancelled' ? 'cancelled' : 'failed',
+            startedAt: turn.startedAt,
+            endedAt: Date.now(),
+            filesEdited: turn.touchedFiles.size,
+          },
+        });
+        if (finishedSession) eventBus.push('session/updated', { session: finishedSession });
         touchConnectionActivity(resolveConnectionKey(session.agentId, session));
         const result = buildTurnResult(turn);
         lastTurnResults.set(session.sessionId, result);
@@ -534,6 +547,7 @@ export function createDelegation(ctx) {
         worktreeRepoRoot: wt.repoRoot,
         ...(batchId ? { batchId } : {}),
         lastSource: 'gemini',
+        origin: 'gemini',
       });
       if (!focusedSessionId) {
         ctx.setFocusedSessionId(callerConversationId, session.sessionId);
@@ -609,6 +623,7 @@ export function createDelegation(ctx) {
         persistPrefs: false,
         deferBind: true,
         callerConversationId,
+        origin: 'gemini',
       });
       session = created.session;
     }

@@ -366,6 +366,7 @@ export function createAcpHub({
         startedAt: turn.startedAt,
         cwd: runCwd,
         conversationId: runConversationId,
+        step: turn.step ?? null,
       });
     }
     return out;

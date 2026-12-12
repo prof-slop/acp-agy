@@ -650,6 +650,30 @@ export function createWorkspaceStore(
   };
 }
 
+// #179: `origin` is set once at creation; legacy records derive it from lastSource.
+function normalizeOrigin(value) {
+  return value === 'gemini' || value === 'user' ? value : null;
+}
+
+function normalizeLastTurn(value) {
+  if (!value || typeof value !== 'object') return null;
+  if (!['done', 'failed', 'cancelled'].includes(value.status)) return null;
+  const num = (n) => (Number.isFinite(Number(n)) ? Number(n) : 0);
+  return {
+    status: value.status,
+    startedAt: num(value.startedAt),
+    endedAt: num(value.endedAt),
+    filesEdited: Math.max(0, Math.floor(num(value.filesEdited))),
+  };
+}
+
+function normalizeSessionRecord(record) {
+  const origin = normalizeOrigin(record.origin) || (record.lastSource === 'gemini' ? 'gemini' : 'user');
+  const lastTurn = normalizeLastTurn(record.lastTurn);
+  if (record.origin === origin && record.lastTurn === lastTurn) return record;
+  return { ...record, origin, lastTurn };
+}
+
 export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } = {}) {
   const indexPath = path.join(dataDir, 'sessions.json');
   const transcriptsDir = path.join(dataDir, 'transcripts');
@@ -672,7 +696,9 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
     const parsed = readJsonSafe(indexPath, null, onDiskRead);
     cachedIndexSig = sig;
     cachedIndex = parsed && Array.isArray(parsed.sessions)
-      ? parsed.sessions.filter((s) => s && typeof s === 'object' && typeof s.sessionId === 'string')
+      ? parsed.sessions
+          .filter((s) => s && typeof s === 'object' && typeof s.sessionId === 'string')
+          .map(normalizeSessionRecord)
       : [];
     return cachedIndex;
   }
@@ -766,6 +792,8 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
       updatedAt: now,
       ...(normalizeNonEmpty(input.source) ? { source: normalizeNonEmpty(input.source) } : {}),
       lastSource: normalizeNonEmpty(input.lastSource) || 'user',
+      origin: normalizeOrigin(input.origin) || (normalizeNonEmpty(input.lastSource) === 'gemini' ? 'gemini' : 'user'),
+      lastTurn: normalizeLastTurn(input.lastTurn),
     };
     const all = loadIndex().filter((s) => s.sessionId !== session.sessionId);
     all.unshift(session);
@@ -836,6 +864,9 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
         ? (patch.bindDeferred ? { bindDeferred: true } : { bindDeferred: undefined })
         : (current.bindDeferred ? { bindDeferred: true } : {})),
       lastSource: patch.lastSource !== undefined ? (normalizeNonEmpty(patch.lastSource) || current.lastSource) : current.lastSource,
+      // #179: origin is stable; only an explicit patch changes it.
+      origin: normalizeOrigin(patch.origin) || normalizeOrigin(current.origin) || (current.lastSource === 'gemini' ? 'gemini' : 'user'),
+      lastTurn: patch.lastTurn !== undefined ? normalizeLastTurn(patch.lastTurn) : normalizeLastTurn(current.lastTurn),
       updatedAt: Date.now(),
     };
     all[idx] = next;

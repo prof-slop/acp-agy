@@ -548,6 +548,7 @@ export function createSessionConfig(ctx) {
     deferBind = false,
     callerConversationId = null,
     reviewSource = null,
+    origin = null,
   } = {}) {
     const prefs = prefsStore.load();
     // #126: resolve against the calling conversation's workspace.
@@ -571,6 +572,7 @@ export function createSessionConfig(ctx) {
         ? { isolateProcess: true }
         : {}),
       ...(deferBind ? { bindDeferred: true } : {}),
+      ...(origin ? { origin } : {}),
     });
 
     if (persistPrefs) {
