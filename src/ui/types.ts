@@ -147,6 +147,15 @@ export interface SessionRecord {
   source?: 'headless' | string;
   resumeCommand?: string | null;
   lastSource: 'user' | 'gemini' | string;
+  /** #179: who created the session; 'gemini' sessions live in the Gemini space. */
+  origin?: 'user' | 'gemini';
+  /** #179: outcome summary of the most recent finished turn. */
+  lastTurn?: {
+    status: 'done' | 'failed' | 'cancelled';
+    startedAt: number;
+    endedAt: number;
+    filesEdited: number;
+  } | null;
 }
 
 /** #75: one step of an ACP `plan` checklist. */
@@ -270,6 +279,8 @@ export interface BackgroundRun {
   cwd?: string | null;
   /** #92: Antigravity conversation the running turn belongs to. */
   conversationId?: string | null;
+  /** #179: short live label from the server, e.g. "Running npm test". */
+  step?: string | null;
 }
 
 /** #100: unseen outcome on an inactive tab; cleared when the tab is focused. */
