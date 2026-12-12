@@ -58,6 +58,8 @@ Built on `@agentclientprotocol/sdk`, the plugin connects to:
 
 ### Working with Gemini
 
+Below 640px, Chats tabs get a separate row. Switching spaces closes the top-bar menus. The Gemini dot prioritizes waiting, running, then failed agents. Press Escape to dismiss **All**; the list also closes when you widen the pane or leave Gemini. **Send for review** offers only other user chats as existing targets.
+
 Hover over any assistant reply in the pane to send it to Gemini ("Send to Gemini"), attach it to your next Gemini prompt ("Attach"), or copy it ("Copy"). Hover over one of your own prompts to see how long ago you sent it (full date and time in the tooltip) and copy it ("Copy"). The actions stay visible as you move the pointer from the message to the buttons below it.
 
 Going the other way, the server exposes `open_acp`, `acp_list_agents`, `acp_delegate`, `acp_wait`, and `acp_read_session` so Gemini can consult or delegate edits to an ACP agent while output streams live in the side pane (`✦ Delegated by Gemini`). Each `acp_delegate` call without a `sessionId` starts its own session; pass a `sessionId` to continue one.
