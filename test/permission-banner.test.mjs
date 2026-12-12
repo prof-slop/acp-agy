@@ -47,7 +47,7 @@ test('PermissionBanner wires onJumpToSession and drops inline styles (#21)', () 
   assert.match(src, /onJumpToSession/);
   assert.doesNotMatch(src, /style=\{\{/);
   const app = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
-  assert.match(app, /onJumpToSession=\{handleSelectSession\}/);
+  assert.match(app, /onJumpToSession=\{openSession\}/);
 });
 
 test('describePermissionDetail pulls the command and cwd out of JSON tool input (#95)', async () => {

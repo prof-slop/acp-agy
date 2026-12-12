@@ -276,7 +276,7 @@ test('reduceEventBatch adopts a session/created tab when none is active and stre
   const { reduceEventBatch } = await loadReducerModule();
   const created = {
     sessionId: 's_new', acpSessionId: 'acp-9', agentId: 'mock', cwd: '/tmp/ws', conversationId: null,
-    title: 'Delegated tab', modelId: null, modeId: 'ask', createdAt: 9, updatedAt: 9, lastSource: 'gemini', usage: null,
+    title: 'Pane tab', modelId: null, modeId: 'ask', createdAt: 9, updatedAt: 9, lastSource: 'user', origin: 'user', usage: null,
   };
   const state = baseState({ sessions: [], activeSession: null });
 

@@ -4,6 +4,7 @@ import { useApp, useHostStyles } from '@modelcontextprotocol/ext-apps/react';
 import { ResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { TopBar, selectVisibleTabs, type TabCloseOptions } from './components/TopBar';
 import { StatusStrip } from './components/StatusStrip';
+import { GeminiSpace } from './components/GeminiSpace';
 import { Transcript } from './components/Transcript';
 import { PermissionBanner } from './components/PermissionBanner';
 import { ElicitationBanner } from './components/ElicitationBanner';
@@ -14,6 +15,25 @@ import { reduceEventBatch } from './sessionEventReducer';
 import { forgetKeptTab, keptTabScope, sessionInScope, trackKeptTabs } from './keptTabs';
 import type { KeptTabs } from './keptTabs';
 import { addClosedTab, loadClosedTabs, reopenClosedTab, saveClosedTabs } from './closedTabs';
+import {
+  buildAgentRows,
+  isFinishedStatus,
+  nextFollowTarget,
+  selectChatSessions,
+  selectGeminiSessions,
+  sessionOrigin,
+  shouldWideLayout,
+  spaceSummary,
+} from './geminiSpace';
+import {
+  addClearedAgents,
+  loadClearedAgents,
+  loadSpace,
+  restoreClearedAgent,
+  saveClearedAgents,
+  saveSpace,
+} from './geminiSpacePrefs';
+import type { Space } from './geminiSpacePrefs';
 import type { EventBatchState } from './sessionEventReducer';
 import { normalizeModelId } from './modelSpec';
 export { formatAgentErrorBanner } from './agentErrors';
@@ -133,10 +153,6 @@ export function App() {
   const selectSeqRef = useRef(0);
   const creatingSessionRef = useRef(false);
   const activeSessionRef = useRef<SessionRecord | null>(null);
-  // #92: the session a just-sent prompt is opening. Its background run must
-  // never flash a status-strip banner during the acp_prompt_send ->
-  // acp_session_open handoff (the pane has no active session yet).
-  const pendingOpenSessionIdRef = useRef<string | null>(null);
   const transcriptCacheRef = useRef<Record<string, TranscriptItem[]>>({});
   const isStreamingRef = useRef(false);
   const agentsRef = useRef<AgentDescriptor[]>([]);
@@ -243,6 +259,25 @@ export function App() {
 
   const pendingInitRef = useRef<{ cwd?: string | null; agent?: string | null; sessionId?: string | null }>({});
 
+  // #179: Chats | Gemini space, remembered per Antigravity conversation like other UI prefs.
+  const convKey = workspace.conversationId ?? null;
+  const storedSpace = useMemo(() => loadSpace(convKey), [convKey]);
+  const storedCleared = useMemo(() => loadClearedAgents(convKey), [convKey]);
+  const [spaceState, setSpaceState] = useState<{ key: string | null; space: Space } | null>(null);
+  const [clearedState, setClearedState] = useState<{ key: string | null; ids: string[] } | null>(null);
+  const space: Space = spaceState && spaceState.key === convKey ? spaceState.space : storedSpace;
+  const clearedIds = clearedState && clearedState.key === convKey ? clearedState.ids : storedCleared;
+  const [follow, setFollow] = useState(true);
+  const [geminiListOpen, setGeminiListOpen] = useState(false);
+  const [, setClockTick] = useState(0);
+  const [shellEl, setShellEl] = useState<HTMLElement | null>(null);
+  const [paneWidth, setPaneWidth] = useState(0);
+  const lastIdBySpaceRef = useRef<{ chats: string | null; gemini: string | null }>({ chats: null, gemini: null });
+  const applySpace = useCallback((key: string | null, next: Space) => {
+    setSpaceState({ key, space: next });
+    saveSpace(key, next);
+  }, []);
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2200);
@@ -347,6 +382,7 @@ export function App() {
     agents: agentsRef.current,
     isStreaming: isStreamingRef.current,
     ownerConversationId: ownerConversationIdRef.current,
+    backgroundRuns,
   };
 
   useEffect(() => {
@@ -509,6 +545,11 @@ export function App() {
           activeSessionRef.current = opened.session;
           setActiveSession(opened.session);
           setTranscript(opened.transcript || []);
+          // #179: explicitly opening a delegated session shows it in the Gemini space.
+          if (opened.session && sessionOrigin(opened.session) === 'gemini') {
+            applySpace(data.workspace.conversationId ?? null, 'gemini');
+            setFollow(false);
+          }
           if (opened.capabilities && opened.session) {
             setAgentCaps((prev) => ({ ...prev, [opened.session.agentId]: opened.capabilities }));
             rememberSessionEffort(opened.session, opened.capabilities, opened.agentError);
@@ -556,7 +597,7 @@ export function App() {
       setErrorBanner(err?.message || 'Failed to connect to ACP server.');
       setBootstrapped(true);
     }
-  }, [callTool, probeAgentCaps, applyStagedDraft, rememberSessionEffort]);
+  }, [callTool, probeAgentCaps, applyStagedDraft, rememberSessionEffort, applySpace]);
 
   // #100: focusing a tab acknowledges its outcome. Pending permissions stay flagged
   // until they are actually answered, regardless of focus history.
@@ -603,12 +644,17 @@ export function App() {
       if (typeof res.seq === 'number') seqRef.current = res.seq;
       if (Array.isArray(res.pendingPermissions)) setPendingPermissions(res.pendingPermissions);
       if (Array.isArray(res.pendingElicitations)) setPendingElicitations(res.pendingElicitations);
-      if (Array.isArray(res.backgroundRuns)) setBackgroundRuns(res.backgroundRuns);
       // #80: the per-event if/else chain now lives in the pure, unit-tested
       // reducer (src/ui/sessionEventReducer.ts); this wrapper only applies the
       // returned state (React bails out on unchanged references) and runs the
       // reported side effects.
-      const { state: next, resyncs } = reduceEventBatch(eventStateRef.current!, res);
+      // #179: `turn/step` / `turn/completed` events update the live step on the runs; start from
+      // this response's run snapshot when it carries one.
+      const batchState = Array.isArray(res.backgroundRuns)
+        ? { ...eventStateRef.current!, backgroundRuns: res.backgroundRuns as BackgroundRun[] }
+        : eventStateRef.current!;
+      const { state: next, resyncs } = reduceEventBatch(batchState, res);
+      if (next.backgroundRuns) setBackgroundRuns(next.backgroundRuns);
       setSessions(next.sessions);
       activeSessionRef.current = next.activeSession;
       setActiveSession(next.activeSession);
@@ -888,10 +934,16 @@ export function App() {
       keptTabsRef.current = forgetKeptTab(keptTabsRef.current, sessionId);
       setClosedTabIds((prev) => reopenClosedTab(prev, sessionId));
       const remaining = sessions.filter((s) => s.sessionId !== sessionId);
+      const deletedWasGemini = sessionOrigin(sessions.find((s) => s.sessionId === sessionId) || ({} as SessionRecord)) === 'gemini';
       setSessions(remaining);
-      if (activeSession?.sessionId === sessionId) {
+      if (activeSession?.sessionId === sessionId && deletedWasGemini) {
+        // #179: the Gemini space picks its next agent itself.
+        setActiveSession(null);
+        activeSessionRef.current = null;
+        setTranscript([]);
+      } else if (activeSession?.sessionId === sessionId) {
         const nextTab =
-          selectVisibleTabs(remaining, null, workspace.conversationId, undefined, keptTabsRef.current.ids, closedTabIds)[0] || null;
+          selectVisibleTabs(selectChatSessions(remaining), null, workspace.conversationId, undefined, keptTabsRef.current.ids, closedTabIds)[0] || null;
         if (nextTab) {
           await handleSelectSession(nextTab.sessionId);
         } else {
@@ -1129,21 +1181,15 @@ export function App() {
       if (contextSessionId && widgetContext) clearWidgetContextForSession(contextSessionId);
       setEphemeralAgent(null);
       if (!target || target.sessionId !== res.sessionId) {
-        // #92: suppress the new session's background run until the tab is open.
-        pendingOpenSessionIdRef.current = res.sessionId;
-        try {
-          const opened = await callTool<any>('acp_session_open', { sessionId: res.sessionId });
-          activeSessionRef.current = opened.session;
-          setActiveSession(opened.session);
-          setTranscript(opened.transcript || []);
-          if (opened.capabilities && opened.session) {
-            setAgentCaps((prev) => ({ ...prev, [opened.session.agentId]: opened.capabilities }));
-            rememberSessionEffort(opened.session, opened.capabilities, opened.agentError);
-          }
-          if (opened.agentError) setErrorBanner(opened.agentError);
-        } finally {
-          pendingOpenSessionIdRef.current = null;
+        const opened = await callTool<any>('acp_session_open', { sessionId: res.sessionId });
+        activeSessionRef.current = opened.session;
+        setActiveSession(opened.session);
+        setTranscript(opened.transcript || []);
+        if (opened.capabilities && opened.session) {
+          setAgentCaps((prev) => ({ ...prev, [opened.session.agentId]: opened.capabilities }));
+          rememberSessionEffort(opened.session, opened.capabilities, opened.agentError);
         }
+        if (opened.agentError) setErrorBanner(opened.agentError);
       }
     } catch (err: any) {
       setErrorBanner(err?.message || 'Failed to send prompt');
@@ -1831,9 +1877,176 @@ export function App() {
     }
   }, [activeSessionId]);
 
+  // ---- #179: Gemini space -------------------------------------------------------------
+  const chatSessions = selectChatSessions(sessions);
+  const waitingSessionIds = new Set<string>();
+  for (const p of pendingPermissions) if (p.sessionId) waitingSessionIds.add(p.sessionId);
+  for (const e of pendingElicitations) if (e.sessionId) waitingSessionIds.add(e.sessionId);
+  // A cleared agent that is working again (follow-up from Gemini) comes back on its own.
+  const liveSessionIds = new Set<string>([...backgroundRuns.map((r) => r.sessionId), ...waitingSessionIds]);
+  const visibleClearedIds = clearedIds.filter((id) => !liveSessionIds.has(id));
+  const geminiSessions = selectGeminiSessions(sessions, {
+    conversationId: workspace.conversationId,
+    clearedIds: visibleClearedIds,
+  });
+  const geminiRows = buildAgentRows(geminiSessions, {
+    runs: backgroundRuns,
+    waitingSessionIds,
+    now: Date.now(),
+  });
+  const geminiSummary = spaceSummary(geminiRows);
+  const geminiAnyLive = geminiSummary.running + geminiSummary.waiting > 0;
+  const geminiRowsSignal = geminiRows.map((r) => `${r.sessionId}:${r.status}`).join('|');
+  const wideLayout = shouldWideLayout(paneWidth);
+  const selectedGeminiRow =
+    space === 'gemini' && activeSession ? geminiRows.find((r) => r.sessionId === activeSession.sessionId) || null : null;
+
+  const clearActiveSession = () => {
+    selectSeqRef.current += 1;
+    const prevId = activeSessionRef.current?.sessionId;
+    if (prevId) transcriptCacheRef.current[prevId] = transcript;
+    activeSessionRef.current = null;
+    setActiveSession(null);
+    setTranscript([]);
+  };
+
+  // Back to Chats: the remembered chat tab, else the first open chat tab, else the draft, else blank.
+  const goToChats = (remembered: string | null) => {
+    if (remembered && (chatSessions.some((s) => s.sessionId === remembered) || draftTab?.sessionId === remembered)) {
+      return handleSelectSession(remembered, { focusComposer: false });
+    }
+    const firstTab = selectVisibleTabs(
+      chatSessions,
+      null,
+      workspace.conversationId,
+      undefined,
+      keptTabsRef.current.ids,
+      closedTabIds,
+    )[0];
+    if (firstTab) return handleSelectSession(firstTab.sessionId, { focusComposer: false });
+    if (draftTab && draftTab.cwd === workspace.cwd) return handleSelectSession(draftTab.sessionId, { focusComposer: false });
+    clearActiveSession();
+    return Promise.resolve();
+  };
+
+  const handleSpaceChange = (next: Space) => {
+    if (next === space) return;
+    const leaving = activeSessionRef.current;
+    const leavingId = leaving
+      ? (sessionOrigin(leaving) === 'gemini') === (space === 'gemini')
+        ? leaving.sessionId
+        : null
+      : space === 'chats' && draftTab && draftActive
+        ? draftTab.sessionId
+        : null;
+    if (leavingId) lastIdBySpaceRef.current[space] = leavingId;
+    applySpace(convKey, next);
+    setGeminiListOpen(false);
+    if (next === 'gemini') {
+      const remembered = lastIdBySpaceRef.current.gemini;
+      const current = remembered && geminiRows.some((r) => r.sessionId === remembered) ? remembered : null;
+      const target = nextFollowTarget(geminiRows, current, follow);
+      if (target) void handleSelectSession(target, { focusComposer: false });
+      else clearActiveSession();
+    } else {
+      void goToChats(lastIdBySpaceRef.current.chats);
+    }
+  };
+
+  // Picking a session from History, a recent list or a banner switches to the space it belongs to.
+  const openSession = (sessionId: string, options?: { focusComposer?: boolean }) => {
+    const target = sessions.find((s) => s.sessionId === sessionId);
+    if (target && sessionOrigin(target) === 'gemini') {
+      if (space !== 'gemini') applySpace(convKey, 'gemini');
+      setFollow(false);
+      if (clearedIds.includes(sessionId)) {
+        const next = restoreClearedAgent(clearedIds, sessionId);
+        setClearedState({ key: convKey, ids: next });
+        saveClearedAgents(convKey, next);
+      }
+    } else if (space === 'gemini') {
+      applySpace(convKey, 'chats');
+    }
+    return handleSelectSession(sessionId, options);
+  };
+
+  // Picking a chip or row is a manual choice: stop following.
+  const handlePickAgent = (sessionId: string) => {
+    setFollow(false);
+    setGeminiListOpen(false);
+    if (activeSessionRef.current?.sessionId !== sessionId) void handleSelectSession(sessionId, { focusComposer: false });
+  };
+
+  const handleClearDoneAgents = () => {
+    const ids = geminiRows.filter((r) => isFinishedStatus(r.status)).map((r) => r.sessionId);
+    if (ids.length === 0) return;
+    const next = addClearedAgents(clearedIds, ids);
+    setClearedState({ key: convKey, ids: next });
+    saveClearedAgents(convKey, next);
+    setGeminiListOpen(false);
+  };
+
+  // Follow mode: keep the view on the agent that needs you, else the newest running one.
+  useEffect(() => {
+    if (!bootstrapped || space !== 'gemini') return;
+    const currentId =
+      activeSession && geminiRows.some((r) => r.sessionId === activeSession.sessionId) ? activeSession.sessionId : null;
+    const target = nextFollowTarget(geminiRows, currentId, follow);
+    if (target === currentId) {
+      if (!target && activeSession) clearActiveSession();
+      return;
+    }
+    if (target) void handleSelectSession(target, { focusComposer: false });
+  }, [bootstrapped, space, follow, geminiRowsSignal, activeSession?.sessionId]);
+
+  // A delegated session never sits in the Chats space (server focus, bootstrap, stray selection).
+  useEffect(() => {
+    if (!bootstrapped || space !== 'chats') return;
+    if (activeSession && sessionOrigin(activeSession) === 'gemini') void goToChats(lastIdBySpaceRef.current.chats);
+  }, [bootstrapped, space, activeSession?.sessionId]);
+
+  // Persist un-clearing when a cleared agent starts working again.
+  useEffect(() => {
+    if (!clearedIds.some((id) => liveSessionIds.has(id))) return;
+    const next = clearedIds.filter((id) => !liveSessionIds.has(id));
+    setClearedState({ key: convKey, ids: next });
+    saveClearedAgents(convKey, next);
+  }, [convKey, clearedIds.join('|'), [...liveSessionIds].join('|')]);
+
+  // Live elapsed times in the agent list.
+  useEffect(() => {
+    if (space !== 'gemini' || !geminiAnyLive) return;
+    const timer = setInterval(() => setClockTick((n) => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, [space, geminiAnyLive]);
+
+  // Pane width picks the layout: list column when wide, rail + overlay when narrow.
+  useEffect(() => {
+    if (!shellEl) return;
+    const measure = () => setPaneWidth(shellEl.clientWidth || shellEl.getBoundingClientRect?.().width || 0);
+    measure();
+    const RO = (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
+    const observer = typeof RO === 'function' ? new RO(measure) : null;
+    observer?.observe(shellEl);
+    return () => observer?.disconnect();
+  }, [shellEl]);
+
+  const spaceOfSession = (sessionId: string | undefined | null): Space => {
+    const s = sessionId ? sessions.find((x) => x.sessionId === sessionId) : null;
+    return s && sessionOrigin(s) === 'gemini' ? 'gemini' : 'chats';
+  };
+  // Approvals show in the space their session lives in; the switch badge flags the other one.
+  const spacePermissions = pendingPermissions.filter((p) => spaceOfSession(p.sessionId) === space);
+  const spaceElicitations = pendingElicitations.filter((e) => spaceOfSession(e.sessionId) === space);
+  const geminiPlaceholder = selectedGeminiRow
+    ? `${selectedGeminiRow.status === 'running' || selectedGeminiRow.status === 'waiting' ? 'Steer' : 'Follow up with'} ${
+        agents.find((a) => a.id === selectedGeminiRow.agentId)?.name || selectedGeminiRow.agentId
+      }…${selectedGeminiRow.status === 'running' || selectedGeminiRow.status === 'waiting' ? ' (Gemini sees this)' : ''}`
+    : undefined;
+
   const effectiveCwd = ephemeralCwd || workspace.cwd;
   // #115: the draft tab is on screen only while no real session is active.
-  const showingDraft = Boolean(draftTab && draftActive && !activeSession);
+  const showingDraft = Boolean(space === 'chats' && draftTab && draftActive && !activeSession);
   // #151: show the captured review provenance for a review draft or materialized tab.
   const activeReviewSource = (showingDraft ? draftTab?.reviewSource : activeSession?.reviewSource) || null;
   const reviewSourceTitle = activeReviewSource
@@ -1918,11 +2131,6 @@ export function App() {
   // #73: Retry is only offered when there is a prior user prompt to re-send and no turn is running.
   const canRetryLastPrompt = Boolean(activeSession && lastUserPrompt?.text && !isStreaming);
   const statusToast = restartPending ? 'Restarting agent…' : isStopping ? 'Stopping…' : toast;
-  // #92: the status strip only reports Gemini delegations running in another
-  // session of this workspace. The session we are currently opening (empty-pane
-  // send handoff) is excluded so the banner never flashes for the user's own turn.
-  const pendingOpenSessionId = pendingOpenSessionIdRef.current;
-  const statusStripRuns = backgroundRuns.filter((r) => r.sessionId !== pendingOpenSessionId);
   // #124/#125: remember each real session active in this workspace + conversation scope;
   // a scope change (project or conversation switch) starts a fresh list.
   keptTabsRef.current = trackKeptTabs(keptTabsRef.current, keptTabScope(workspace), activeSession?.sessionId);
@@ -1946,20 +2154,23 @@ export function App() {
   }
 
   return (
-    <div className="acp-shell">
+    <div className="acp-shell" ref={setShellEl}>
       <TopBar
         sessions={sessions}
         draftSession={draftTab}
         keepIds={keptTabsRef.current.ids}
         agentNames={agentNames}
         activeSession={activeSession || (showingDraft ? draftTab : null)}
+        space={space}
+        onSpaceChange={handleSpaceChange}
+        geminiSummary={geminiSummary}
         workspace={workspace}
         backgroundRuns={backgroundRuns}
         runSets={runActivity?.scope === runsScope ? runActivity.data.runSets : undefined}
         runs={runActivity?.scope === runsScope ? runActivity.data.runs : undefined}
         onRefreshRuns={refreshRunSets}
         attention={tabAttention}
-        onSelectSession={handleSelectSession}
+        onSelectSession={openSession}
         onNewSession={handleNewSession}
         onDeleteSession={handleDeleteSession}
         onCloseTab={handleCloseTab}
@@ -1995,15 +2206,10 @@ export function App() {
       />
 
       <StatusStrip
-        backgroundRuns={statusStripRuns}
-        activeSessionId={activeSession?.sessionId || null}
-        agents={agents}
         deferredWorkspaceCwd={deferredWorkspaceCwd}
         workspaceCwd={workspace.cwd}
-        conversationId={workspace.conversationId}
         pinned={workspace.pinned}
         hookCwd={workspace.hookCwd}
-        onJumpToSession={handleSelectSession}
         onSwitchWorkspaceNow={() => refreshBootstrap(null)}
         onFollowActiveWorkspace={handleFollowActiveWorkspace}
       />
@@ -2031,6 +2237,19 @@ export function App() {
         </div>
       )}
 
+      <GeminiSpace
+        active={space === 'gemini'}
+        rows={geminiRows}
+        agents={agents}
+        selectedId={activeSession?.sessionId || null}
+        follow={follow}
+        wide={wideLayout}
+        listOpen={geminiListOpen}
+        onToggleList={() => setGeminiListOpen((open) => !open)}
+        onSelect={handlePickAgent}
+        onToggleFollow={() => setFollow((on) => !on)}
+        onClearDone={handleClearDoneAgents}
+      >
       <Transcript
         items={transcript}
         activeAgentName={activeAgent?.name || 'ACP'}
@@ -2056,7 +2275,7 @@ export function App() {
         activeTurnStartedAt={activeTurnStartedAt}
         isStreaming={isStreaming}
         recentSessions={recentSessions}
-        onSelectSession={handleSelectSession}
+        onSelectSession={openSession}
         sse={sseConfig}
         widgetTheme={widgetTheme}
         widgetHeights={widgetHeights}
@@ -2066,21 +2285,21 @@ export function App() {
       />
 
       <PermissionBanner
-        permissions={pendingPermissions}
+        permissions={spacePermissions}
         activeSessionId={activeSession?.sessionId || null}
         sessions={sessions}
         agents={agents}
         onRespond={handleRespondPermission}
-        onJumpToSession={handleSelectSession}
+        onJumpToSession={openSession}
       />
 
       <ElicitationBanner
-        elicitations={pendingElicitations}
+        elicitations={spaceElicitations}
         activeSessionId={activeSession?.sessionId || null}
         sessions={sessions}
         agents={agents}
         onRespond={handleRespondElicitation}
-        onJumpToSession={handleSelectSession}
+        onJumpToSession={openSession}
       />
 
       {activeReviewSource && (
@@ -2129,7 +2348,9 @@ export function App() {
         usage={activeSession?.usage ?? null}
         widgetContext={activeSession?.sessionId ? widgetContextBySession[activeSession.sessionId] || null : null}
         onClearWidgetContext={handleClearWidgetContext}
+        placeholder={geminiPlaceholder}
       />
+      </GeminiSpace>
 
       {expandedWidget && (
         <WidgetOverlay

@@ -153,3 +153,14 @@ export function nextFollowTarget(
 export function shouldWideLayout(paneWidth: number): boolean {
   return paneWidth >= 560;
 }
+
+export function isFinishedStatus(status: AgentStatus): boolean {
+  return status === 'done' || status === 'failed' || status === 'stopped';
+}
+
+/** Aggregate state shown by the dot on the Chats | Gemini switch. */
+export function summaryStatus(summary: { total: number; running: number; waiting: number }): AgentStatus | 'none' {
+  if (summary.waiting > 0) return 'waiting';
+  if (summary.running > 0) return 'running';
+  return summary.total > 0 ? 'done' : 'none';
+}

@@ -64,6 +64,18 @@ async function loadStatusStrip() {
   return import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
 }
 
+async function loadGeminiSpace() {
+  const { build } = await import('esbuild');
+  const out = await build({
+    entryPoints: [path.resolve('src/ui/geminiSpace.ts')],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    write: false,
+  });
+  return import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
+}
+
 function findAll(node, pred, out = []) {
   if (!node || typeof node !== 'object') return out;
   if (Array.isArray(node)) {
@@ -118,99 +130,44 @@ function geminiRun(overrides = {}) {
   };
 }
 
-test('#92 StatusStrip hides user-initiated background runs in other tabs and never shows the Gemini sparkle', async () => {
+test('#179 StatusStrip no longer shows Gemini run banners (they live in the Gemini space)', async () => {
   const mod = await loadStatusStrip();
 
-  const { strips, text } = renderStrip(mod, {
-    backgroundRuns: [
-      {
-        sessionId: 's-other',
-        turnId: 't-user',
-        agentId: 'claude',
-        source: 'user',
-        title: 'My own background tab',
-        startedAt: 5,
-        cwd: '/tmp/ws',
-        conversationId: 'conv-1',
-      },
-    ],
-    activeSessionId: 's-active',
-    workspaceCwd: '/tmp/ws',
-    conversationId: 'conv-1',
-  });
-
-  assert.equal(strips.length, 0, 'a user-initiated run must not raise a banner');
-  assert.doesNotMatch(text, /✦/, 'the Gemini sparkle must never appear for a user run');
-  assert.doesNotMatch(text, /Running in/, 'no "Running in" label for a user run');
-
-  // The same holds when the run carries no scope metadata at all.
-  const bare = renderStrip(mod, {
-    backgroundRuns: [
-      {
-        sessionId: 's-other',
-        turnId: 't-user',
-        agentId: 'claude',
-        source: 'user',
-        title: 'My own background tab',
-        startedAt: 5,
-      },
-    ],
-    activeSessionId: 's-active',
-  });
-  assert.equal(bare.strips.length, 0, 'a user-initiated run must not raise a banner');
-  assert.doesNotMatch(bare.text, /✦/);
+  for (const source of ['gemini', 'user']) {
+    const { strips, text } = renderStrip(mod, {
+      backgroundRuns: [geminiRun({ source })],
+      activeSessionId: 's-active',
+      workspaceCwd: '/tmp/ws',
+      conversationId: 'conv-1',
+    });
+    assert.equal(strips.length, 0, `a ${source} run must not raise a banner`);
+    assert.doesNotMatch(text, /✦/, 'no Gemini sparkle');
+    assert.doesNotMatch(text, /Gemini running/);
+    assert.doesNotMatch(text, /View ↗/);
+  }
+  assert.equal(typeof mod.selectStatusStripRuns, 'undefined', 'the per-run banner selector is gone');
 });
 
-test('#92 StatusStrip shows "✦ Gemini running in ..." for a Gemini run in another session of the active workspace', async () => {
+test('#179 StatusStrip keeps the workspace-changed and pinned-drift banners', async () => {
   const mod = await loadStatusStrip();
+  const changed = renderStrip(mod, {
+    backgroundRuns: [],
+    deferredWorkspaceCwd: '/tmp/other',
+    workspaceCwd: '/tmp/ws',
+  });
+  assert.equal(changed.strips.length, 1);
+  assert.match(changed.text, /Workspace changed to other/);
+  assert.match(changed.text, /Switch/);
 
-  const { strips, text } = renderStrip(mod, {
+  const drift = renderStrip(mod, {
     backgroundRuns: [geminiRun()],
-    activeSessionId: 's-active',
     workspaceCwd: '/tmp/ws',
-    conversationId: 'conv-1',
+    pinned: true,
+    hookCwd: '/tmp/elsewhere',
+    onFollowActiveWorkspace: () => {},
   });
-
-  assert.equal(strips.length, 1, 'a Gemini delegation in another session must raise one banner');
-  assert.match(text, /✦ Gemini running in Claude Code/);
-  assert.match(text, /View ↗/);
-
-  // Viewing that very session is not a background run: the banner disappears.
-  const same = renderStrip(mod, {
-    backgroundRuns: [geminiRun()],
-    activeSessionId: 's-gemini',
-    workspaceCwd: '/tmp/ws',
-    conversationId: 'conv-1',
-  });
-  assert.equal(same.strips.length, 0, 'the active session must not raise a banner');
-});
-
-test('#92 StatusStrip ignores Gemini runs from other workspaces or conversations', async () => {
-  const mod = await loadStatusStrip();
-
-  const otherWorkspace = renderStrip(mod, {
-    backgroundRuns: [geminiRun({ cwd: '/tmp/other-workspace' })],
-    activeSessionId: 's-active',
-    workspaceCwd: '/tmp/ws',
-    conversationId: 'conv-1',
-  });
-  assert.equal(otherWorkspace.strips.length, 0, 'a run from another workspace must not leak');
-
-  const otherConversation = renderStrip(mod, {
-    backgroundRuns: [geminiRun({ conversationId: 'conv-2' })],
-    activeSessionId: 's-active',
-    workspaceCwd: '/tmp/ws',
-    conversationId: 'conv-1',
-  });
-  assert.equal(otherConversation.strips.length, 0, 'a run from another conversation must not leak');
-
-  const noConversation = renderStrip(mod, {
-    backgroundRuns: [geminiRun({ conversationId: null })],
-    activeSessionId: 's-active',
-    workspaceCwd: '/tmp/ws',
-    conversationId: 'conv-1',
-  });
-  assert.equal(noConversation.strips.length, 0, 'an unscoped run must not leak into a scoped pane');
+  assert.equal(drift.strips.length, 1, 'only the drift banner, no run banner');
+  assert.match(drift.text, /Pinned · Active project is elsewhere/);
 });
 
 test('#92 sending a prompt from an empty pane never flashes a status-strip banner', async () => {
@@ -302,7 +259,7 @@ test('#92 sending a prompt from an empty pane never flashes a status-strip banne
     app.render();
 
     // The pane is empty: no active session yet.
-    assert.equal(app.getComponentProps('StatusStrip').activeSessionId, null);
+    assert.equal(app.getComposerProps().sessionId, null);
 
     // The user sends a prompt: the server creates the session and starts a turn
     // before `acp_session_open` resolves.
@@ -354,7 +311,7 @@ test('#92 sending a prompt from an empty pane never flashes a status-strip banne
     openDeferred.resolve({ structuredContent: { session: newSession, transcript: [] } });
     await flushMicrotasks(12);
     app.render();
-    assert.equal(app.getComponentProps('StatusStrip').activeSessionId, 's-new');
+    assert.equal(app.getComposerProps().sessionId, 's-new');
     assert.equal(stripBanners().length, 0, 'the active session must not raise a banner');
   } finally {
     app.unmount();
@@ -450,17 +407,13 @@ test('#92 listBackgroundRuns() is scoped to the active workspace folder and carr
     const otherConvoRun = runs.find((r) => r.sessionId === otherConversation.sessionId);
     assert.equal(otherConvoRun.conversationId, 'conv-2');
 
-    // StatusStrip still suppresses the other-conversation run even though it stays in backgroundRuns.
-    const mod = await loadStatusStrip();
-    const visibleInStrip = mod.selectStatusStripRuns(runs, {
-      activeSessionId: 's-viewer',
-      workspaceCwd: ctx.repoA,
-      conversationId: 'conv-1',
-    });
+    // #179: the Gemini space scopes by conversation even though other runs stay in backgroundRuns.
+    const space = await loadGeminiSpace();
+    const inSpace = space.selectGeminiSessions(ctx.hub.bootstrap().sessions, { conversationId: 'conv-1' });
     assert.deepEqual(
-      visibleInStrip.map((r) => r.sessionId),
+      inSpace.map((s) => s.sessionId),
       [inside.sessionId],
-      'StatusStrip must only surface Gemini runs from the active conversation',
+      'the Gemini space must only surface delegated sessions from the active conversation',
     );
 
     // Explicit `cwd` override in bootstrap() scopes backgroundRuns to effectiveWorkspace.

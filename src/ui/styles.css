@@ -2572,6 +2572,244 @@ button:disabled {
   .plan-marker--in_progress { animation: none; }
 }
 
+/* ---- #179: Chats | Gemini space -------------------------------------------------------- */
+.space-switch {
+  flex: 0 0 auto;
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--bg-2);
+}
+.space-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+.space-switch-btn:hover { color: var(--fg); }
+.space-switch-btn.on {
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: 0 0 0 1px var(--border-2);
+}
+.space-switch-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.space-switch-count { color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.space-switch-badge {
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--warning);
+  background: var(--warning-bg);
+}
+/* The tab strip belongs to Chats. It stays mounted (its scroll measuring needs it) but hidden. */
+.topbar-left.is-gemini > .tab-strip,
+.topbar-left.is-gemini > .tab-slide-btn,
+.topbar-left.is-gemini > .tab-add-btn {
+  display: none;
+}
+
+.gs-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--fg-3);
+}
+.gs-dot.running { background: var(--accent); animation: acp-pulse 1.2s ease-in-out infinite; }
+.gs-dot.waiting { background: var(--warning); }
+.gs-dot.done { background: var(--success); }
+.gs-dot.failed { background: var(--danger); }
+@media (prefers-reduced-motion: reduce) {
+  .gs-dot.running { animation: none; box-shadow: 0 0 0 2px var(--info-bg), 0 0 0 3px var(--accent); }
+}
+
+/* Chats: wrappers are transparent so the transcript and composer lay out as before. */
+.gs-body, .gs-view, .gs-content { display: contents; }
+.gs-body.is-active {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+.gs-body.is-active .gs-view {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.gs-body.is-active .gs-content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.gs-body.is-active .gs-content.is-empty { display: none; }
+
+.gs-rail {
+  position: relative;
+  z-index: 3;
+  flex: 0 0 38px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border-2);
+  background: var(--bg);
+}
+.gs-chips {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  gap: 5px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent);
+  mask-image: linear-gradient(90deg, #000 85%, transparent);
+}
+.gs-chips::-webkit-scrollbar { display: none; }
+.gs-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+.gs-chip:hover { color: var(--fg); }
+.gs-chip.on {
+  color: var(--fg);
+  background: var(--info-bg);
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+}
+.gs-chip.waiting { border-color: var(--warning-border); }
+.gs-chip-title { max-width: 160px; overflow: hidden; text-overflow: ellipsis; color: var(--fg-3); }
+.gs-chip:focus-visible, .gs-all:focus-visible, .gs-follow:focus-visible, .gs-row:focus-visible, .gs-clear:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.gs-all {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+.gs-all:hover { color: var(--fg); background: var(--bg-3); }
+
+.gs-overlay {
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  right: 0;
+  top: 38px;
+  bottom: 0;
+}
+.gs-scrim { position: absolute; inset: 0; background: color-mix(in srgb, var(--bg) 60%, transparent); }
+.gs-overlay .gs-list {
+  position: relative;
+  max-height: 70%;
+  overflow-y: auto;
+  background: var(--bg-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.gs-side {
+  flex: 0 0 210px;
+  width: 210px;
+  overflow-y: auto;
+  border-right: 1px solid var(--border-2);
+  background: var(--bg);
+}
+.gs-list-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px 3px;
+  font-size: 11px;
+  color: var(--fg-3);
+}
+.gs-clear { font-size: 11px; color: var(--fg-3); }
+.gs-clear:hover { color: var(--fg); }
+.gs-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-2);
+  text-align: left;
+  font-size: 12px;
+}
+.gs-row:hover { background: var(--bg-3); }
+.gs-row.on { background: var(--info-bg); }
+.gs-avatar {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  border: 1px solid var(--border-2);
+  background: var(--bg);
+  color: var(--fg-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+.gs-row-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.gs-row-title, .gs-row-step { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gs-row-step { color: var(--fg-2); }
+.gs-row-step.warn { color: var(--warning); }
+.gs-row-time { flex: 0 0 auto; font-size: 11px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
+
+.gs-live-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 14px 0;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.gs-live-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gs-follow {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--fg-2);
+}
+.gs-follow.on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+.gs-empty {
+  margin: auto;
+  max-width: 260px;
+  padding: 20px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.gs-empty strong { display: block; margin-bottom: 4px; font-size: 14px; color: var(--fg); }
+
 /* #45 reading hierarchy: reply strongest, thoughts/tools a step down, tight turns, wide gaps between turns */
 .transcript { gap: 7px; }
 .transcript > .user-row:not(:first-child) { margin-top: 12px; }

@@ -9,9 +9,11 @@ import { applyTranscriptEvents } from './transcriptEvents';
 import type { TranscriptEvent } from './transcriptEvents';
 import { formatAgentErrorBanner } from './agentErrors';
 import { sessionInScope } from './keptTabs';
+import { sessionOrigin } from './geminiSpace';
 import type {
   AgentCapabilities,
   AgentDescriptor,
+  BackgroundRun,
   EffortConfig,
   QueueState,
   PrefsState,
@@ -52,6 +54,8 @@ export interface EventBatchState {
   crashAgentId: string | null;
   agents: AgentDescriptor[];
   isStreaming: boolean;
+  /** #179: live runs; `turn/step` updates their step label and `turn/completed` clears it. */
+  backgroundRuns?: BackgroundRun[];
   /** #126: conversation this pane is bound to; null/absent for global views. */
   ownerConversationId?: string | null;
 }
@@ -112,7 +116,12 @@ export function reduceEventBatch(state: EventBatchState, batch: EventBatch): Eve
       // a blank pane onto a session created for a different conversation.
       if (!st.workspace.cwd || !created.cwd || created.cwd === st.workspace.cwd) {
         st.sessions = [created, ...st.sessions.filter((s) => s.sessionId !== created.sessionId)];
-        if (!st.activeSession && (!st.workspace.conversationId || created.conversationId === st.workspace.conversationId)) {
+        // #179: a delegated (gemini-origin) session never steals the pane; the Gemini space follows it.
+        if (
+          !st.activeSession &&
+          sessionOrigin(created) !== 'gemini' &&
+          (!st.workspace.conversationId || created.conversationId === st.workspace.conversationId)
+        ) {
           st.activeSession = created;
         }
       }
@@ -184,7 +193,21 @@ export function reduceEventBatch(state: EventBatchState, batch: EventBatch): Eve
     } else if (evt.type === 'turn/started' && typeof evt.payload?.sessionId === 'string') {
       // #100: a new turn supersedes the previous unseen outcome.
       st.attention = withoutAttention(st.attention, evt.payload.sessionId);
+    } else if (evt.type === 'turn/step' && typeof evt.payload?.sessionId === 'string' && st.backgroundRuns) {
+      // #179: live step label for the Gemini space; ignored once the run is gone.
+      const { sessionId: stepSessionId, turnId: stepTurnId } = evt.payload as { sessionId: string; turnId?: string };
+      const step = typeof evt.payload.step === 'string' && evt.payload.step ? evt.payload.step : null;
+      const idx = st.backgroundRuns.findIndex(
+        (r) => r.sessionId === stepSessionId && (!stepTurnId || r.turnId === stepTurnId) && (r.step ?? null) !== step,
+      );
+      if (idx >= 0) {
+        st.backgroundRuns = st.backgroundRuns.map((r, i) => (i === idx ? { ...r, step } : r));
+      }
     } else if (evt.type === 'turn/completed' && typeof evt.payload?.sessionId === 'string') {
+      // #179: a finished turn has no live step any more.
+      if (st.backgroundRuns?.some((r) => r.sessionId === evt.payload.sessionId && r.step)) {
+        st.backgroundRuns = st.backgroundRuns.map((r) => (r.sessionId === evt.payload.sessionId ? { ...r, step: null } : r));
+      }
       // #100: record how a background tab ended; the focused tab already shows its transcript.
       const sid = evt.payload.sessionId as string;
       const status = evt.payload.status as string | undefined;

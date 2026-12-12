@@ -40,6 +40,8 @@ interface ComposerProps {
   insert?: { seq: number; text: string };
   /** #46: true once the transcript has any turn; shortens the placeholder. */
   hasMessages?: boolean;
+  /** #179: replaces the default placeholder (the Gemini space steers a delegated agent). */
+  placeholder?: string;
   /** #76: normalized usage_update metadata; the context meter renders only with valid token counts. */
   usage?: SessionUsage | null;
   /** #99: active tab id; drafts (text + @file attachments) are kept per tab. */
@@ -223,6 +225,7 @@ export function Composer({
   focusSeq = 0,
   insert,
   hasMessages = false,
+  placeholder: placeholderOverride,
   usage = null,
   sessionId = null,
   drafts,
@@ -821,11 +824,12 @@ export function Composer({
           rows={1}
           value={text}
           placeholder={
-            isStreaming
+            placeholderOverride ||
+            (isStreaming
               ? 'Queue a follow-up…'
               : hasMessages
               ? `Reply to ${activeAgent?.name || 'ACP'}…`
-              : `Ask ${activeAgent?.name || 'ACP'}… @ for files, / for commands`
+              : `Ask ${activeAgent?.name || 'ACP'}… @ for files, / for commands`)
           }
           onChange={(e) => {
             setText(e.target.value);

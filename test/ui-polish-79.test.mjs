@@ -318,7 +318,7 @@ test('#79 empty state lists the last three sessions under starter chips and swit
 test('#79 App passes sorted recent sessions and the switch handler into the empty state', () => {
   const src = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
   assert.match(src, /recentSessions=\{recentSessions\}/);
-  assert.match(src, /onSelectSession=\{handleSelectSession\}/);
+  assert.match(src, /onSelectSession=\{openSession\}/);
   assert.match(src, /activeTurnStartedAt=\{activeTurnStartedAt\}/);
 });
 

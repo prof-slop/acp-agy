@@ -6,6 +6,9 @@ import { splitChipName } from '../truncate';
 import { RunsInbox } from './RunsInbox';
 import { ChangesDrawer, type ChangesDrawerProps } from './ChangesDrawer';
 import { dedupeRunsForOpenTabs } from '../runSets';
+import { selectChatSessions, sessionOrigin, summaryStatus } from '../geminiSpace';
+import type { Space } from '../geminiSpacePrefs';
+import { StatusDot } from './GeminiSpace';
 import type { AgentDescriptor, BackgroundRun, RunActivity, RunSetSummary, SessionRecord, TabAttention, WorkspacePreset, WorkspaceState } from '../types';
 
 /** #100: quiet monochrome glyphs for unseen outcomes on inactive tabs. */
@@ -61,6 +64,11 @@ interface TopBarProps {
   onToggleWidgets?: (enabled: boolean) => void;
   /** #178: workspace Changes (±) button props; rendered just left of History when present. */
   changes?: ChangesDrawerProps;
+  /** #179: which space the pane shows; the tab strip belongs to Chats and hides in Gemini. */
+  space?: Space;
+  onSpaceChange?: (space: Space) => void;
+  /** #179: Gemini-delegated agents in this conversation, for the switch's dot, count and badge. */
+  geminiSummary?: { total: number; running: number; waiting: number };
 }
 
 function basename(p: string): string {
@@ -498,6 +506,9 @@ export function TopBar({
   widgetsEnabled = false,
   onToggleWidgets,
   changes,
+  space = 'chats',
+  onSpaceChange,
+  geminiSummary = { total: 0, running: 0, waiting: 0 },
 }: TopBarProps) {
   const [openMenu, setOpenMenu] = useState<'sessions' | 'workspace' | null>(null);
   const [historyQuery, setHistoryQuery] = useState('');
@@ -595,9 +606,13 @@ export function TopBar({
   const runningIds = new Set(backgroundRuns.map((r) => r.sessionId));
   const wsName = basename(workspace.cwd);
   const chipName = splitChipName(wsName);
+  // #179: tabs are the user's own chats; Gemini-delegated sessions live in the Gemini space
+  // (they stay in History below).
+  const chatSessions = selectChatSessions(sessions);
+  const chatActive = activeSession && sessionOrigin(activeSession) === 'gemini' ? null : activeSession;
   const visibleTabs = selectVisibleTabs(
-    draftSession ? [...sessions, draftSession] : sessions,
-    activeSession,
+    draftSession ? [...chatSessions, draftSession] : chatSessions,
+    chatActive,
     workspace.conversationId,
     tabOrder,
     keepIds,
@@ -767,6 +782,7 @@ export function TopBar({
   latestRef.current = {
     overlayOpen: openMenu !== null,
     switchTab: (key) => {
+      if (space === 'gemini') return;
       const next = tabNavIndex(visibleTabs.length, activeIndex, key);
       if (next !== null) selectTabAt(next);
     },
@@ -913,7 +929,35 @@ export function TopBar({
 
   return (
     <header className="topbar" ref={barRef}>
-      <div className="topbar-left">
+      <div className={`topbar-left${space === 'gemini' ? ' is-gemini' : ''}`}>
+        {onSpaceChange && (
+          <div className="space-switch" role="group" aria-label="Space">
+            <button
+              type="button"
+              className={`space-switch-btn${space === 'chats' ? ' on' : ''}`}
+              aria-pressed={space === 'chats'}
+              onClick={() => onSpaceChange('chats')}
+            >
+              Chats
+            </button>
+            <button
+              type="button"
+              className={`space-switch-btn${space === 'gemini' ? ' on' : ''}`}
+              aria-pressed={space === 'gemini'}
+              aria-label={
+                geminiSummary.waiting > 0
+                  ? `Gemini, ${geminiSummary.total} agents, ${geminiSummary.waiting} waiting for you`
+                  : `Gemini, ${geminiSummary.total} agents`
+              }
+              onClick={() => onSpaceChange('gemini')}
+            >
+              <StatusDot status={summaryStatus(geminiSummary)} />
+              Gemini
+              {geminiSummary.total > 0 && <span className="space-switch-count">{geminiSummary.total}</span>}
+              {geminiSummary.waiting > 0 && <span className="space-switch-badge">{geminiSummary.waiting}</span>}
+            </button>
+          </div>
+        )}
         {overflow.canScrollLeft && (
           <button
             type="button"
