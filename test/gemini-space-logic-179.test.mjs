@@ -148,6 +148,8 @@ test('nextFollowTarget branches', () => {
 });
 
 test('shouldWideLayout threshold', () => {
-  assert.equal(G.shouldWideLayout(559), false);
-  assert.equal(G.shouldWideLayout(560), true);
+  assert.equal(G.WIDE_LAYOUT_MIN_WIDTH, 540);
+  assert.equal(G.shouldWideLayout(539), false);
+  assert.equal(G.shouldWideLayout(540), true);
+  assert.equal(G.shouldWideLayout(558), true);
 });

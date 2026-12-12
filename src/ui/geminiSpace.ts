@@ -150,8 +150,11 @@ export function nextFollowTarget(
   return rows[0]?.sessionId ?? null;
 }
 
+/** A 560px host pane leaves the app ~558px inside its border, so the cutoff sits a little below 560. */
+export const WIDE_LAYOUT_MIN_WIDTH = 540;
+
 export function shouldWideLayout(paneWidth: number): boolean {
-  return paneWidth >= 560;
+  return paneWidth >= WIDE_LAYOUT_MIN_WIDTH;
 }
 
 export function isFinishedStatus(status: AgentStatus): boolean {
