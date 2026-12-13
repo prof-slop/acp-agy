@@ -7,8 +7,8 @@ Detail lives in the `acp-delegate` skill; headless detail in `acp-headless`.
 - Call `open_acp` to open/focus the pane (omit `{ cwd }` to follow the active conversation); do so first for live watch/approvals.
 - Call `acp_list_agents` first: agents, models, `effort=[...]`, defaults, and `Open tabs:` (`[active] sessionId (agent/model, idle|running, "Title")`).
 - Routing: match the named agent/model/title in `Open tabs:` and pass its
-  `sessionId` to `acp_delegate`; if unspecified, reuse the active idle tab.
-  Use `newSession: true` only for an explicit fresh tab.
+  `sessionId` to `acp_delegate`. To reuse the active idle tab, pass its ID too.
+  Omit `sessionId` for a fresh delegation. `newSession: true` is optional.
 - "run it in background" (not in the pane): use `scripts/acp-run.mjs` via `run_command`; see the `acp-headless` skill.
 - `acp_delegate` inherits pane agent/model/mode; override `agent`/`model`/`effort`/`mode`/`cwd`/`sessionId`/`waitSec` only when needed.
   `effort` must be in `effort=[...]` (per-model, after model); check `effortWarning`/`modelWarning`. Overrides never change saved defaults.

@@ -29,9 +29,9 @@ wants the work watched or approved live there. For pane-less runs use the
   or model ("tell DeepSeek...", "send to the Sonnet tab..."), find the
   matching tab and pass its `sessionId` to `acp_delegate` so the turn
   continues that exact tab instead of forking a new one.
-- When no tab is named, omit `sessionId` and overrides to reuse the active
-  idle tab. A call without `sessionId` always starts a fresh session;
-  `newSession: true` is a deprecated no-op kept for compatibility.
+- To reuse the active idle tab, pass its `sessionId`. Omit the ID to start a
+  fresh turn in a new session. A passive `stageOnly` draft can use the focused
+  tab when its settings match.
 
 ## Delegating, compactly
 
@@ -47,8 +47,9 @@ wants the work watched or approved live there. For pane-less runs use the
   count, verification when present, and `summary.lastAssistantExcerpt`) and
   omits raw `responseText` from `structuredContent`. The default
   `responseMode: "full"` keeps the historical full-text result.
-- Pass `verifyCmd` when the task should run/record a verification command,
-  with optional `maxRetries` and `requireCleanGit`. Results carry compact
+- Pass only a trusted local shell command as `verifyCmd`,
+  with optional `maxRetries` (0–3) and `requireCleanGit`. Check `verification.passed`
+  even for completed turns. Results carry compact
   `verification` (and `summary.verification`) when the turn recorded any.
 - `isolateProcess: true` runs a session in its own agent CLI process.
 
