@@ -6,6 +6,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 
 ### Changed
 
+- History opens on **Chats** or **Agents** to match the current space, with live search counts and a shortcut to matches on the other tab. **Clear finished** permanently removes eligible agents in the current workspace after confirmation and keeps chats, live agents, and queued work. [#186](https://github.com/prof-slop/acp-agy/issues/186)
 - The while-running strip above the composer is now a crown docked onto the composer card instead of a stretched full-width pill: it shares the card's width and 13px top radius, shows a small arc spinner (a pause icon while waiting for approval, on a warm amber surface), the current step truncated on the left, and tabular step count/elapsed (`12s`, then `1m 05s`) plus a jump chevron on the right. Clicking still scrolls to the running step, and the motion settles under `prefers-reduced-motion`. (`src/ui/App.tsx`, `src/ui/components/Composer.tsx`, `src/ui/styles.css`, `test/ui-polish-174.test.mjs`)
 - Renamed the pane's second space switch from **Gemini** to **Agents** (**Chats | Agents**), and the agent list/rail labels from "Gemini agents" to "Agents". Delegated sessions, the "✦ From Gemini" header, and the "Delegated by Gemini" pill are unchanged.
 - Updated bundled Claude Agent ACP to 0.117.1, Codex ACP to 2.14.1 and the plugin's ACP SDK to 2.15.0. [#180](https://github.com/prof-slop/acp-agy/issues/180) (`5ef06eb`)
