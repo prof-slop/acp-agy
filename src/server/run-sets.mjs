@@ -130,6 +130,8 @@ export function createRunSets(ctx) {
       effort: t.effort ?? null,
       ...(t.modelWarning ? { modelWarning: t.modelWarning } : {}),
       ...(t.effortWarning ? { effortWarning: t.effortWarning } : {}),
+      ...(t.verification ? { verification: t.verification } : {}),
+      ...(t.verificationWarning ? { verificationWarning: t.verificationWarning } : {}),
       mode: t.mode,
       branch: t.branch,
       worktreePath: t.worktreePath,
@@ -247,6 +249,8 @@ export function createRunSets(ctx) {
     if (result?.modelWarning) task.modelWarning = result.modelWarning;
     if (result?.effortWarning) task.effortWarning = result.effortWarning;
     task.summary = result?.summary || null;
+    if (result?.verification) task.verification = result.verification;
+    if (result?.verificationWarning) task.verificationWarning = result.verificationWarning;
     task.error = result?.error || null;
     task.pendingPermission =
       task.status === 'needs_permission'
@@ -270,6 +274,9 @@ export function createRunSets(ctx) {
         title: task.title,
         batchId: batch.batchId,
         waitSec: 0,
+        verifyCmd: task.verifyCmd || undefined,
+        maxRetries: task.maxRetries ?? 0,
+        requireCleanGit: Boolean(task.requireCleanGit),
         callerConversationId: batch.callerConversationId || null,
       });
 
@@ -281,6 +288,8 @@ export function createRunSets(ctx) {
       task.worktreePath = res.worktreePath || null;
       task.model = res.model ?? task.model;
       task.effort = res.effort ?? task.effort;
+      if (res.verification) task.verification = res.verification;
+      if (res.verificationWarning) task.verificationWarning = res.verificationWarning;
 
       const liveTurn = task.sessionId ? activeTurns.get(task.sessionId) : null;
       if (liveTurn && liveTurn.turnId === task.turnId) {
@@ -325,7 +334,24 @@ export function createRunSets(ctx) {
     }
   }
 
-  async function startRunSet({ tasks, baseRef = 'HEAD', maxParallel, cwd, waitSec = 0, callerConversationId = null } = {}) {
+  async function startRunSet({
+    tasks,
+    baseRef = 'HEAD',
+    maxParallel,
+    cwd,
+    waitSec = 0,
+    callerConversationId = null,
+    verifyCmd = null,
+    maxRetries = 0,
+    requireCleanGit = false,
+  } = {}) {
+    // #183: batch-level verification defaults (per-task values win below).
+    const batchVerifyCmd = typeof verifyCmd === 'string' && verifyCmd.trim() ? verifyCmd.trim() : null;
+    const batchMaxRetriesRaw = Number(maxRetries);
+    const batchMaxRetries = Number.isFinite(batchMaxRetriesRaw)
+      ? Math.min(3, Math.max(0, Math.floor(batchMaxRetriesRaw)))
+      : 0;
+    const batchRequireCleanGit = Boolean(requireCleanGit);
     if (!Array.isArray(tasks) || tasks.length === 0) {
       return { status: 'error', error: 'tasks must be a non-empty array of explicit task definitions' };
     }
@@ -355,7 +381,23 @@ export function createRunSets(ctx) {
       const model = explicitModel || prefs.modelsByAgent[agent] || null;
       // #128: per-task reasoning effort, scoped to the task session (never prefs, #28).
       const effort = typeof raw.effort === 'string' && raw.effort.trim() ? raw.effort.trim() : null;
-      const mode = (typeof raw.mode === 'string' && raw.mode.trim()) || prefs.mode;
+      // #183: per-task verification wins over batch-level defaults.
+      const taskVerifyCmd =
+        typeof raw.verifyCmd === 'string' && raw.verifyCmd.trim() ? raw.verifyCmd.trim() : batchVerifyCmd;
+      const taskMaxRetriesRaw = raw.maxRetries !== undefined && raw.maxRetries !== null ? Number(raw.maxRetries) : batchMaxRetries;
+      const taskMaxRetries = Number.isFinite(taskMaxRetriesRaw)
+        ? Math.min(3, Math.max(0, Math.floor(taskMaxRetriesRaw)))
+        : 0;
+      const taskRequireCleanGit =
+        raw.requireCleanGit !== undefined && raw.requireCleanGit !== null
+          ? Boolean(raw.requireCleanGit)
+          : batchRequireCleanGit;
+      const explicitTaskMode = typeof raw.mode === 'string' && raw.mode.trim() ? raw.mode.trim() : null;
+      // Worktree tasks with verification default to auto (writes are fenced);
+      // otherwise preserve the existing prefs.mode inheritance for Run-Sets.
+      const mode =
+        explicitTaskMode ||
+        (taskVerifyCmd || taskRequireCleanGit ? 'auto' : prefs.mode);
       const explicitTitle = typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : null;
       const rawLabel = (typeof raw.label === 'string' && raw.label.trim()) || explicitTitle || prompt;
       const title = explicitTitle && explicitTitle.startsWith('swarm:')
@@ -371,6 +413,11 @@ export function createRunSets(ctx) {
         model,
         effort,
         mode,
+        verifyCmd: taskVerifyCmd,
+        maxRetries: taskMaxRetries,
+        requireCleanGit: taskRequireCleanGit,
+        verification: null,
+        verificationWarning: null,
         sessionId: null,
         turnId: null,
         branch: null,
@@ -583,7 +630,7 @@ export function createRunSets(ctx) {
         callerConversationId: batchConversationId(batch),
         tasks: (snapshot.tasks || []).map((task) => ({
           ...task,
-          verification: taskVerification(task),
+          verification: task.verification || taskVerification(task),
         })),
       }));
 

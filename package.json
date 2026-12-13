@@ -4,8 +4,11 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "description": "Antigravity-native multi-agent ACP plugin with a responsive side pane, a wide Global conversation column, responsive session-scoped widgets with inline and expanded views, searchable session tabs, an Agents space that shows live delegated agents and failures and lets you hide inactive sessions, keyboard tab navigation, turn recovery, keyboard file selection, IME-aware composition, compact tool activity summaries, and hover actions for copying prompts and replies. Supports Claude Code, Codex, OpenCode, Antigravity (agy), and custom ACP agents.",
+  "description": "Antigravity-native multi-agent ACP plugin with a responsive side pane, a wide Global conversation column, responsive session-scoped widgets with inline and expanded views, searchable session tabs, an Agents space that shows live delegated agents and failures and lets you hide inactive sessions, keyboard tab navigation, turn recovery, keyboard file selection, IME-aware composition, compact tool activity summaries, and hover actions for copying prompts and replies. Includes compact delegation, verification retries and worktree integration. Supports Claude Code, Codex, OpenCode, Antigravity (agy), and custom ACP agents.",
   "bin": {
+    "acp-integrate": "scripts/acp-integrate.mjs",
+    "acp-pane": "scripts/acp-pane.mjs",
+    "acp-pipeline": "scripts/acp-pipeline.mjs",
     "acp-run": "scripts/acp-run.mjs"
   },
   "scripts": {

@@ -135,6 +135,7 @@ if (isMain && process.env.ACP_AGY_NESTED === '1') {
   });
   sseServer = createSseServer({
     hub,
+    dataDir,
     eventBus,
     widgetStore,
     onWidgetCreated: (record) => hub.recordWidget(record),

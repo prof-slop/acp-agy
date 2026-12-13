@@ -79,6 +79,29 @@ For long turns, pass `waitSec: 0` to `acp_delegate` and run the returned `waitCm
 
 `acp_wait` is also available as a synchronous fallback for up to 300 seconds. The plugin saves composer drafts per tab and writes queued prompts to disk. Prompts queue when an agent delegates with `queueIfBusy`, or when you press Enter in the pane while a turn is still running. Queued prompts keep their attached files and run in order after the current turn. **Stop** clears the queue. After a restart, queued prompts come back paused (shown as an `N queued · Resume · Clear` chip) and do not run on their own. Queued prompts can also be edited, reordered, or removed one by one from the composer (by stable queue id, so a prompt that starts while you are editing is never mutated by mistake); attachments are preserved, and paused queues still stay paused after a restart.
 
+### Compact delegation and verification
+
+Use `responseMode: "summary"` with `acp_delegate` or `acp_wait` for a bounded excerpt, file and tool counts, and verification results. The default is `"full"`. Agent discovery is lean by default. Pass `verbose: true` to `acp_list_agents` for full capabilities. See the [acp-delegate skill](skills/acp-delegate/SKILL.md) for routing, queues and parallel runs.
+
+Append `--compact` to the returned waiter command to omit raw replies. Add `--wait-through-permissions` to keep waiting while you approve live requests in the pane. This flag never grants approval. A terminal permission block still exits with code 1.
+
+Set `verifyCmd` on a delegation or Run-Set, with optional per-task overrides. A failed check can prompt the same session to fix and retry (`maxRetries` defaults to 0, capped at 3). Add `requireCleanGit: true` to check for uncommitted changes. Inspect `verification.passed` even when the turn says `completed`. **Only supply trusted commands.** Verification runs in a local shell in the session directory, outside agent approvals.
+
+### Delegation CLIs
+
+Run these from the repository root. Each script accepts `--help`.
+
+- `node scripts/acp-pane.mjs --compact --wait-through-permissions "Review the latest commit"` runs one visible turn via authenticated loopback `POST /delegate`. Start the pane server first. Its private `loopback.json` holds the bearer token (mode `0600`).
+- `node scripts/acp-run.mjs --worktree --compact --verify "npm test" --max-retries 1 "Fix the failing test"` runs headlessly. Add `--telemetry` for a local JSONL log. Both `acp-run` and `acp-pane` support `--require-clean-git` and exit 3 on exhausted verification.
+- `acp-pipeline` can scout, run a worker, verify, and request an external review with fix rounds. Save its JSON report for `acp-integrate`, which cherry-picks committed changes from a successful report, a Run-Set batch file, or ordered `--branches`. A conflict aborts the current pick and retains earlier picks. Optional `--cleanup` runs after success and preserves dirty worktrees.
+
+```sh
+node scripts/acp-pipeline.mjs --worktree --scout --verify "npm test" --review "Fix the parser and commit the change" > report.json
+node scripts/acp-integrate.mjs --batch-file report.json --target-branch integration --verify "npm test"
+```
+
+Fresh worktrees link the source checkout’s existing `node_modules` when possible. Dependencies are shared, so avoid modifying them from an isolated task. CLI worktrees live under `<dataDir>/cli/worktrees` and survive pane restarts.
+
 ### Modes and workspace safety
 
 The pane starts in `Ask` mode. Whichever mode you pick (`Ask`, `Auto`, `Plan`, or an agent-specific mode) persists globally across sessions, chats, and restarts. Client-side writes outside the active workspace, including writes through symlinks, always ask for confirmation. When an agent asks a structured question (ACP form elicitation — for example OpenCode's `question` tool), it appears as a form above the composer with its options and an optional custom-answer field; answering sends the choice back to the model, and cancelling lets it continue without one. Headless/delegated runs with no pane open are cancelled immediately rather than left waiting.

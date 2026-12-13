@@ -14,11 +14,41 @@ const isBatchState = (s) => Boolean(s && typeof s.batchId === 'string' && s.batc
 const isTerminalState = (s) =>
   s?.terminal === true || (isBatchState(s) ? BATCH_TERMINAL_STATUSES.has(s?.status) : TERMINAL_STATUSES.has(s?.status));
 
+/** #182: strip raw response text (any nesting/task) for compact printed output. */
+export function compactWaitState(state) {
+  if (!state || typeof state !== 'object') return state;
+  const clone = (value) => {
+    if (Array.isArray(value)) return value.map(clone);
+    if (value && typeof value === 'object') {
+      const out = {};
+      for (const [key, val] of Object.entries(value)) {
+        if (key === 'responseText' || key === 'partialOutput' || key === 'outputTail') continue;
+        out[key] = clone(val);
+      }
+      return out;
+    }
+    return value;
+  };
+  const out = clone(state);
+  if (out.verification === undefined) {
+    const verification = out.summary?.verification ?? out.result?.verification;
+    if (verification !== undefined) out.verification = verification;
+  }
+  return out;
+}
+
 export function parseWaitArgs(argv) {
-  const out = { file: null, afterSeq: 0, timeoutSec: 0, pollMs: 2000 };
+  const out = { file: null, afterSeq: 0, timeoutSec: 0, pollMs: 2000, compact: false, waitThroughPermissions: false };
+  const valueOptions = ['--file', '--state-file', '--batch-file', '--after-seq', '--timeout', '--poll-ms'];
+  const flagOptions = ['--compact', '--wait-through-permissions', '--wait-through-permission'];
   for (let i = 0; i < argv.length; i += 1) {
     const key = argv[i];
-    if (!['--file', '--state-file', '--batch-file', '--after-seq', '--timeout', '--poll-ms'].includes(key)) {
+    if (flagOptions.includes(key)) {
+      if (key === '--compact') out.compact = true;
+      else out.waitThroughPermissions = true;
+      continue;
+    }
+    if (!valueOptions.includes(key)) {
       throw new Error(`Unknown option: ${key}`);
     }
     const value = argv[++i];
@@ -36,7 +66,8 @@ export function parseWaitArgs(argv) {
   return out;
 }
 
-export function waitForTurnState({ file, afterSeq = 0, timeoutSec = 0, pollMs = 2000, read = readFileSync, watchFn = watch, kill = process.kill, now = Date.now } = {}) {
+export function waitForTurnState({ file, afterSeq = 0, timeoutSec = 0, pollMs = 2000, compact = false, waitThroughPermissions = false, waitThroughPermission = false, read = readFileSync, watchFn = watch, kill = process.kill, now = Date.now } = {}) {
+  const waitThrough = Boolean(waitThroughPermissions || waitThroughPermission);
   return new Promise((resolve) => {
     const started = now();
     let watcher;
@@ -50,7 +81,7 @@ export function waitForTurnState({ file, afterSeq = 0, timeoutSec = 0, pollMs = 
       watcher?.close();
       clearInterval(timer);
       if (timeoutTimer) clearTimeout(timeoutTimer);
-      resolve({ state, code });
+      resolve({ state: compact ? compactWaitState(state) : state, code });
     };
     const finishTerminal = (s) => {
       if (isBatchState(s)) {
@@ -88,7 +119,11 @@ export function waitForTurnState({ file, afterSeq = 0, timeoutSec = 0, pollMs = 
         return;
       }
       const permissionSeq = Number(s.lastPermissionSeq ?? s.seq);
-      if (s.status === 'needs_permission' && permissionSeq > afterSeq) {
+      // #182: --wait-through-permissions keeps waiting silently through a
+      // non-terminal needs_permission (terminal check above already ran, so
+      // !isTerminalState(s) holds here) until resolution, timeout, or exit.
+      // Without the flag the exit-2 behaviour below is unchanged.
+      if (s.status === 'needs_permission' && permissionSeq > afterSeq && !waitThrough) {
         const script = fileURLToPath(import.meta.url);
         const waitCmd = `node ${shellQuote(script)} --file ${shellQuote(file)} --after-seq ${s.seq}`;
         if (isBatchState(s)) {
@@ -146,6 +181,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
     const args = parseWaitArgs(process.argv.slice(2));
     const { state, code } = await waitForTurnState({
       file: args.file, afterSeq: args.afterSeq, timeoutSec: args.timeoutSec, pollMs: args.pollMs,
+      compact: args.compact, waitThroughPermissions: args.waitThroughPermissions,
     });
     process.stdout.write(`${JSON.stringify(state)}\n`);
     process.exitCode = code;

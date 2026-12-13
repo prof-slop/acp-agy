@@ -13,6 +13,31 @@ function clip(value, max) {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
 
+/** #182: compact verification evidence, only when the turn recorded any. */
+export function compactVerification(verification) {
+  if (!verification) return undefined;
+  if (verification === true) return { reported: true };
+  if (typeof verification === 'string') return { reported: true, command: clip(verification, 200) };
+  if (typeof verification === 'object') {
+    const out = {};
+    if (verification.reported !== undefined) out.reported = Boolean(verification.reported);
+    const command = verification.command || verification.cmd;
+    if (command) out.command = clip(command, 200);
+    if (verification.status) out.status = clip(verification.status, 80);
+    else if (verification.passed !== undefined) out.status = verification.passed ? 'passed' : 'failed';
+    if (verification.passed !== undefined) out.passed = Boolean(verification.passed);
+    if (Number.isInteger(verification.attempts)) out.attempts = verification.attempts;
+    if (typeof verification.cleanGit === 'boolean' || verification.cleanGit === null) out.cleanGit = verification.cleanGit;
+    if (typeof verification.durationMs === 'number') out.durationMs = verification.durationMs;
+    if (typeof verification.exitCode === 'number') out.exitCode = verification.exitCode;
+    if (typeof verification.at === 'number') out.at = verification.at;
+    if (verification.error) out.error = clip(verification.error, 200);
+    if (Object.keys(out).length === 0) out.reported = true;
+    return out;
+  }
+  return { reported: Boolean(verification) };
+}
+
 /** Tail of the response (the conclusion lives at the end), hard-capped at maxChars. */
 export function excerptTail(text, maxChars = MAX_EXCERPT_CHARS) {
   const s = String(text ?? '').trim();
@@ -56,6 +81,16 @@ export function buildTurnSummary(turn, { gitChangeset } = {}) {
       labels: failed.slice(0, MAX_FAILURE_LABELS).map((t) => clip(t.title || t.toolKind || 'Tool call', MAX_LABEL_CHARS)),
     },
   };
+  // #182: keep verification + transcript pointer compact when present; absent
+  // values stay absent so the summary shape/length is unchanged for older turns.
+  const verification = compactVerification(turn.verification);
+  if (verification) summary.verification = verification;
+  const transcriptFile = typeof turn.transcriptFile === 'string' && turn.transcriptFile
+    ? turn.transcriptFile
+    : typeof turn.transcriptPath === 'string' && turn.transcriptPath
+      ? turn.transcriptPath
+      : null;
+  if (transcriptFile) summary.transcriptFile = transcriptFile.slice(0, MAX_PATH_CHARS);
   if (turn.status === 'needs_permission') {
     const p = turn.pendingPermission;
     if (p) {

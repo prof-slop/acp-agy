@@ -1,5 +1,7 @@
 import http from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import {
   WIDGET_CSP_HEADER,
   buildWidgetViewerHtml,
@@ -11,6 +13,8 @@ import {
 // #157: POST /widgets bodies are bounded (widget records themselves are capped
 // at 1.5 MiB by the store; the raw JSON envelope gets a little headroom).
 const MAX_WIDGET_BODY_BYTES = Math.floor(1.6 * 1024 * 1024);
+// #184: POST /delegate bodies carry a prompt plus delegation flags only.
+const MAX_DELEGATE_BODY_BYTES = Math.floor(1.6 * 1024 * 1024);
 
 function widgetUnavailableHtml() {
   return `<!DOCTYPE html>
@@ -68,11 +72,14 @@ export function createSseServer({
   onWidgetCreated = null,
   getWorkspaceRoots = null,
   isWidgetSessionAvailable = null,
+  dataDir = null,
 } = {}) {
   if (host !== '127.0.0.1') {
     throw new Error(`SSE server must bind strictly to 127.0.0.1 (got ${host})`);
   }
 
+  // The event token travels in URLs. Keep command execution credentials file-only.
+  const delegateToken = randomBytes(32).toString('hex');
   const token = randomBytes(24).toString('hex');
   const activeStreams = new Set();
   let clientConfig = null;
@@ -97,6 +104,118 @@ export function createSseServer({
 
   function anyToken(req, reqUrl) {
     return headerToken(req) || reqUrl.searchParams.get('token') || '';
+  }
+
+  // #184: bearer token for the loopback delegation endpoint.
+  function bearerToken(req) {
+    const auth = req.headers?.authorization;
+    if (typeof auth === 'string' && auth) {
+      const match = auth.match(/^Bearer\s+(.+)$/i);
+      return match ? match[1].trim() : '';
+    }
+    return '';
+  }
+
+  function loopbackFilePath() {
+    return dataDir ? path.join(path.resolve(dataDir), 'loopback.json') : null;
+  }
+
+  // #184: atomically publish loopback discovery info for scripts/acp-pane.mjs.
+  function writeLoopbackFile(origin) {
+    const file = loopbackFilePath();
+    if (!file) return;
+    const dir = path.dirname(file);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const payload = { pid: process.pid, origin, token: delegateToken, updatedAt: new Date().toISOString() };
+    const tmp = path.join(dir, `.loopback.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+    writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    try { chmodSync(tmp, 0o600); } catch { /* best effort */ }
+    renameSync(tmp, file);
+  }
+
+  function removeLoopbackFile() {
+    const file = loopbackFilePath();
+    if (!file) return;
+    try {
+      if (!existsSync(file)) return;
+      const parsed = JSON.parse(readFileSync(file, 'utf8'));
+      if (Number(parsed?.pid) !== process.pid || parsed.token !== delegateToken) return;
+      rmSync(file, { force: true });
+    } catch {
+      // Only remove the file when we can prove this process owns it.
+    }
+  }
+
+  async function readJsonBody(req, res, maxBytes) {
+    const chunks = [];
+    let total = 0;
+    let tooLarge = false;
+    try {
+      for await (const chunk of req) {
+        total += chunk.length;
+        if (total > maxBytes) {
+          tooLarge = true;
+          chunks.length = 0;
+        } else if (!tooLarge) {
+          chunks.push(chunk);
+        }
+      }
+    } catch {
+      writeJson(res, 400, { error: 'Bad request' });
+      return null;
+    }
+    if (tooLarge) {
+      writeJson(res, 413, { error: 'Delegate payload too large' });
+      return null;
+    }
+    try {
+      return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+      writeJson(res, 400, { error: 'Invalid JSON' });
+      return null;
+    }
+  }
+
+  // #184: authenticated loopback delegation for scripts/acp-pane.mjs (1-turn CLI).
+  async function handlePostDelegate(req, res) {
+    if (!isValidToken(bearerToken(req), delegateToken)) {
+      writeJson(res, 401, { error: 'Unauthorized' });
+      return;
+    }
+    if (closed) {
+      writeJson(res, 503, { error: 'Server closing' });
+      return;
+    }
+    if (!hub || typeof hub.delegatePrompt !== 'function') {
+      writeJson(res, 503, { error: 'Delegation unavailable' });
+      return;
+    }
+    const body = await readJsonBody(req, res, MAX_DELEGATE_BODY_BYTES);
+    if (body === null && res.writableEnded) return;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      writeJson(res, 400, { error: 'Delegate payload must be a JSON object' });
+      return;
+    }
+    if (typeof body.prompt !== 'string' || !body.prompt.trim()) {
+      writeJson(res, 400, { error: 'prompt is required' });
+      return;
+    }
+    let result;
+    try {
+      result = await hub.delegatePrompt({ ...body, waitSec: 0 });
+    } catch (err) {
+      writeJson(res, 500, { error: err?.message || String(err) });
+      return;
+    }
+    let waitInfo = null;
+    try {
+      if (result && typeof result === 'object' && result.sessionId && result.turnId && typeof hub.getTurnWaitInfo === 'function') {
+        waitInfo = hub.getTurnWaitInfo(result.sessionId, result.turnId);
+      }
+    } catch {
+      waitInfo = null;
+    }
+    writeJson(res, 200, { ...(result || {}), ...(waitInfo || {}) });
   }
 
   function decodeSegment(segment) {
@@ -351,6 +470,10 @@ export function createSseServer({
         await handlePostWidget(req, res);
         return;
       }
+      if (req.method === 'POST' && reqUrl.pathname === '/delegate') {
+        await handlePostDelegate(req, res);
+        return;
+      }
       const widgetsMatch = reqUrl.pathname.match(/^\/widgets\/([^/]+)$/);
       if (req.method === 'GET' && widgetsMatch) {
         handleGetWidgetJson(req, res, reqUrl, decodeSegment(widgetsMatch[1]));
@@ -497,6 +620,9 @@ export function createSseServer({
         const origin = `http://127.0.0.1:${actualPort}`;
         const url = `${origin}/events`;
         clientConfig = { url, token, origin };
+        // #184: discovery file for the 1-turn pane CLI; best-effort so a
+        // restricted dataDir never blocks the SSE server itself.
+        try { writeLoopbackFile(origin); } catch { /* ignore */ }
         resolve({ origin, url, token, port: actualPort });
       };
       httpServer.once('error', onError);
@@ -533,6 +659,7 @@ export function createSseServer({
     }
     await closeHttpServer();
     startPromise = null;
+    removeLoopbackFile();
   }
 
   return {

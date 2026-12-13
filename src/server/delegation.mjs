@@ -2,6 +2,7 @@
 // Owns startTurn's journal/stream lifecycle, sendUserPrompt, delegatePrompt
 // (with #66 stageOnly / queueIfBusy), waitForTurn, cancellation and readSession.
 import { randomUUID } from 'node:crypto';
+import { exec, execFile } from 'node:child_process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { buildTurnSummary } from './turn-summary.mjs';
@@ -16,6 +17,117 @@ function makeTitleFromText(text) {
 }
 
 const MAX_QUEUED_PROMPTS = 10;
+
+// #183: self-verifying delegations.
+export const VERIFY_TIMEOUT_MS = 180_000;
+export const VERIFY_OUTPUT_TAIL_CHARS = 1500;
+
+export function clampMaxRetries(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.min(3, Math.max(0, Math.floor(n)));
+}
+
+export function tailText(text, max = VERIFY_OUTPUT_TAIL_CHARS) {
+  const s = String(text ?? '');
+  return s.length <= max ? s : s.slice(s.length - max);
+}
+
+function execShell(command, cwd, timeoutMs = VERIFY_TIMEOUT_MS) {
+  return new Promise((resolve) => {
+    exec(
+      command,
+      { cwd, shell: true, timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' },
+      (err, stdout, stderr) => {
+        let exitCode = 0;
+        if (err) {
+          exitCode = typeof err.code === 'number' ? err.code : 1;
+        }
+        resolve({ exitCode, output: `${stdout || ''}${stderr || ''}` });
+      },
+    );
+  });
+}
+
+function execGitStatus(cwd) {
+  return new Promise((resolve) => {
+    execFile(
+      'git',
+      ['status', '--porcelain'],
+      { cwd, timeout: 30_000, maxBuffer: 1024 * 1024, encoding: 'utf8' },
+      (err, stdout, stderr) => {
+        if (err) {
+          resolve({ ok: false, output: `${stdout || ''}${stderr || ''}`.trim() });
+          return;
+        }
+        resolve({ ok: true, output: String(stdout || '') });
+      },
+    );
+  });
+}
+
+export async function runVerification({
+  verifyCmd = null,
+  requireCleanGit = false,
+  cwd,
+  attempts = 1,
+  timeoutMs = VERIFY_TIMEOUT_MS,
+} = {}) {
+  const command = typeof verifyCmd === 'string' && verifyCmd.trim() ? verifyCmd.trim() : null;
+  let exitCode = command ? null : 0;
+  let output = '';
+  let passed = true;
+
+  if (command) {
+    const res = await execShell(command, cwd, timeoutMs);
+    exitCode = res.exitCode;
+    output = res.output;
+    passed = res.exitCode === 0;
+  }
+
+  // Always report cleanGit when we can determine it; only gate `passed` on
+  // it when requireCleanGit was requested.
+  let cleanGit = null;
+  const gitRes = await execGitStatus(cwd);
+  if (gitRes.ok) {
+    cleanGit = gitRes.output.trim() === '';
+    if (requireCleanGit && !cleanGit) {
+      passed = false;
+      output = `${output}${output && !output.endsWith('\n') ? '\n' : ''}${gitRes.output}`;
+      if (!command) exitCode = 1;
+    }
+  } else if (requireCleanGit) {
+    cleanGit = false;
+    passed = false;
+    if (gitRes.output) output = `${output}${output ? '\n' : ''}${gitRes.output}`;
+    if (!command) exitCode = 1;
+  }
+
+  return {
+    passed,
+    command,
+    exitCode,
+    attempts,
+    cleanGit,
+    outputTail: tailText(output, VERIFY_OUTPUT_TAIL_CHARS),
+  };
+}
+
+export function buildVerificationRetryPrompt(verification, { retryNumber = 1, maxRetries = 0 } = {}) {
+  const lines = [
+    'Verification failed. Please fix the problem and try again.',
+    `Retry ${retryNumber} of ${maxRetries}.`,
+  ];
+  if (verification?.command) lines.push(`Verification command: ${verification.command}`);
+  if (typeof verification?.exitCode === 'number') lines.push(`Exit code: ${verification.exitCode}`);
+  if (verification && 'cleanGit' in verification) {
+    lines.push(`Git working tree clean: ${verification.cleanGit === true ? 'yes' : verification.cleanGit === false ? 'no' : 'unknown'}`);
+  }
+  if (verification?.outputTail) {
+    lines.push('', 'Verification output (tail):', verification.outputTail);
+  }
+  return lines.join('\n');
+}
 
 export function createDelegation(ctx) {
   const {
@@ -41,7 +153,23 @@ export function createDelegation(ctx) {
     finalizeBackgroundStream,
   } = ctx;
 
-  function startTurn({ session, text, files = [], source = 'user', mode, modelId, effort = null, preserveTitle = false }) {
+  function startTurn({
+    session,
+    text,
+    files = [],
+    source = 'user',
+    mode,
+    modelId,
+    effort = null,
+    preserveTitle = false,
+    verifyCmd = null,
+    maxRetries = 0,
+    requireCleanGit = false,
+  }) {
+    const verifyCommand = typeof verifyCmd === 'string' && verifyCmd.trim() ? verifyCmd.trim() : null;
+    const verifyMaxRetries = clampMaxRetries(maxRetries);
+    const verifyRequireCleanGit = Boolean(requireCleanGit);
+    const hasVerification = Boolean(verifyCommand || verifyRequireCleanGit);
     if (activeTurns.has(session.sessionId)) {
       throw new Error(`Session "${session.sessionId}" is currently busy`);
     }
@@ -84,6 +212,8 @@ export function createDelegation(ctx) {
 
     const turn = {
       idPrefix: turnId,
+      worktreePath: session.worktreePath,
+      worktreeBranch: session.worktreeBranch,
       turnId,
       sessionId: session.sessionId,
       agentId: session.agentId,
@@ -108,6 +238,10 @@ export function createDelegation(ctx) {
       status: 'running',
       acceptingUpdates: false,
       error: null,
+      verification: null,
+      verifyCmd: verifyCommand,
+      maxRetries: verifyMaxRetries,
+      requireCleanGit: verifyRequireCleanGit,
       headlessBlockedReason: null,
       step: null, // #179: live label for BackgroundRun.step
       progressListeners: new Set(),
@@ -204,7 +338,95 @@ export function createDelegation(ctx) {
         } else if (promptRes?.stopReason === 'cancelled') {
           turn.status = 'cancelled';
         } else {
-          turn.status = 'completed';
+          turn.status = hasVerification ? 'running' : 'completed';
+        }
+
+        // #183: self-verification loop on the same bound ACP session. The
+        // outer turn (donePromise / waiters / Run-Set finish) only resolves
+        // after verification passes or retries are exhausted.
+        if (turn.status === 'running' && hasVerification) {
+          let attempts = 0;
+          while (true) {
+            attempts += 1;
+            turn.verifying = true;
+            const verification = await runVerification({
+              verifyCmd: verifyCommand,
+              requireCleanGit: verifyRequireCleanGit,
+              cwd: session.cwd,
+              attempts,
+            });
+            turn.verifying = false;
+            turn.verification = verification;
+            if (verification.passed || turn.cancelBeforePrompt) break;
+            if (attempts > verifyMaxRetries) break;
+
+            const retryText = buildVerificationRetryPrompt(verification, {
+              retryNumber: attempts,
+              maxRetries: verifyMaxRetries,
+            });
+            updateTranscriptItem(
+              session.sessionId,
+              {
+                id: `user_${turnId}_retry_${attempts}`,
+                turnId,
+                kind: 'user',
+                source: 'gemini',
+                text: retryText,
+                files: [],
+                ts: Date.now(),
+              },
+              { touchIndex: false },
+            );
+
+            let retryRes;
+            try {
+              retryRes = await bound.conn.sendPrompt({
+                acpSessionId: bound.acpSessionId,
+                promptBlocks: [{ type: 'text', text: retryText }],
+              });
+            } catch (retryErr) {
+              turn.status = turn.headlessBlockedReason ? 'needs_permission' : 'error';
+              turn.error = retryErr?.message || String(retryErr);
+              break;
+            }
+
+            if (turn.currentThoughtId && !turn.thoughtClosed) {
+              turn.thoughtClosed = true;
+              updateTranscriptItem(
+                session.sessionId,
+                {
+                  id: turn.currentThoughtId,
+                  turnId,
+                  kind: 'thought',
+                  text: turn.thoughtText,
+                  durationMs: Date.now() - (turn.thoughtStartedAt || turn.startedAt),
+                  streaming: false,
+                },
+                { flush: false, touchIndex: false },
+              );
+            }
+            if (turn.currentAssistantId) {
+              finalizeCurrentAssistant(turn, session.sessionId, session.agentId, { flush: true, touchIndex: true });
+            } else {
+              sessionStore.flushTranscript?.(session.sessionId);
+              sessionStore.update(session.sessionId, {});
+            }
+
+            if (turn.headlessBlockedReason) {
+              turn.status = 'needs_permission';
+              turn.error = `Action requires approval in ACP pane (${turn.headlessBlockedReason}). Open the ACP pane or switch mode to Auto.`;
+              break;
+            }
+            if (retryRes?.stopReason === 'cancelled') {
+              turn.status = 'cancelled';
+              break;
+            }
+            // Re-verify now that the retry prompt has finished.
+          }
+          if (turn.status === 'running') turn.status = turn.cancelBeforePrompt ? 'cancelled' : 'completed';
+          if (turn.status === 'completed' && turn.verification && !turn.verification.passed) {
+            turn.verificationWarning = `Verification failed after ${turn.verification.attempts} attempt(s)${turn.verification.command ? ` running "${turn.verification.command}"` : ''}${turn.verification.cleanGit === false ? ' (working tree is not clean)' : ''}.`;
+          }
         }
       } catch (err) {
         turn.status = turn.headlessBlockedReason ? 'needs_permission' : 'error';
@@ -296,6 +518,7 @@ export function createDelegation(ctx) {
                   mode: next.mode,
                   modelId: next.modelId,
                   effort: next.effort ?? null,
+                  verifyCmd: next.verifyCmd, maxRetries: next.maxRetries, requireCleanGit: next.requireCleanGit,
                 });
               }
             });
@@ -329,6 +552,8 @@ export function createDelegation(ctx) {
         deletions: f.deletions || 0,
       })),
       summary: buildTurnSummary(turn, { gitChangeset }),
+      ...(turn.verification ? { verification: turn.verification } : {}),
+      ...(turn.verificationWarning ? { verificationWarning: turn.verificationWarning } : {}),
       ...(turn.modelWarning ? { modelWarning: turn.modelWarning } : {}),
       ...(turn.effortWarning ? { effortWarning: turn.effortWarning } : {}),
       ...(turn.error ? { error: turn.error } : {}),
@@ -381,10 +606,10 @@ export function createDelegation(ctx) {
   }
 
   async function cancelTurn(sessionId, turnId) {
-    if (turnId) {
+    if (turnId || activeTurns.get(sessionId)?.verifying) {
       const turn = activeTurns.get(sessionId);
-      if (turn?.turnId !== turnId) return { ok: false };
-      if (!turn.acceptingUpdates) {
+      if (turnId && turn?.turnId !== turnId) return { ok: false };
+      if (turn.verifying || !turn.acceptingUpdates) {
         turn.cancelBeforePrompt = true;
         return { ok: true };
       }
@@ -427,7 +652,7 @@ export function createDelegation(ctx) {
     }
   }
 
-  function queuePromptForSession(session, { text, files = [], source = 'gemini', mode, modelId, effort = null }) {
+  function queuePromptForSession(session, { text, files = [], source = 'gemini', mode, modelId, effort = null, verificationOptions }) {
     const length = promptQueue.length(session.sessionId);
     if (length >= MAX_QUEUED_PROMPTS) {
       return {
@@ -447,6 +672,7 @@ export function createDelegation(ctx) {
       mode,
       modelId,
       ...(effort ? { effort } : {}),
+      ...verificationOptions,
       queuedAt: Date.now(),
     });
     return {
@@ -469,6 +695,7 @@ export function createDelegation(ctx) {
     model,
     effort,
     mode,
+    autoMode = false,
     cwd,
     sessionId,
     newSession = false,
@@ -480,6 +707,9 @@ export function createDelegation(ctx) {
     waitSec = 45,
     stageOnly = false,
     queueIfBusy = false,
+    verifyCmd = null,
+    maxRetries = 0,
+    requireCleanGit = false,
     onProgress,
     callerConversationId = null,
   } = {}) {
@@ -504,7 +734,20 @@ export function createDelegation(ctx) {
     const focusedSessionId = ctx.getFocusedSessionId(callerConversationId);
     const targetAgent = agent || prefs.agent;
     const targetCwd = cwd ? path.resolve(cwd) : ws.cwd;
-    const targetMode = mode || prefs.mode;
+    // #183: normalize verification options (clamped retries) once, here.
+    const verificationOptions = {
+      verifyCmd: typeof verifyCmd === 'string' && verifyCmd.trim() ? verifyCmd.trim() : null,
+      maxRetries: clampMaxRetries(maxRetries),
+      requireCleanGit: Boolean(requireCleanGit),
+    };
+    const explicitMode = typeof mode === 'string' && mode.trim() ? mode.trim() : null;
+    // Worktree writes are already fenced to the worktree boundary, so an
+    // implicit delegation there defaults to auto instead of inheriting a
+    // possibly-ask prefs.mode. An explicit mode (e.g. from Run-Sets, which
+    // resolves prefs itself) is always honoured.
+    const targetMode =
+      explicitMode ||
+      (normalizedIsolate === 'worktree' || autoMode ? 'auto' : prefs.mode);
     const explicitModel = typeof model === 'string' && model.trim() ? model.trim() : null;
     const targetModel = explicitModel || prefs.modelsByAgent[targetAgent] || null;
     // #128: delegated effort is scoped to the target session and never written to prefs (#28).
@@ -564,6 +807,7 @@ export function createDelegation(ctx) {
         if (queueIfBusy) {
           return queuePromptForSession(session, {
             text: cleaned,
+            verificationOptions,
             mode: targetMode,
             modelId: explicitModel || session.modelId || prefs.modelsByAgent[session.agentId] || null,
             effort: targetEffort,
@@ -604,6 +848,7 @@ export function createDelegation(ctx) {
         if (focusedBusy && !stageOnly && queueIfBusy) {
           return queuePromptForSession(session, {
             text: cleaned,
+            verificationOptions,
             mode: targetMode,
             modelId: targetModel,
             effort: targetEffort,
@@ -666,6 +911,7 @@ export function createDelegation(ctx) {
       modelId: turnModelId,
       effort: targetEffort,
       preserveTitle: Boolean(explicitTitle),
+      ...verificationOptions,
     });
 
     return waitOnTurn(turn, waitSec, onProgress);
@@ -699,6 +945,7 @@ export function createDelegation(ctx) {
           mode: next.mode,
           modelId: next.modelId,
           effort: next.effort ?? null,
+          verifyCmd: next.verifyCmd, maxRetries: next.maxRetries, requireCleanGit: next.requireCleanGit,
         });
       }
     }
