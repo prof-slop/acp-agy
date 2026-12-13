@@ -699,8 +699,9 @@ export class AcpConnection {
     return Promise.race([
       promise,
       new Promise((_, reject) => {
+        // Keep the timer ref'd: it is what keeps the loop alive while waiting on
+        // a hung request. finally() below clears it as soon as the race settles.
         timer = setTimeout(() => reject(new Error(`${label} timeout (${ms}ms) for ${this.agent?.id || 'agent'}`)), ms);
-        timer.unref?.();
       }),
     ]).finally(() => {
       if (timer) clearTimeout(timer);

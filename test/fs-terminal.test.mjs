@@ -262,3 +262,68 @@ test('FsHandler resolves relative readTextFile and writeTextFile paths against s
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('waitForTerminalExit resolves only after stdout is drained, not on early exit (#198)', { skip: process.platform === 'win32' }, async () => {
+  const tm = createTerminalManager();
+  try {
+    // The shell exits right away, but a background subshell keeps stdout open
+    // and writes after the exit. 'exit' fires before that data; 'close' does not.
+    const { terminalId } = tm.createTerminal({
+      sessionId: 's-drain',
+      command: 'sh',
+      args: ['-c', '(sleep 0.2; echo late-output) &'],
+      cwd: os.tmpdir(),
+    });
+    const exit = await tm.waitForTerminalExit({ terminalId });
+    assert.equal(exit.exitCode, 0);
+    assert.match(tm.terminalOutput({ terminalId }).output, /late-output/);
+  } finally {
+    tm.closeAll();
+  }
+});
+
+test('waitForTerminalExit does not hang when a background process keeps stdout open (#198)', { skip: process.platform === 'win32' }, async () => {
+  const tm = createTerminalManager({ exitDrainMs: 100 });
+  try {
+    const { terminalId } = tm.createTerminal({
+      sessionId: 's-bg',
+      command: 'sh',
+      args: ['-c', 'sleep 1 & echo started'],
+      cwd: os.tmpdir(),
+    });
+    const t0 = Date.now();
+    const exit = await tm.waitForTerminalExit({ terminalId });
+    assert.ok(Date.now() - t0 < 800, 'exit must resolve after the drain grace period, not when the background process ends');
+    assert.equal(exit.exitCode, 0);
+    assert.match(tm.terminalOutput({ terminalId }).output, /started/);
+  } finally {
+    tm.closeAll();
+  }
+});
+
+test('spawn error and the trailing close event settle the terminal exactly once (#198)', async () => {
+  const tm = createTerminalManager();
+  try {
+    const { terminalId } = tm.createTerminal({ sessionId: 's-err', command: 'definitely-not-a-real-binary-198', cwd: os.tmpdir() });
+    const first = await tm.waitForTerminalExit({ terminalId });
+    await new Promise((r) => setTimeout(r, 50)); // let any trailing 'close' arrive
+    const after = tm.terminalOutput({ terminalId });
+    assert.deepEqual(first, { exitCode: 1, signal: null });
+    assert.deepEqual(after.exitStatus, first, 'later close must not overwrite the spawn-error status');
+    assert.equal(after.output.match(/spawn error/g)?.length, 1);
+  } finally {
+    tm.closeAll();
+  }
+});
+
+test('killTerminal still settles a long-running terminal with its signal (#198)', { skip: process.platform === 'win32' }, async () => {
+  const tm = createTerminalManager();
+  try {
+    const { terminalId } = tm.createTerminal({ sessionId: 's-kill', command: 'sleep', args: ['30'], cwd: os.tmpdir() });
+    tm.killTerminal({ terminalId });
+    const exit = await tm.waitForTerminalExit({ terminalId });
+    assert.equal(exit.signal, 'SIGTERM');
+  } finally {
+    tm.closeAll();
+  }
+});

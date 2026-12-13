@@ -158,3 +158,36 @@ test('mcp-server acp_session_open uses backgroundBind and App.tsx switches optim
   assert.ok(openPos > 0 && optimisticPos > 0 && optimisticPos < openPos, 'handleSelectSession must update activeSession optimistically before awaiting acp_session_open');
   assert.match(selectBody, /selectSeqRef\.current/, 'handleSelectSession must discard stale out-of-order responses');
 });
+
+test('AcpConnection.withTimeout keeps the event loop alive until it fires and clears its timer on settle (#198)', async () => {
+  const conn = new AcpConnection({ agent: { id: 'timer-agent', name: 'Timer Agent' }, eventBus: createEventBus() });
+
+  // A hanging promise with no other handles: the timeout timer itself must
+  // hold the loop open, otherwise Node cancels the test before it rejects.
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const timers = [];
+  const cleared = new Set();
+  globalThis.setTimeout = (...args) => {
+    const t = realSetTimeout(...args);
+    timers.push(t);
+    return t;
+  };
+  globalThis.clearTimeout = (t) => {
+    cleared.add(t);
+    return realClearTimeout(t);
+  };
+  try {
+    const hung = conn.withTimeout(new Promise(() => {}), 40, 'hang');
+    const settled = conn.withTimeout(Promise.resolve('ok'), 60_000, 'fast');
+    assert.equal(timers.length, 2);
+    assert.equal(timers[0].hasRef(), true, 'withTimeout timer must stay ref\'d so the loop waits for it');
+
+    await assert.rejects(hung, /hang timeout \(40ms\)/);
+    assert.equal(await settled, 'ok');
+    assert.ok(cleared.has(timers[1]), 'timer must be cleared once the wrapped promise settles');
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+  }
+});

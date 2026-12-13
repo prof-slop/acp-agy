@@ -320,7 +320,12 @@ export function createFsHandler({
   return { readTextFile, writeTextFile };
 }
 
-export function createTerminalManager({ maxOutputBytes = 256_000 } = {}) {
+// After a child exits, wait this long for its stdio to drain before settling.
+// Normally 'close' fires first; the cap only matters when a background process
+// inherited stdout and keeps the pipe open.
+const DEFAULT_EXIT_DRAIN_MS = 2_000;
+
+export function createTerminalManager({ maxOutputBytes = 256_000, exitDrainMs = DEFAULT_EXIT_DRAIN_MS } = {}) {
   let nextId = 1;
   const terminals = new Map();
 
@@ -385,7 +390,12 @@ export function createTerminalManager({ maxOutputBytes = 256_000 } = {}) {
     child.stderr?.setEncoding('utf8');
     child.stderr?.on('data', (chunk) => appendOutput(entry, chunk));
 
+    let drainTimer = null;
     const finish = (exitCode, signal) => {
+      if (drainTimer) {
+        clearTimeout(drainTimer);
+        drainTimer = null;
+      }
       if (entry.exitStatus) return;
       entry.exitStatus = {
         exitCode: exitCode ?? null,
@@ -398,7 +408,14 @@ export function createTerminalManager({ maxOutputBytes = 256_000 } = {}) {
       appendOutput(entry, `\n[spawn error] ${err.message}\n`);
       finish(1, null);
     });
-    child.on('exit', (code, signal) => finish(code, signal));
+    // Settle on 'close' (all stdio drained), not 'exit': on Linux a fast command
+    // can exit before its last stdout chunk is read. If a background process
+    // keeps the pipe open, fall back to the exit status after a grace period.
+    child.on('close', (code, signal) => finish(code, signal));
+    child.on('exit', (code, signal) => {
+      if (entry.exitStatus || drainTimer) return;
+      drainTimer = setTimeout(() => finish(code, signal), exitDrainMs);
+    });
 
     terminals.set(terminalId, entry);
     return { terminalId };
