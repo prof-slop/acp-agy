@@ -152,9 +152,9 @@ test('History Chats view: zero agent clutter, chat-only runs, search-aware count
       assert.ok(!text.includes(title), `${title} stays out of the Chats view`);
     }
     assert.match(text, /Sessions in repo/);
-    // Counts: 3 chats (incl. the closed running one), 4 agents.
+    // Counts: 3 chats (incl. the closed running one), 5 agents (4 standalone + 1 Run-Set).
     assert.equal(countOf(h, byIdprop(h, tree, 'history-tab-chats')), '3');
-    assert.equal(countOf(h, byIdprop(h, tree, 'history-tab-agents')), '4');
+    assert.equal(countOf(h, byIdprop(h, tree, 'history-tab-agents')), '5');
     // Waiting agent -> amber (waiting) dot on the Agents tab.
     const dot = h.findAll(byIdprop(h, tree, 'history-tab-agents'), (n) => n.props?.status === 'waiting')[0];
     assert.ok(dot, 'Agents tab shows the waiting status dot');
@@ -325,7 +325,7 @@ test('History scopes results to its workspace and counts text shown in run rows 
   }));
   try {
     let tree = h.render();
-    assert.equal(countOf(h, byIdprop(h, tree, 'history-tab-agents')), '5');
+    assert.equal(countOf(h, byIdprop(h, tree, 'history-tab-agents')), '6');
     searchInput(h, tree).props.onChange({ currentTarget: { value: 'Updated task' } });
     tree = h.render();
     assert.equal(countOf(h, byIdprop(h, tree, 'history-tab-chats')), '1');
@@ -347,7 +347,7 @@ test('search counts are live and the cross-tab hint switches tabs keeping the qu
     assert.equal(countOf(h, byIdprop(h, tree, 'history-tab-agents')), '1', 'agent count follows the search');
     const hint = h.findAll(tree, (n) => String(n.props?.className || '').includes('history-cross-tab-hint'))[0];
     assert.ok(hint, 'cross-tab hint renders when the active tab has no matches');
-    assert.match(h.textOf(hint), /Show 1 matching agents/);
+    assert.match(h.textOf(hint), /Show 1 matching agent$/);
     hint.props.onClick();
     tree = h.render();
     assert.equal(byIdprop(h, tree, 'history-tab-agents').props['aria-selected'], true, 'hint switches to the Agents tab');
@@ -358,7 +358,7 @@ test('search counts are live and the cross-tab hint switches tabs keeping the qu
     searchInput(h, tree).props.onChange({ currentTarget: { value: 'Beta' } });
     tree = h.render();
     const back = h.findAll(tree, (n) => String(n.props?.className || '').includes('history-cross-tab-hint'))[0];
-    assert.match(h.textOf(back), /Show 1 matching chats/);
+    assert.match(h.textOf(back), /Show 1 matching chat$/);
     back.props.onClick();
     tree = h.render();
     assert.equal(byIdprop(h, tree, 'history-tab-chats').props['aria-selected'], true);

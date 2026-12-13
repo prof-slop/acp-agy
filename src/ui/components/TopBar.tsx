@@ -5,7 +5,7 @@ import { sessionMetaLabel } from '../toolFormat';
 import { splitChipName } from '../truncate';
 import { RunsInbox } from './RunsInbox';
 import { ChangesDrawer, type ChangesDrawerProps } from './ChangesDrawer';
-import { dedupeRunsForOpenTabs, runActivityMatchesQuery } from '../runSets';
+import { dedupeRunsForOpenTabs, runActivityMatchesQuery, runSetMatchesQuery } from '../runSets';
 import { sessionInScope } from '../keptTabs';
 import {
   crossTabHintTarget,
@@ -714,9 +714,15 @@ export function TopBar({
   const chatRuns = matchingRuns.filter((run) => !agentRunIds.has(run.sessionId));
   const chatRunIds = new Set(chatRuns.map((run) => run.sessionId));
   const draftMatchesChat = openHistoryTabs.some((s) => draftSession?.sessionId === s.sessionId);
+  const matchingRunSets = (runSets || []).filter((rs) => runSetMatchesQuery(rs, historyQuery));
+  const runSetChildIds = new Set((runSets || []).flatMap((rs) => rs.tasks.map((task) => task.sessionId)));
+  const standaloneMatchingAgents = matchingAgentSessions.filter((s) => !runSetChildIds.has(s.sessionId));
   const historyCounts = {
     chats: matchingChatSessions.length + (draftMatchesChat ? 1 : 0),
-    agents: matchingAgentSessions.length + [...agentRunIds].filter((id) => !sessionsById.has(id)).length,
+    agents:
+      standaloneMatchingAgents.length +
+      matchingRunSets.length +
+      [...agentRunIds].filter((id) => !sessionsById.has(id) && !runSetChildIds.has(id)).length,
   };
   const crossHintTarget = crossTabHintTarget(historyTab, historyCounts, historyQuery);
   const allAgentSessions = historySessions.filter(isAgenticHistorySession);
@@ -734,7 +740,6 @@ export function TopBar({
   const finishedClearRunSetIds = finishedRunSetIds(runSets, {
     runningIds: liveRunIds, waitingSessionIds: waitingIds, backgroundRuns, queues,
   });
-  const runSetChildIds = new Set((runSets || []).flatMap((rs) => rs.tasks.map((task) => task.sessionId)));
   const standaloneFinishedClearIds = finishedClearIds.filter((id) => !runSetChildIds.has(id));
   const confirmedClearIds = clearCandidates?.sessionIds.filter(
     (id) => standaloneFinishedClearIds.includes(id),
@@ -1424,6 +1429,16 @@ export function TopBar({
             <div
               className="popover right history-popover"
               {...sessionsMenu.menuProps}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && clearCandidates) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setClearCandidates(null);
+                  focusHistoryTab('agents');
+                  return;
+                }
+                sessionsMenu.menuProps.onKeyDown?.(e);
+              }}
               aria-label="Sessions"
               onBlur={(e) => {
                 if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget) &&
@@ -1505,7 +1520,11 @@ export function TopBar({
                     focusHistoryTab(crossHintTarget);
                   }}
                 >
-                  Show {crossHintTarget === 'agents' ? historyCounts.agents : historyCounts.chats} matching {crossHintTarget}
+                  {(() => {
+                    const count = crossHintTarget === 'agents' ? historyCounts.agents : historyCounts.chats;
+                    const noun = crossHintTarget === 'agents' ? (count === 1 ? 'agent' : 'agents') : (count === 1 ? 'chat' : 'chats');
+                    return `Show ${count} matching ${noun}`;
+                  })()}
                 </button>
               )}
               {historyTab === 'chats' ? (
@@ -1589,7 +1608,7 @@ export function TopBar({
                   />
                   <div className="popover-heading history-agents-heading">
                     <span>Agents in {wsName}</span>
-                    {canClearFinished && (clearingFinished || (clearFinishedCount > 0 && !clearCandidates)) && (
+                    {canClearFinished && (clearingFinished || (clearFinishedCount > 0 && !clearCandidates && (!historyQuery.trim() || matchingAgentSessions.length > 0 || matchingRunSets.length > 0 || agentRuns.length > 0))) && (
                       <button
                         type="button"
                         className="history-clear-btn"
