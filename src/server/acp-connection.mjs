@@ -342,6 +342,7 @@ export class AcpConnection {
 
   buildClientApp() {
     const fsHandler = createFsHandler({
+      getSessionCwd: (params) => this.getContextForAcpSession(params.sessionId)?.cwd || null,
       getAllowedRoots: (params) => {
         const ctx = this.getContextForAcpSession(params.sessionId);
         return [ctx.cwd, ...(ctx.workspacePaths || [])].filter(Boolean);

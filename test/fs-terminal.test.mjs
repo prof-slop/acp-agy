@@ -227,3 +227,38 @@ test('computeUnifiedDiff preserves identical, created, and deleted file behavior
     deletions: 2,
   });
 });
+
+
+test('FsHandler resolves relative readTextFile and writeTextFile paths against session cwd (#188)', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-agy-rel-cwd-'));
+  const worktree = path.join(dir, 'worktree-a');
+  mkdirSync(worktree, { recursive: true });
+  let approvalRequests = 0;
+
+  try {
+    const fsHandler = createFsHandler({
+      getSessionCwd: () => worktree,
+      getAllowedRoots: () => [worktree],
+      requestApproval: async () => {
+        approvalRequests += 1;
+        return false;
+      },
+    });
+
+    await fsHandler.writeTextFile({ path: 'nested/hello.txt', content: 'from-worktree\n', sessionId: 's1' });
+    assert.equal(approvalRequests, 0, 'relative write inside session worktree should not prompt for approval');
+    assert.equal(readFileSync(path.join(worktree, 'nested', 'hello.txt'), 'utf8'), 'from-worktree\n');
+
+    const readOut = await fsHandler.readTextFile({ path: 'nested/hello.txt', sessionId: 's1' });
+    assert.equal(readOut.content, 'from-worktree\n');
+
+    await assert.rejects(
+      () => fsHandler.writeTextFile({ path: '../outside.txt', content: 'nope\n', sessionId: 's1' }),
+      /denied|outside|approval/i,
+      'relative path traversal escaping session worktree must still require approval',
+    );
+    assert.equal(approvalRequests, 1, 'path traversal outside worktree should trigger approval prompt');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

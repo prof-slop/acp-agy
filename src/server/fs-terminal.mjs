@@ -233,14 +233,25 @@ export function computeUnifiedDiff(filePath, beforeText = '', afterText = '') {
 
 export function createFsHandler({
   getAllowedRoots,
+  getSessionCwd,
   requestApproval,
   onFileWritten,
   maxReadBytes = DEFAULT_MAX_READ_BYTES,
 } = {}) {
   const readCap = Math.max(64, Number(maxReadBytes) || DEFAULT_MAX_READ_BYTES);
 
+  function resolveSessionPath(rawPath, params, roots) {
+    if (path.isAbsolute(rawPath)) return path.resolve(rawPath);
+    const sessionCwd = typeof getSessionCwd === 'function' ? getSessionCwd(params) : null;
+    const baseDir = sessionCwd || (Array.isArray(roots) && roots[0]) || process.cwd();
+    return path.resolve(baseDir, rawPath);
+  }
+
   async function readTextFile(params = {}) {
-    const filePath = path.resolve(String(params.path || ''));
+    const rawPath = String(params.path || '').trim();
+    if (!rawPath) throw new Error('Missing file path');
+    const roots = typeof getAllowedRoots === 'function' ? getAllowedRoots(params) : [];
+    const filePath = resolveSessionPath(rawPath, params, roots);
     const stat = statSync(filePath);
     if (params.line === undefined && params.limit === undefined) {
       if (stat.size > readCap) {
@@ -269,8 +280,8 @@ export function createFsHandler({
   async function writeTextFile(params = {}) {
     const rawPath = String(params.path || '').trim();
     if (!rawPath) throw new Error('Missing file path');
-    const absPath = path.resolve(rawPath);
     const roots = typeof getAllowedRoots === 'function' ? getAllowedRoots(params) : [];
+    const absPath = resolveSessionPath(rawPath, params, roots);
     const within = isPathWithinRoots(absPath, roots);
 
     if (!within) {
