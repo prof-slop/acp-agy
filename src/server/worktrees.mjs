@@ -4,13 +4,17 @@ import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -129,7 +133,52 @@ function writeManifestAtomic(dataDir, manifest) {
   renameSync(tmpPath, filePath);
 }
 
-export function createSessionWorktree({ repoCwd, dataDir, sessionId, baseRef = 'HEAD' } = {}) {
+// #183: unlink a bootstrapped node_modules symlink before any recursive
+// worktree removal so cleanup can never follow it into the main repo.
+export function removeNodeModulesSymlink(worktreePath) {
+  try {
+    if (!worktreePath) return false;
+    const target = path.join(path.resolve(worktreePath), 'node_modules');
+    let st;
+    try {
+      st = lstatSync(target);
+    } catch {
+      return false;
+    }
+    if (!st.isSymbolicLink()) return false;
+    unlinkSync(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function bootstrapNodeModules(repoRoot, worktreePath) {
+  try {
+    const src = path.join(repoRoot, 'node_modules');
+    const dest = path.join(worktreePath, 'node_modules');
+    let srcStat;
+    try {
+      srcStat = lstatSync(src);
+    } catch {
+      return false;
+    }
+    if (!srcStat.isDirectory() && !srcStat.isSymbolicLink()) return false;
+    try {
+      lstatSync(dest);
+      return false;
+    } catch {
+      // dest does not exist yet — create the symlink below.
+    }
+    symlinkSync(src, dest, process.platform === 'win32' ? 'junction' : 'dir');
+    return true;
+  } catch {
+    // Non-fatal: agents can still run, they just won't see shared deps.
+    return false;
+  }
+}
+
+export function createSessionWorktree({ repoCwd, dataDir, sessionId, baseRef = 'HEAD', bootstrapDeps = true } = {}) {
   if (!dataDir || typeof dataDir !== 'string' || !dataDir.trim()) {
     throw new Error('dataDir is required to create an isolated worktree');
   }
@@ -154,6 +203,10 @@ export function createSessionWorktree({ repoCwd, dataDir, sessionId, baseRef = '
     throw new Error(`Failed to create git worktree (${branch} at ${resolvedBaseRef}): ${addRes.error}`);
   }
 
+  // #183: share the main checkout's gitignored node_modules so test/build
+  // commands work in fresh worktrees without a reinstall.
+  const bootstrappedDeps = bootstrapDeps !== false ? bootstrapNodeModules(repoRoot, worktreePath) : false;
+
   const manifest = readManifest(dataDir);
   manifest.worktrees[safeId] = {
     sessionId: safeId,
@@ -161,6 +214,7 @@ export function createSessionWorktree({ repoCwd, dataDir, sessionId, baseRef = '
     worktreePath,
     repoRoot,
     baseRef: resolvedBaseRef,
+    bootstrappedDeps,
     createdAt: Date.now(),
   };
   writeManifestAtomic(dataDir, manifest);
@@ -171,6 +225,7 @@ export function createSessionWorktree({ repoCwd, dataDir, sessionId, baseRef = '
     branch,
     repoRoot,
     baseRef: resolvedBaseRef,
+    bootstrappedDeps,
   };
 }
 
@@ -206,6 +261,9 @@ export function removeSessionWorktree(worktreePath, repoRoot, { dataDir, session
     (resolvedWt ? inferRepoRootFromWorktreeDir(resolvedWt) : null);
 
   try {
+    // #183: drop the node_modules symlink first so neither git nor rmSync
+    // can ever delete the main checkout's real node_modules.
+    if (resolvedWt) removeNodeModulesSymlink(resolvedWt);
     if (resolvedRepo && existsSync(resolvedRepo)) {
       if (resolvedWt) {
         const rmRes = tryGit(resolvedRepo, ['worktree', 'remove', '--force', resolvedWt]);
@@ -217,6 +275,7 @@ export function removeSessionWorktree(worktreePath, repoRoot, { dataDir, session
       }
     }
     if (resolvedWt && existsSync(resolvedWt)) {
+      removeNodeModulesSymlink(resolvedWt);
       rmSync(resolvedWt, { recursive: true, force: true });
       removed = true;
       if (resolvedRepo && existsSync(resolvedRepo)) {
@@ -291,12 +350,14 @@ export function pruneStaleWorktrees(dataDir, { activeSessionIds } = {}) {
       }
       const wtPath = meta?.worktreePath ? path.resolve(meta.worktreePath) : path.join(worktreesDir, sid);
       const repoRoot = meta?.repoRoot ? path.resolve(meta.repoRoot) : inferRepoRootFromWorktreeDir(wtPath);
+      removeNodeModulesSymlink(wtPath);
       if (repoRoot && existsSync(repoRoot)) {
         tryGit(repoRoot, ['worktree', 'remove', '--force', wtPath]);
         repoRootsToPrune.add(repoRoot);
       }
       if (existsSync(wtPath)) {
         try {
+          removeNodeModulesSymlink(wtPath);
           rmSync(wtPath, { recursive: true, force: true });
         } catch {
           // Best-effort cleanup
@@ -325,12 +386,14 @@ export function pruneStaleWorktrees(dataDir, { activeSessionIds } = {}) {
       }
       const orphanDir = path.join(worktreesDir, name);
       const repoRoot = inferRepoRootFromWorktreeDir(orphanDir);
+      removeNodeModulesSymlink(orphanDir);
       if (repoRoot && existsSync(repoRoot)) {
         tryGit(repoRoot, ['worktree', 'remove', '--force', orphanDir]);
         repoRootsToPrune.add(repoRoot);
       }
       if (existsSync(orphanDir)) {
         try {
+          removeNodeModulesSymlink(orphanDir);
           rmSync(orphanDir, { recursive: true, force: true });
         } catch {
           // Best-effort cleanup

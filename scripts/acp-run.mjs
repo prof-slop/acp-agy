@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
-import { readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -13,8 +13,42 @@ import {
   writeHeadlessRunDrop,
 } from '../src/server/headless-runs.mjs';
 import { buildResumeCommand } from '../src/server/resume-command.mjs';
+import {
+  buildVerificationRetryPrompt,
+  clampMaxRetries,
+  runVerification,
+} from '../src/server/delegation.mjs';
+import { createSessionWorktree } from '../src/server/worktrees.mjs';
 
 export { buildResumeCommand };
+
+export function capResponseText(text, maxChars) {
+  const s = String(text ?? '');
+  const max = Number(maxChars);
+  if (!Number.isFinite(max) || max <= 0 || s.length <= max) return s;
+  if (max === 1) return s.slice(-1);
+  return `…${s.slice(s.length - (max - 1))}`;
+}
+
+export function resolveTelemetryLogPath({ telemetryLog = null, telemetry = false, dataDir = defaultDataDir() } = {}) {
+  if (typeof telemetryLog === 'string' && telemetryLog.trim()) return path.resolve(telemetryLog.trim());
+  if (process.env.ACP_TELEMETRY_LOG && String(process.env.ACP_TELEMETRY_LOG).trim()) {
+    return path.resolve(String(process.env.ACP_TELEMETRY_LOG).trim());
+  }
+  if (telemetry) return path.join(path.resolve(dataDir), 'telemetry.jsonl');
+  return null;
+}
+
+export function appendTelemetryLog(telemetryPath, entry) {
+  if (!telemetryPath) return false;
+  try {
+    mkdirSync(path.dirname(telemetryPath), { recursive: true });
+    appendFileSync(telemetryPath, `${JSON.stringify(entry)}\n`, 'utf8');
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
@@ -46,6 +80,15 @@ export function parseRunArgs(argv = []) {
     probe: null,
     prompt: '',
     help: false,
+    verifyCmd: null,
+    maxRetries: 0,
+    requireCleanGit: false,
+    worktree: false,
+    baseRef: null,
+    compact: false,
+    maxResponseChars: null,
+    telemetry: false,
+    telemetryLog: null,
   };
 
   let idx = 0;
@@ -117,6 +160,35 @@ export function parseRunArgs(argv = []) {
     } else if (token === '--probe' || token.startsWith('--probe=')) {
       const { value, nextIndex } = takeValue(token, i);
       if (value) out.probe = String(value).trim();
+      i = nextIndex;
+    } else if (token === '--verify' || token.startsWith('--verify=')) {
+      const { value, nextIndex } = takeValue(token, i);
+      if (value) out.verifyCmd = String(value).trim();
+      i = nextIndex;
+    } else if (token === '--max-retries' || token.startsWith('--max-retries=')) {
+      const { value, nextIndex } = takeValue(token, i);
+      out.maxRetries = clampMaxRetries(value);
+      i = nextIndex;
+    } else if (token === '--require-clean-git') {
+      out.requireCleanGit = true;
+    } else if (token === '--worktree') {
+      out.worktree = true;
+    } else if (token === '--base-ref' || token.startsWith('--base-ref=')) {
+      const { value, nextIndex } = takeValue(token, i);
+      if (value) out.baseRef = String(value).trim();
+      i = nextIndex;
+    } else if (token === '--compact') {
+      out.compact = true;
+    } else if (token === '--max-response-chars' || token.startsWith('--max-response-chars=')) {
+      const { value, nextIndex } = takeValue(token, i);
+      const parsed = Number(value);
+      if (Number.isFinite(parsed) && parsed > 0) out.maxResponseChars = Math.floor(parsed);
+      i = nextIndex;
+    } else if (token === '--telemetry') {
+      out.telemetry = true;
+    } else if (token === '--telemetry-log' || token.startsWith('--telemetry-log=')) {
+      const { value, nextIndex } = takeValue(token, i);
+      if (value) out.telemetryLog = String(value).trim();
       i = nextIndex;
     } else if (token.startsWith('--')) {
       throw new Error(`Unknown flag: ${token}`);
@@ -202,7 +274,28 @@ export async function runHeadlessTurn(opts = {}) {
     timeoutSec = null,
     dataDir = defaultDataDir(),
     onLog = null,
+    verifyCmd: rawVerifyCmd = null,
+    maxRetries: rawMaxRetries = 0,
+    requireCleanGit: rawRequireCleanGit = false,
+    worktree: wantWorktree = false,
+    baseRef = null,
+    bootstrapDeps = true,
+    compact = false,
+    maxResponseChars = null,
+    telemetry = false,
+    telemetryLog = null,
   } = opts;
+  const verifyCmd = typeof rawVerifyCmd === 'string' && rawVerifyCmd.trim() ? rawVerifyCmd.trim() : null;
+  const maxRetries = clampMaxRetries(rawMaxRetries);
+  const requireCleanGit = Boolean(rawRequireCleanGit);
+  const hasVerification = Boolean(verifyCmd || requireCleanGit);
+  const effectiveMaxResponseChars =
+    maxResponseChars !== null && maxResponseChars !== undefined && Number.isFinite(Number(maxResponseChars)) && Number(maxResponseChars) > 0
+      ? Math.floor(Number(maxResponseChars))
+      : compact
+        ? 1200
+        : null;
+  const telemetryPath = resolveTelemetryLogPath({ telemetryLog, telemetry, dataDir });
   const agentExplicit = opts.agentExplicit ?? (opts.agentId !== undefined);
   const cwdExplicit = opts.cwdExplicit ?? (opts.cwd !== undefined);
 
@@ -232,6 +325,22 @@ export async function runHeadlessTurn(opts = {}) {
   }
   if (!localSessionId) {
     localSessionId = `sess_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+  }
+
+  // #183: optional isolated worktree for this headless run.
+  let worktreePath = null;
+  let worktreeBranch = null;
+  if (wantWorktree) {
+    const wt = createSessionWorktree({
+      repoCwd: cwd,
+      dataDir,
+      sessionId: localSessionId,
+      baseRef: baseRef || 'HEAD',
+      bootstrapDeps,
+    });
+    worktreePath = wt.worktreePath;
+    worktreeBranch = wt.branch;
+    cwd = wt.worktreePath;
   }
 
   const startedAt = Date.now();
@@ -299,7 +408,7 @@ export async function runHeadlessTurn(opts = {}) {
         if (update.status) prev.status = update.status;
         const shouldLog = !tools.has(toolCallId) || update.status === 'completed' || update.status === 'failed';
         tools.set(toolCallId, prev);
-        if (shouldLog) {
+        if (shouldLog && !compact) {
           log(`[tool] ${prev.title} (${prev.status})`);
         }
         if (Array.isArray(update.content)) {
@@ -321,7 +430,9 @@ export async function runHeadlessTurn(opts = {}) {
         additions: evt.additions || 0,
         deletions: evt.deletions || 0,
       });
-      log(`[edit] ${path.relative(resolvedCwd, evt.path) || evt.path} (+${evt.additions || 0}/-${evt.deletions || 0})`);
+      if (!compact) {
+        log(`[edit] ${path.relative(resolvedCwd, evt.path) || evt.path} (+${evt.additions || 0}/-${evt.deletions || 0})`);
+      }
     },
   });
 
@@ -330,6 +441,7 @@ export async function runHeadlessTurn(opts = {}) {
   let requestedEffort = typeof effort === 'string' && effort.trim() ? effort.trim() : null;
   let timedOut = false;
   let timeoutTimer = null;
+  let verification = null;
 
   const onSignal = () => {
     if (activeAcpSessionId) {
@@ -409,32 +521,72 @@ export async function runHeadlessTurn(opts = {}) {
     }
 
     acceptingUpdates = true;
-    const promptPromise = conn.sendPrompt({ acpSessionId: activeAcpSessionId, promptBlocks });
-    let promptRes;
-    if (timeoutSec && Number.isFinite(timeoutSec) && timeoutSec > 0) {
-      promptRes = await Promise.race([
-        promptPromise,
-        new Promise((resolve) => {
-          timeoutTimer = setTimeout(() => {
-            timedOut = true;
-            conn.cancel(activeAcpSessionId).catch(() => {});
-            resolve({ stopReason: 'timeout' });
-          }, Math.max(50, timeoutSec * 1000));
-        }),
-      ]);
-    } else {
-      promptRes = await promptPromise;
+    const sendPromptOnce = async (blocks) => {
+      const promptPromise = conn.sendPrompt({ acpSessionId: activeAcpSessionId, promptBlocks: blocks });
+      if (!(timeoutSec && Number.isFinite(timeoutSec) && timeoutSec > 0)) {
+        return promptPromise;
+      }
+      let timer = null;
+      try {
+        return await Promise.race([
+          promptPromise,
+          new Promise((resolve) => {
+            timer = setTimeout(() => {
+              timedOut = true;
+              conn.cancel(activeAcpSessionId).catch(() => {});
+              resolve({ stopReason: 'timeout' });
+            }, Math.max(50, timeoutSec * 1000));
+            timeoutTimer = timer;
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+        if (timeoutTimer === timer) timeoutTimer = null;
+      }
+    };
+
+    let promptRes = await sendPromptOnce(promptBlocks);
+    const computeStatus = (res) =>
+      timedOut
+        ? 'timeout'
+        : headlessBlockedReason
+          ? 'needs_permission'
+          : res?.stopReason === 'cancelled'
+            ? 'cancelled'
+            : 'completed';
+    let status = computeStatus(promptRes);
+
+    // #183: local verification + same-session auto-retry before exiting.
+    if (status === 'completed' && hasVerification) {
+      let attempts = 0;
+      while (true) {
+        attempts += 1;
+        verification = await runVerification({
+          verifyCmd,
+          requireCleanGit,
+          cwd: resolvedCwd,
+          attempts,
+        });
+        if (verification.passed) break;
+        if (attempts > maxRetries) break;
+        const retryText = buildVerificationRetryPrompt(verification, {
+          retryNumber: attempts,
+          maxRetries,
+        });
+        segmentOpen = false;
+        const retryRes = await sendPromptOnce([{ type: 'text', text: retryText }]);
+        status = computeStatus(retryRes);
+        promptRes = retryRes;
+        if (status !== 'completed') break;
+      }
     }
+    const verificationWarning =
+      verification && !verification.passed && status === 'completed'
+        ? `Verification failed after ${verification.attempts} attempt(s)${verification.command ? ` running "${verification.command}"` : ''}${verification.cleanGit === false ? ' (working tree is not clean)' : ''}.`
+        : null;
 
     const durationMs = Date.now() - startedAt;
     const finishedAt = Date.now();
-    const status = timedOut
-      ? 'timeout'
-      : headlessBlockedReason
-        ? 'needs_permission'
-        : promptRes?.stopReason === 'cancelled'
-          ? 'cancelled'
-          : 'completed';
     const resumeCommand = buildResumeCommand(agent.id, activeAcpSessionId);
     const touchedList = Array.from(touchedFiles.values());
     log(
@@ -485,6 +637,22 @@ export async function runHeadlessTurn(opts = {}) {
       // Never fail a completed headless run if drop-dir write fails
     }
 
+    const finalResponseText =
+      effectiveMaxResponseChars !== null ? capResponseText(responseText, effectiveMaxResponseChars) : responseText;
+    appendTelemetryLog(telemetryPath, {
+      ts: finishedAt,
+      cwd: resolvedCwd,
+      agent: agent.id,
+      model: actualModel,
+      effort: actualEffort,
+      mode,
+      status,
+      durationMs,
+      touchedFilesCount: touchedList.length,
+      verifyPassed: verification ? verification.passed : null,
+      attempts: verification ? verification.attempts : 0,
+    });
+
     return {
       status,
       agent: agent.id,
@@ -492,10 +660,13 @@ export async function runHeadlessTurn(opts = {}) {
       effort: actualEffort,
       mode,
       cwd: resolvedCwd,
+      ...(worktreePath ? { worktreePath, branch: worktreeBranch } : {}),
       sessionId: activeAcpSessionId,
       localSessionId,
       resumeCommand,
-      responseText,
+      responseText: finalResponseText,
+      ...(compact || verification ? { verification } : {}),
+      ...(verificationWarning ? { verificationWarning } : {}),
       touchedFiles: touchedList,
       durationMs,
       ...(modelWarning ? { modelWarning } : {}),
@@ -552,6 +723,20 @@ export async function runHeadlessTurn(opts = {}) {
     } catch {
       // Ignore drop-dir write failure
     }
+    const catchTouched = Array.from(touchedFiles.values());
+    appendTelemetryLog(telemetryPath, {
+      ts: finishedAt,
+      cwd: resolvedCwd,
+      agent: agent.id,
+      model: modelId || null,
+      effort: requestedEffort || null,
+      mode,
+      status,
+      durationMs,
+      touchedFilesCount: catchTouched.length,
+      verifyPassed: verification ? verification.passed : null,
+      attempts: verification ? verification.attempts : 0,
+    });
     return {
       status,
       agent: agent.id,
@@ -559,11 +744,13 @@ export async function runHeadlessTurn(opts = {}) {
       effort: requestedEffort || null,
       mode,
       cwd: resolvedCwd,
+      ...(worktreePath ? { worktreePath, branch: worktreeBranch } : {}),
       sessionId: activeAcpSessionId,
       localSessionId,
       resumeCommand: buildResumeCommand(agent.id, activeAcpSessionId),
-      responseText,
-      touchedFiles: Array.from(touchedFiles.values()),
+      responseText: effectiveMaxResponseChars !== null ? capResponseText(responseText, effectiveMaxResponseChars) : responseText,
+      ...(verification ? { verification } : compact ? { verification: null } : {}),
+      touchedFiles: catchTouched,
       durationMs,
       error,
     };
@@ -589,6 +776,15 @@ Options:
   --session <id>     Resume an existing ACP session id or local sess_* id
   --file <path>      Attach a workspace file (repeatable)
   --timeout <sec>    Cancel turn after N seconds
+  --verify <cmd>     Run a local verification command after the turn; retry on the same session if it fails
+  --max-retries <n>  Verification retries on failure (default 0, max 3)
+  --require-clean-git Require a clean git working tree for verification to pass
+  --worktree         Run inside a fresh isolated git worktree
+  --base-ref <ref>   Base ref for --worktree (default HEAD)
+  --compact          Cap responseText to a tail excerpt and suppress tool chatter on stderr
+  --max-response-chars <n> Response cap in compact mode (default 1200)
+  --telemetry        Append one JSONL telemetry line to <dataDir>/telemetry.jsonl
+  --telemetry-log <path> Append telemetry JSONL to this path (or ACP_TELEMETRY_LOG)
   --json             Output structured JSON to stdout (default when stdout is not a TTY)
   --text             Output plain response text to stdout (default on TTY)
   --quiet, -q        Suppress live progress lines on stderr`);
@@ -652,6 +848,15 @@ if (isEntrypoint(import.meta.url)) {
       sessionId: parsed.sessionId,
       files: parsed.files,
       timeoutSec: parsed.timeoutSec,
+      verifyCmd: parsed.verifyCmd,
+      maxRetries: parsed.maxRetries,
+      requireCleanGit: parsed.requireCleanGit,
+      worktree: parsed.worktree,
+      baseRef: parsed.baseRef,
+      compact: parsed.compact,
+      maxResponseChars: parsed.maxResponseChars,
+      telemetry: parsed.telemetry,
+      telemetryLog: parsed.telemetryLog,
       onLog: parsed.quiet ? null : (line) => process.stderr.write(`${line}\n`),
     });
 
@@ -661,9 +866,11 @@ if (isEntrypoint(import.meta.url)) {
       if (result.responseText) process.stdout.write(`${result.responseText}\n`);
       if (result.modelWarning) process.stderr.write(`[warn] ${result.modelWarning}\n`);
       if (result.effortWarning) process.stderr.write(`[warn] ${result.effortWarning}\n`);
+      if (result.verificationWarning) process.stderr.write(`[warn] ${result.verificationWarning}\n`);
       if (result.error) process.stderr.write(`[error] ${result.error}\n`);
     }
 
+    if (result.verification && result.verification.passed === false) process.exit(3);
     if (result.status === 'completed') process.exit(0);
     if (result.status === 'needs_permission') process.exit(2);
     if (result.status === 'timeout') process.exit(124);
