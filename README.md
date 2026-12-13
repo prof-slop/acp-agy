@@ -22,7 +22,7 @@ The selected tab and its close button fit down to 360 px. Open **History** to se
 
 **Runs** shows workspace activity and links to its sessions. Expand a Run-Set to see each task’s state, branch, changed files, and reported verification. Use **×** on a Run-Set or standalone run and choose **Delete?** to remove it from History. Deleting a Run-Set cancels its queued and active work and removes its child sessions while preserving their Git worktrees and branches.
 
-In **History → Agents**, **Clear finished** shows a count of eligible Run-Sets and standalone agents in the workspace, including items outside the current search. On confirmation, it rechecks which items are still eligible. Chats and work that is running, queued, or waiting for input stay in History.
+In **History → Agents**, **Clear finished** hides when a search has no matches and otherwise shows a count of eligible Run-Sets and standalone agents in the workspace. On confirmation, it rechecks which items are still eligible; pressing **Escape** dismisses the confirmation bar without closing History. Chats and work that is running, queued, or waiting for input stay in History.
 
 From **Changes** (the ± button in the top bar, beside History, which shows +/− line counts after each finished turn), stage the captured diff as a linked second opinion: pick an agent, and the review opens in a new tab with a link strip back to the source session and the reviewed snapshot (branch, files, +/− counts, capture time). Nothing sends until you press Send in the new tab. Named **workspace presets** capture an agent, model, effort, and mode for the current workspace (saved via the app-only `acp_workspace_presets` tool) and apply only to a fresh draft tab, leaving your saved pane defaults untouched.
 
