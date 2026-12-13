@@ -124,5 +124,6 @@ test('CSS uses responsive history-popover height, sticky header, and amber warni
   assert.match(css, /\.history-popover-header\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;/);
   assert.match(css, /\.runs-summary-count\.needs_approval\.has-items\s*\{\s*color:\s*var\(--warning\)/);
   assert.match(css, /\.runs-badge\.needs_permission\s*\{\s*color:\s*var\(--warning\)/);
+  assert.match(css, /\.runs-badge\.error,\s*\.runs-badge\.failed\s*\{\s*color:\s*var\(--danger\)/);
   assert.match(css, /\.runs-task-status\.needs_permission\s*\{\s*color:\s*var\(--warning\)/);
 });
