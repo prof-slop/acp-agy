@@ -25,6 +25,8 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 
 ### Fixed
 
+- [#185](https://github.com/prof-slop/acp-agy/issues/185) fixed stale Agents tabs, badges and turn outcomes after reconnects and deletions. Hidden agents return after fast follow-ups, worktree agents appear in their project, and keyboard navigation keeps the selected chip or row in view.
+
 - Close individual finished or idle agents in Gemini with **×** or **Delete**. **Clear done** now includes idle agents. Sessions remain in History and reappear when reopened or active again. [#181](https://github.com/prof-slop/acp-agy/issues/181)
 
 - Narrow Chats panes give tabs their own row. The Gemini dot reports failures when no agent is waiting or running, switching spaces closes menus, and **All** closes on Escape, widening or leaving Gemini. **Send for review** lists only other user chats. [#179](https://github.com/prof-slop/acp-agy/issues/179) (`58ea8dd`)
