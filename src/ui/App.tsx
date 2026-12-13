@@ -19,6 +19,7 @@ import {
   buildAgentRows,
   type AgentRow,
   finishedAgentSessionIds,
+  finishedRunSetIds,
   hiddenClearedIds,
   isFinishedStatus,
   nextFollowTarget,
@@ -769,6 +770,14 @@ export function App() {
           });
         }
         if (deletedIds.length) restoreAgents(deletedIds);
+        // #187: a Run-Set (or any session) deleted elsewhere must drop out of
+        // the Runs inbox here too, not only after reopening History.
+        if (
+          deletedIds.length ||
+          (res.events as Array<{ type?: string }>).some((evt) => evt?.type === 'runset/deleted')
+        ) {
+          void refreshRunSets();
+        }
         const targetSessionId = next.activeSession?.sessionId || null;
         let widgetToExpand: { widgetId: string; title: string } | null = null;
         for (const evt of res.events as Array<{ type?: string; payload?: any }>) {
@@ -797,7 +806,7 @@ export function App() {
       if (resyncs) refreshBootstrap(null);
       return false;
     },
-    [refreshBootstrap, restoreAgents],
+    [refreshBootstrap, restoreAgents, refreshRunSets],
   );
 
   // Live event stream: prefer loopback SSE (streams during blocking acp_delegate/acp_wait),
@@ -1033,6 +1042,9 @@ export function App() {
           if (nextTab) await handleSelectSession(nextTab.sessionId);
         }
       }
+      // #187: a deleted standalone run must leave RunsInbox immediately, not
+      // linger in the cached run-activity snapshot until the next refresh.
+      void refreshRunSets();
       if (res?.warning) {
         showToast(res.warning);
       }
@@ -1111,10 +1123,118 @@ export function App() {
         }
       }
     }
+    if (deleted.size) void refreshRunSets();
     if (firstWarning || skipped) showToast(firstWarning || 'Some agents were no longer eligible to clear');
     if (firstError) {
       setErrorBanner(firstError instanceof Error ? firstError.message : 'Failed to delete finished agents');
     }
+  };
+
+  // #187: delete one Run-Set via the app-only tool, then prune every local
+  // trace of its child sessions (the server also emits session/deleted per
+  // child, which the reducer handles for other panes).
+  const handleDeleteRunSet = async (batchId: string, finishedOnly = false): Promise<void> => {
+    try {
+      const res = await callTool<{ ok?: boolean; deletedSessionIds?: string[]; warning?: string; reason?: string }>(
+        'acp_run_set_delete',
+        { batchId, finishedOnly },
+      );
+      if (res?.reason === 'not_finished_run_set') {
+        showToast('A Run-Set was no longer eligible to clear');
+        await refreshRunSets();
+        return;
+      }
+      if (!res?.ok) throw new Error('Failed to delete Run-Set');
+      const deletedIds = new Set(res.deletedSessionIds || []);
+      if (deletedIds.size) {
+        for (const id of deletedIds) {
+          delete transcriptCacheRef.current[id];
+          keptTabsRef.current = forgetKeptTab(keptTabsRef.current, id);
+        }
+        restoreAgents([...deletedIds]);
+        setWidgetContextBySession((prev) => {
+          if (![...deletedIds].some((id) => id in prev)) return prev;
+          const next = { ...prev };
+          for (const id of deletedIds) delete next[id];
+          return next;
+        });
+        setDrafts((prev) => {
+          if (![...deletedIds].some((id) => id in prev)) return prev;
+          const next = { ...prev };
+          for (const id of deletedIds) delete next[id];
+          return next;
+        });
+        setAttention((prev) => {
+          if (![...deletedIds].some((id) => id in prev)) return prev;
+          const next = { ...prev };
+          for (const id of deletedIds) delete next[id];
+          return next;
+        });
+        setClosedTabIds((prev) => prev.filter((id) => !deletedIds.has(id)));
+        setSessions((prev) => prev.filter((s) => !deletedIds.has(s.sessionId)));
+        const current = activeSessionRef.current;
+        if (current && deletedIds.has(current.sessionId)) {
+          selectSeqRef.current += 1;
+          activeSessionRef.current = null;
+          setActiveSession(null);
+          setTranscript([]);
+          if (sessionOrigin(current) === 'user' && workspaceCwdRef.current === workspace.cwd) {
+            const remaining = (eventStateRef.current?.sessions ?? sessions).filter((s) => !deletedIds.has(s.sessionId));
+            const nextTab = firstRemainingChat(selectChatSessions(remaining));
+            if (nextTab) await handleSelectSession(nextTab.sessionId);
+          }
+        }
+      }
+      setRunActivity((prev) =>
+        prev && prev.scope === runsScope
+          ? {
+              scope: runsScope,
+              data: {
+                runSets: prev.data.runSets.filter((rs) => rs.batchId !== batchId),
+                runs: prev.data.runs.filter((r) => !deletedIds.has(r.sessionId)),
+              },
+            }
+          : prev,
+      );
+      await refreshRunSets();
+      if (res?.warning) showToast(res.warning);
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to delete Run-Set');
+    }
+  };
+
+  // #187: guarded bulk Run-Set delete — eligibility is re-checked against the
+  // current snapshot + live signals at call time, never trusting the caller.
+  const handleDeleteRunSets = async (batchIds: string[]) => {
+    const snapshot = runActivity?.scope === runsScope ? runActivity.data.runSets : [];
+    const cwd = workspace.cwd;
+    const waiting = new Set<string>();
+    for (const p of pendingPermissions) if (p.sessionId) waiting.add(p.sessionId);
+    for (const e of pendingElicitations) if (e.sessionId) waiting.add(e.sessionId);
+    const liveRuns = eventStateRef.current?.backgroundRuns ?? backgroundRuns;
+    const eligible = new Set(
+      finishedRunSetIds(snapshot.filter((rs) => batchIds.includes(rs.batchId)), {
+        runningIds: liveRuns.map((r) => r.sessionId),
+        waitingSessionIds: waiting,
+        backgroundRuns: liveRuns,
+        queues: eventStateRef.current?.queues ?? queues,
+      }),
+    );
+    for (const batchId of [...new Set(batchIds)].filter((id) => eligible.has(id))) {
+      if (workspaceCwdRef.current !== cwd) break;
+      await handleDeleteRunSet(batchId, true);
+    }
+  };
+
+  // #187: Clear finished — Run-Sets first (children go with them), then the
+  // remaining eligible standalone finished agents (re-checked in
+  // handleDeleteSessions); chats and live work are never touched.
+  const handleClearFinished = async ({ sessionIds, runSetIds }: { sessionIds: string[]; runSetIds: string[] }) => {
+    const snapshot = runActivity?.scope === runsScope ? runActivity.data.runSets : [];
+    const childIds = new Set(snapshot.flatMap((rs) => rs.tasks.map((task) => task.sessionId)));
+    const standaloneIds = sessionIds.filter((id) => !childIds.has(id));
+    if (runSetIds.length) await handleDeleteRunSets(runSetIds);
+    if (standaloneIds.length) await handleDeleteSessions(standaloneIds);
   };
 
   const handleSelectAgent = async (agentId: string) => {
@@ -2374,6 +2494,9 @@ export function App() {
         onNewSession={handleNewSession}
         onDeleteSession={handleDeleteSession}
         onDeleteSessions={handleDeleteSessions}
+        onDeleteRunSet={handleDeleteRunSet}
+        onDeleteRunSets={handleDeleteRunSets}
+        onClearFinished={handleClearFinished}
         waitingSessionIds={waitingSessionIds}
         queues={queues}
         onCloseTab={handleCloseTab}

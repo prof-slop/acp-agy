@@ -477,7 +477,7 @@ export function createDelegation(ctx) {
         // active set instead of being clobbered by markServerExited() later (#69).
         turn.pendingPermission = null;
         turnJournal.writeTerminal(turn, turn.status);
-        activeTurns.delete(session.sessionId);
+        if (activeTurns.get(session.sessionId) === turn) activeTurns.delete(session.sessionId);
         ctx.flushRunStep?.(turn);
         // #179: summary of the finished turn, kept on the record for the Gemini space.
         const finishedSession = !shared.closed && sessionStore.update(session.sessionId, {
@@ -504,7 +504,7 @@ export function createDelegation(ctx) {
         if (result.status === 'cancelled') {
           // An explicit Stop must not fire queued prompts afterwards.
           promptQueue.clear(session.sessionId);
-        } else if (!shared.closed) {
+        } else if (!shared.closed && !turn.deleting) {
           const next = promptQueue.shift(session.sessionId);
           if (next) {
             queueMicrotask(() => {

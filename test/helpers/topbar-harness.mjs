@@ -135,6 +135,21 @@ export async function mountTopBarHarness(initialProps) {
     return renderWithoutEffects();
   }
 
+  // #187: render RunsInbox directly (with its own hooks) on a FRESH harness —
+  // do not mix with render() on the same instance (hook slots would collide).
+  let inboxProps = {};
+  function renderInboxWithoutEffects(nextProps) {
+    if (nextProps) inboxProps = { ...inboxProps, ...nextProps };
+    cursor = { ref: 0, state: 0, effect: 0 };
+    effects.length = 0;
+    return mod.RunsInbox(inboxProps);
+  }
+  function renderRunsInbox(nextProps) {
+    renderInboxWithoutEffects(nextProps);
+    flushEffects();
+    return renderInboxWithoutEffects();
+  }
+
   function findAll(node, pred, outList = []) {
     if (!node || typeof node !== 'object') return outList;
     if (Array.isArray(node)) {
@@ -167,5 +182,5 @@ export async function mountTopBarHarness(initialProps) {
     for (const fn of [...(docListeners.get(type) || [])]) fn(event);
   }
 
-  return { mod, render, findAll, textOf, dispatchDocument, cleanup };
+  return { mod, render, renderRunsInbox, findAll, textOf, dispatchDocument, cleanup };
 }

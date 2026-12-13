@@ -22,7 +22,7 @@ import { getGitChangeset } from './git-changeset.mjs';
 import { readCodexRateLimits } from './rate-limits.mjs';
 import { buildResumeCommand } from './resume-command.mjs';
 import { cleanAgyConversation as defaultCleanAgyConversation } from './agy-cleanup.mjs';
-import { isSamePath, pruneStaleWorktrees, removeSessionWorktree } from './worktrees.mjs';
+import { isSamePath, preserveSessionWorktree, pruneStaleWorktrees, removeSessionWorktree } from './worktrees.mjs';
 import { presetsForCwd, removePresetForCwd, savePresetForCwd } from './workspace-presets.mjs';
 
 const shellQuote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;
@@ -164,6 +164,7 @@ export function createAcpHub({
     resolveConnectionKey,
     touchConnectionActivity,
     closeIsolatedConnection,
+    preserveWorktree: (id) => preserveSessionWorktree(resolvedDataDir, id),
     getOrCreateConnection,
   };
   Object.assign(ctx, createTurnStream({ ...ctx, backgroundIdleMs }));
@@ -496,6 +497,7 @@ export function createAcpHub({
           policy: agentRegistry.classifyMode(mode),
           // #157: gates scoped acp-genui permission auto-approval in ask mode.
           widgetsEnabled: prefs.widgetsEnabledByCwd?.[path.resolve(cwd)] === true,
+          sessionDeleted: Boolean(turn?.deleting || (localSessionId && !stored)),
           isDelegated: turn?.source === 'gemini',
           onHeadlessPermissionBlocked: (reason) => {
             if (turn) {
@@ -956,6 +958,10 @@ export function createAcpHub({
     waitForTurn: ctx.waitForTurn,
     startRunSet: runSets.startRunSet,
     getRunSetStatus: runSets.getRunSetStatus,
+    // #187: delegates to run-sets, whose child cleanup uses ctx.deleteSession
+    // (session-config) so worktrees/branches are preserved, unlike the
+    // worktree-removing public deleteSession wrapper above.
+    deleteRunSet: runSets.deleteRunSet,
     listRunSets,
     saveDraft: ctx.saveDraft,
     resumeQueue: ctx.resumeQueue,

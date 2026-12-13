@@ -14,7 +14,7 @@ import path from 'node:path';
 import { isEphemeralWorktreePath } from './ephemeral-workspace.mjs';
 import { isSamePath } from './worktrees.mjs';
 import { sanitizeRateLimits } from './rate-limits.mjs';
-import { readPendingHeadlessDrops } from './headless-runs.mjs';
+import { readPendingHeadlessDrops, removeHeadlessDropsForSession } from './headless-runs.mjs';
 import { normalizePresetsByCwd } from './workspace-presets.mjs';
 import { sanitizeReviewSource } from './review-link.mjs';
 
@@ -910,8 +910,10 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
     transcriptIndexCache.delete(sessionId);
     const all = loadIndex();
     const next = all.filter((s) => s.sessionId !== sessionId);
-    if (all.some((s) => s.sessionId === sessionId && s.source === 'headless')) deletedHeadlessIds.add(sessionId);
+    // A headless continuation can arrive after any session has been deleted.
+    deletedHeadlessIds.add(sessionId);
     saveIndex(next);
+    removeHeadlessDropsForSession(dataDir, sessionId);
     deletedSessionIds.add(sessionId);
     try {
       rmSync(transcriptPath(sessionId), { force: true });

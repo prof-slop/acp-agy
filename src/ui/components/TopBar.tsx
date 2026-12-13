@@ -11,6 +11,7 @@ import {
   crossTabHintTarget,
   defaultHistoryTab,
   finishedAgentSessionIds,
+  finishedRunSetIds,
   isAgenticHistorySession,
   partitionHistorySessions,
   selectChatSessions,
@@ -61,6 +62,12 @@ interface TopBarProps {
   onDeleteSession: (sessionId: string, options?: TabCloseOptions) => void;
   /** Guarded batch delete for History > Agents > Clear finished. */
   onDeleteSessions?: (sessionIds: string[]) => void | Promise<void>;
+  /** #187: delete one Run-Set from its RunsInbox row. */
+  onDeleteRunSet?: (batchId: string) => void | Promise<void>;
+  /** #187: delete finished Run-Sets from History > Agents > Clear finished. */
+  onDeleteRunSets?: (batchIds: string[]) => void | Promise<void>;
+  /** #187: combined guarded clear (Run-Sets first, then standalone agents). */
+  onClearFinished?: (targets: { sessionIds: string[]; runSetIds: string[] }) => void | Promise<void>;
   /** #186: sessions waiting on permission/elicitation (never Clear-finished eligible). */
   waitingSessionIds?: Iterable<string>;
   queues?: Record<string, { count: number }>;
@@ -507,6 +514,9 @@ export function TopBar({
   onNewSession,
   onDeleteSession,
   onDeleteSessions,
+  onDeleteRunSet,
+  onDeleteRunSets,
+  onClearFinished,
   waitingSessionIds,
   queues,
   draftSession = null,
@@ -538,7 +548,7 @@ export function TopBar({
   const [historyQuery, setHistoryQuery] = useState('');
   // #186: History splits into Chats | Agents; defaults per space on every open.
   const [historyTab, setHistoryTab] = useState<HistoryTab>('chats');
-  const [clearCandidates, setClearCandidates] = useState<string[] | null>(null);
+  const [clearCandidates, setClearCandidates] = useState<{ sessionIds: string[]; runSetIds: string[] } | null>(null);
   const [clearingFinished, setClearingFinished] = useState(false);
   const historyTabsRef = useRef<HTMLDivElement | null>(null);
   const cancelClearRef = useRef<HTMLButtonElement | null>(null);
@@ -720,7 +730,20 @@ export function TopBar({
   const finishedClearIds = finishedAgentSessionIds(allAgentSessions, {
     runningIds: liveRunIds, waitingSessionIds: waitingIds, runs, queues,
   });
-  const confirmedClearIds = clearCandidates?.filter((id) => finishedClearIds.includes(id)) ?? [];
+  const finishedClearRunSetIds = finishedRunSetIds(runSets, {
+    runningIds: liveRunIds, waitingSessionIds: waitingIds, backgroundRuns, queues,
+  });
+  const runSetChildIds = new Set((runSets || []).flatMap((rs) => rs.tasks.map((task) => task.sessionId)));
+  const standaloneFinishedClearIds = finishedClearIds.filter((id) => !runSetChildIds.has(id));
+  const confirmedClearIds = clearCandidates?.sessionIds.filter(
+    (id) => standaloneFinishedClearIds.includes(id),
+  ) ?? [];
+  const confirmedClearRunSetIds = clearCandidates?.runSetIds.filter(
+    (id) => finishedClearRunSetIds.includes(id),
+  ) ?? [];
+  const confirmedClearCount = confirmedClearIds.length + confirmedClearRunSetIds.length;
+  const clearFinishedCount = standaloneFinishedClearIds.length + finishedClearRunSetIds.length;
+  const canClearFinished = Boolean(onDeleteSessions || onDeleteRunSets || onDeleteRunSet || onClearFinished);
   const agentWaitingCount = allAgentSessions.filter((s) => waitingIds.has(s.sessionId)).length;
   const agentRunningCount = allAgentSessions.filter(
     (s) => (liveRunIds.has(s.sessionId) || s.pendingTurn) && !waitingIds.has(s.sessionId),
@@ -1117,12 +1140,25 @@ export function TopBar({
   };
 
   const clearFinishedAgents = async () => {
+    const sessionIds = [...confirmedClearIds];
+    const runSetIds = [...confirmedClearRunSetIds];
     setClearCandidates(null);
     focusHistoryTab('agents');
-    if (!confirmedClearIds.length || !onDeleteSessions || clearingFinished) return;
+    if ((!sessionIds.length && !runSetIds.length) || !canClearFinished || clearingFinished) return;
+    if (expandedRunSetId && runSetIds.includes(expandedRunSetId)) setExpandedRunSetId(null);
     setClearingFinished(true);
     try {
-      await onDeleteSessions(confirmedClearIds);
+      if (onClearFinished) {
+        await onClearFinished({ sessionIds, runSetIds });
+      } else {
+        // Run-Sets first: their child sessions go with them, and the standalone
+        // list already excludes those children.
+        if (runSetIds.length && onDeleteRunSets) await onDeleteRunSets(runSetIds);
+        else if (runSetIds.length && onDeleteRunSet) {
+          for (const batchId of runSetIds) await onDeleteRunSet(batchId);
+        }
+        if (sessionIds.length && onDeleteSessions) await onDeleteSessions(sessionIds);
+      }
     } finally {
       setClearingFinished(false);
     }
@@ -1487,6 +1523,7 @@ export function TopBar({
                         setExpandedRunSetId(null);
                         setOpenMenu(null);
                       }}
+                      onDeleteSession={(sessionId) => onDeleteSession(sessionId)}
                     />
                   )}
                   <section aria-label="Open tabs">
@@ -1543,19 +1580,24 @@ export function TopBar({
                       setExpandedRunSetId(null);
                       setOpenMenu(null);
                     }}
+                    onDeleteSession={(sessionId) => onDeleteSession(sessionId)}
+                    onDeleteRunSet={onDeleteRunSet ? (batchId) => {
+                      if (expandedRunSetId === batchId) setExpandedRunSetId(null);
+                      return onDeleteRunSet(batchId);
+                    } : undefined}
                   />
                   <div className="popover-heading history-agents-heading">
                     <span>Agents in {wsName}</span>
-                    {onDeleteSessions && (clearingFinished || (finishedClearIds.length > 0 && !clearCandidates)) && (
+                    {canClearFinished && (clearingFinished || (clearFinishedCount > 0 && !clearCandidates)) && (
                       <button
                         type="button"
                         className="history-clear-btn"
                         data-nav-item
-                        title="Permanently delete finished agent sessions in this workspace"
+                        title="Permanently delete finished agent sessions and Run-Sets in this workspace"
                         disabled={clearingFinished}
                         onClick={() => {
                           setConfirmDeleteId(null);
-                          setClearCandidates(finishedClearIds);
+                          setClearCandidates({ sessionIds: standaloneFinishedClearIds, runSetIds: finishedClearRunSetIds });
                         }}
                       >
                         {clearingFinished ? 'Clearing…' : 'Clear finished'}
@@ -1564,13 +1606,13 @@ export function TopBar({
                   </div>
                   {clearCandidates && (
                     <div className="history-clear-confirm" role="group" aria-label="Confirm clear finished agents">
-                      <span>{confirmedClearIds.length ? `Clear ${confirmedClearIds.length} finished?` : 'No selected agents are still eligible.'}</span>
+                      <span>{confirmedClearCount ? `Clear ${confirmedClearCount} finished?` : 'No selected items are still eligible.'}</span>
                       <button
                         type="button"
                         className="popover-delete-confirm"
                         data-nav-item
                         title="Confirm clear finished agents"
-                        disabled={!confirmedClearIds.length}
+                        disabled={!confirmedClearCount}
                         onClick={clearFinishedAgents}
                       >
                         Clear finished

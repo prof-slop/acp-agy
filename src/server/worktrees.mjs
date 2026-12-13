@@ -315,6 +315,14 @@ function readActiveSessionIdsFromDisk(dataDir) {
   return ids;
 }
 
+export function preserveSessionWorktree(dataDir, sessionId) {
+  const manifest = readManifest(dataDir);
+  const entry = manifest.worktrees[sessionId];
+  if (!entry || entry.preserveOnDelete) return;
+  entry.preserveOnDelete = true;
+  writeManifestAtomic(dataDir, manifest);
+}
+
 export function pruneStaleWorktrees(dataDir, { activeSessionIds } = {}) {
   const pruned = [];
   const kept = [];
@@ -345,7 +353,7 @@ export function pruneStaleWorktrees(dataDir, { activeSessionIds } = {}) {
 
     for (const [sid, meta] of Object.entries(manifest.worktrees)) {
       handledIds.add(sid);
-      if (activeSet.has(sid)) {
+      if (activeSet.has(sid) || meta?.preserveOnDelete) {
         kept.push(sid);
         continue;
       }

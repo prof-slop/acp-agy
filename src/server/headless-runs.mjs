@@ -119,6 +119,38 @@ export function resolveLocalSessionReadOnly(dataDir, localSessionId) {
 }
 
 /**
+ * #187: remove pending (not-yet-ingested) drops for one local session id.
+ * Deleting a session must not leave a drop behind that a later ingest would
+ * resurrect; returns how many files were removed.
+ */
+export function removeHeadlessDropsForSession(dataDir, sessionId) {
+  const target = typeof sessionId === 'string' ? sessionId.trim() : '';
+  if (!target || !dataDir) return 0;
+  const dir = headlessRunsDir(dataDir);
+  if (!existsSync(dir)) return 0;
+  let removed = 0;
+  let names = [];
+  try {
+    names = readdirSync(dir).filter((f) => f.endsWith('.json') && !f.startsWith('.'));
+  } catch {
+    return 0;
+  }
+  for (const name of names) {
+    const filePath = path.join(dir, name);
+    try {
+      const rec = JSON.parse(readFileSync(filePath, 'utf8'));
+      if (rec && rec.sessionId === target) {
+        rmSync(filePath, { force: true });
+        removed += 1;
+      }
+    } catch {
+      // Ignore malformed drops here; ingest still cleans those up.
+    }
+  }
+  return removed;
+}
+
+/**
  * List and read pending drop files from `<dataDir>/headless-runs/`.
  * Used exclusively by the single-writer `sessionStore.ingestHeadlessRuns()`.
  */

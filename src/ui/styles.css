@@ -2410,6 +2410,22 @@ button:disabled {
 .runs-set-row {
   align-items: flex-start;
 }
+/* #187: Run-Set / standalone-run rows are popover-rows: the hit button and the
+   sibling × delete share one flex row, so the delete aligns with the first
+   line and never toggles expand/jump. */
+.runs-set-wrap,
+.runs-run-row {
+  align-items: flex-start;
+}
+.runs-set-wrap .popover-delete,
+.runs-run-row .popover-delete {
+  margin-top: 5px;
+}
+.runs-set-wrap .runs-set-row,
+.runs-run-row .runs-task-row {
+  flex: 1 1 auto;
+  min-width: 0;
+}
 .runs-badge.needs_permission {
   color: var(--danger);
 }

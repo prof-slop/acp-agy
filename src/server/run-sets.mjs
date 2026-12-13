@@ -3,7 +3,7 @@
 // and dedicated agent processes (#102), capped at 3 concurrent slots with an
 // atomic per-batch JSON state file for zero-token waiting via scripts/acp-wait.mjs.
 import { randomBytes, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isPathWithinRoots } from './fs-terminal.mjs';
@@ -109,6 +109,9 @@ export function createRunSets(ctx) {
   const pid = process.pid;
   const batches = new Map(); // batchId -> batch
   const turnToTask = new Map(); // turnId -> { batch, task }
+  const validBatchId = (id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id);
+  const tombstonePath = (id) => path.join(path.dirname(journalDirFor()), 'deleted-batches', id);
+  const isDeletedBatch = (id) => existsSync(tombstonePath(typeof id === 'string' ? id : id.batchId));
 
   function journalDirFor(targetPid = pid) {
     return path.join(path.resolve(dataDir || prefsStore?.dataDir || process.cwd()), 'turn-journal', String(targetPid));
@@ -181,6 +184,7 @@ export function createRunSets(ctx) {
       stateFile: batch.stateFile,
       createdAt: batch.createdAt,
       updatedAt: batch.updatedAt,
+      ...(batch.deleted ? { deleted: true } : {}),
       tasks: batch.tasks.map(serializeTask),
     };
     if (!batch.terminal) {
@@ -190,6 +194,9 @@ export function createRunSets(ctx) {
   }
 
   function persistBatch(batch, { bumpPermissionSeq = false } = {}) {
+    // #187: a late persist (turn completion, permission callback, close) must
+    // never recreate a deleted batch file.
+    if (isDeletedBatch(batch)) return null;
     const agg = computeAggregateState(batch);
     batch.status = agg.status;
     batch.terminal = agg.terminal;
@@ -227,6 +234,10 @@ export function createRunSets(ctx) {
     const tmp = path.join(dir, `.batch_${batch.batchId}.${pid}.${randomBytes(6).toString('hex')}.tmp`);
     writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     renameSync(tmp, batch.stateFile);
+    if (isDeletedBatch(batch)) {
+      rmSync(batch.stateFile, { force: true });
+      return null;
+    }
 
     if (batch.terminal && !batch.resolved) {
       batch.resolved = true;
@@ -239,7 +250,9 @@ export function createRunSets(ctx) {
     if (task.turnId) {
       turnToTask.delete(task.turnId);
     }
-    if (batch.serverExited || task.terminal) return;
+    // #187: a turn finishing after its Run-Set was deleted must not persist,
+    // drain queued tasks, or touch the (already removed) batch.
+    if (batch.serverExited || isDeletedBatch(batch) || task.terminal) return;
 
     batch.runningCount = Math.max(0, batch.runningCount - 1);
     task.status = result?.status || 'error';
@@ -280,6 +293,13 @@ export function createRunSets(ctx) {
         callerConversationId: batch.callerConversationId || null,
       });
 
+      if (isDeletedBatch(batch)) {
+        if (res?.sessionId) {
+          if (batch.deletedDeleteSessions === false) await ctx.cancelTurn(res.sessionId, res.turnId);
+          else if (sessionStore.get(res.sessionId)) await deleteChildSession(res.sessionId);
+        }
+        return;
+      }
       if (batch.serverExited) return;
 
       task.sessionId = res.sessionId || null;
@@ -303,31 +323,33 @@ export function createRunSets(ctx) {
         finishTask(batch, task, res);
       }
     } catch (err) {
-      if (batch.serverExited) return;
+      if (batch.serverExited || isDeletedBatch(batch)) return;
       finishTask(batch, task, { status: 'error', error: err?.message || String(err) });
     }
   }
 
   async function drainBatch(batch, { persistAfter = false } = {}) {
+    // #187: a deleted Run-Set must never launch queued tasks.
+    if (isDeletedBatch(batch)) return;
     if (batch.draining) {
       batch.drainRequested = true;
       return;
     }
     batch.draining = true;
     try {
-      while (!shared.closed && !batch.serverExited && batch.runningCount < batch.maxParallel) {
+      while (!shared.closed && !batch.serverExited && !isDeletedBatch(batch) && batch.runningCount < batch.maxParallel) {
         const nextTask = batch.tasks.find((t) => !t.terminal && t.status === 'queued');
         if (!nextTask) break;
         nextTask.status = 'running';
         batch.runningCount += 1;
         await launchTask(batch, nextTask);
       }
-      if (persistAfter && !batch.serverExited) {
+      if (persistAfter && !batch.serverExited && !isDeletedBatch(batch)) {
         persistBatch(batch);
       }
     } finally {
       batch.draining = false;
-      if (batch.drainRequested && !shared.closed && !batch.serverExited) {
+      if (batch.drainRequested && !shared.closed && !batch.serverExited && !isDeletedBatch(batch)) {
         batch.drainRequested = false;
         await drainBatch(batch, { persistAfter: true });
       }
@@ -491,8 +513,11 @@ export function createRunSets(ctx) {
 
   function getRunSetStatus(batchId) {
     const id = typeof batchId === 'string' ? batchId.trim() : '';
-    if (!id) {
-      return { status: 'error', error: 'batchId is required' };
+    if (!validBatchId(id)) {
+      return { status: 'error', error: 'Invalid batchId' };
+    }
+    if (isDeletedBatch(id)) {
+      return { status: 'error', batchId: id, error: `Run-Set not found: ${id}` };
     }
     const batch = batches.get(id);
     if (batch) {
@@ -538,7 +563,7 @@ export function createRunSets(ctx) {
     return null;
   }
 
-  function listFromDisk() {
+  function listFromDisk({ includeDeleted = false } = {}) {
     const root = path.join(path.resolve(dataDir || prefsStore?.dataDir || process.cwd()), 'turn-journal');
     if (!existsSync(root)) return [];
     const out = [];
@@ -562,7 +587,10 @@ export function createRunSets(ctx) {
         const file = path.join(dir, name);
         try {
           const parsed = JSON.parse(readFileSync(file, 'utf8'));
-          if (!parsed || typeof parsed !== 'object' || !normalized(parsed.batchId) || !Array.isArray(parsed.tasks)) continue;
+          if (!parsed || typeof parsed !== 'object' || typeof parsed.batchId !== 'string' || !Array.isArray(parsed.tasks)) continue;
+          // #187: never surface a tombstoned batch, even if a stray file remains.
+          if (!validBatchId(parsed.batchId) || name !== `batch_${parsed.batchId}.json`) continue;
+          if (!includeDeleted && isDeletedBatch(parsed.batchId)) continue;
           out.push({ ...parsed, repoRoot: normalized(parsed.repoRoot) || normalized(parsed.cwd), stateFile: file });
         } catch {
           // Ignore a batch file another process is replacing.
@@ -595,6 +623,7 @@ export function createRunSets(ctx) {
     const seen = new Set();
     const candidates = [];
     for (const batch of batches.values()) {
+      if (isDeletedBatch(batch)) continue;
       seen.add(batch.batchId);
       candidates.push({ batch, snapshot: buildBatchSnapshot(batch) });
     }
@@ -641,7 +670,7 @@ export function createRunSets(ctx) {
     const entry = turn?.turnId ? turnToTask.get(turn.turnId) : null;
     if (!entry) return;
     const { batch, task } = entry;
-    if (batch.terminal || batch.serverExited || task.terminal) return;
+    if (batch.terminal || batch.serverExited || isDeletedBatch(batch) || task.terminal) return;
     task.status = 'needs_permission';
     task.pendingPermission = {
       id: String(permission.id),
@@ -656,7 +685,7 @@ export function createRunSets(ctx) {
     const entry = turn?.turnId ? turnToTask.get(turn.turnId) : null;
     if (!entry) return;
     const { batch, task } = entry;
-    if (batch.terminal || batch.serverExited || task.terminal) return;
+    if (batch.terminal || batch.serverExited || isDeletedBatch(batch) || task.terminal) return;
     if (task.pendingPermission?.id === permissionId || task.status === 'needs_permission') {
       task.pendingPermission = null;
       task.status = 'running';
@@ -664,9 +693,118 @@ export function createRunSets(ctx) {
     }
   }
 
+  async function deleteChildSession(sessionId) {
+    if (sessionStore.get(sessionId)?.worktreePath) ctx.preserveWorktree?.(sessionId);
+    return ctx.deleteSession(sessionId);
+  }
+
+  async function deleteRunSet(batchId, { deleteSessions = true, finishedOnly = false } = {}) {
+    const id = typeof batchId === 'string' ? batchId.trim() : '';
+    if (!validBatchId(id)) {
+      return { ok: false, status: 'error', batchId: id, error: 'Invalid batchId', deletedSessionIds: [] };
+    }
+    const alreadyDeleted = isDeletedBatch(id);
+    const batch = batches.get(id);
+    const diskSnapshots = listFromDisk({ includeDeleted: true }).filter((snapshot) => snapshot.batchId === id);
+    const ownedSessions = sessionStore.list().filter((session) => session.batchId === id);
+    const childSessionIds = new Set(ownedSessions.map((session) => session.sessionId));
+    for (const { tasks } of [...diskSnapshots, ...(batch ? [batch] : [])]) {
+      for (const task of tasks) {
+        const sid = normalized(task?.sessionId);
+        if (sid && !sessionStore.get(sid)) childSessionIds.add(sid);
+      }
+    }
+
+    if (finishedOnly && !alreadyDeleted) {
+      const snapshots = batch ? [batch] : diskSnapshots;
+      const eligible = snapshots.length && snapshots.every((snapshot) =>
+        snapshot.terminal === true &&
+        snapshot.tasks.every((task) => task && !task.pendingPermission &&
+          !['running', 'queued', 'pending', 'needs_permission', 'needs_approval', 'blocked'].includes(task.status)),
+      ) && ownedSessions.every((session) => !ctx.isSessionBusy(session));
+      if (!eligible) return { ok: false, batchId: id, reason: 'not_finished_run_set' };
+    }
+
+    const found = Boolean(batch || diskSnapshots.length > 0 || childSessionIds.size > 0);
+    if (!found && !alreadyDeleted) {
+      return { ok: false, status: 'error', batchId: id, error: `Run-Set not found: ${id}`, deletedSessionIds: [] };
+    }
+
+    // Publish the durable tombstone before cancelling work or unlinking snapshots.
+    const marker = tombstonePath(id);
+    mkdirSync(path.dirname(marker), { recursive: true, mode: 0o700 });
+    writeFileSync(marker, '', { flag: 'a', mode: 0o600 });
+    if (batch) {
+      batch.deleted = true;
+      batch.deletedDeleteSessions = deleteSessions !== false;
+      for (const task of batch.tasks || []) {
+        if (task.turnId) turnToTask.delete(task.turnId);
+        if (!task.terminal) {
+          task.status = 'cancelled';
+          task.terminal = true;
+          task.pendingPermission = null;
+        }
+      }
+      batch.status = 'cancelled';
+      batch.terminal = true;
+      batch.runningCount = 0;
+      batch.drainRequested = false;
+    }
+    const failedFiles = [];
+    const stateFiles = new Set(diskSnapshots.map((snapshot) => snapshot.stateFile));
+    stateFiles.add(batchFilePath(id));
+    for (const file of stateFiles) {
+      try {
+        rmSync(file, { force: true });
+      } catch {
+        failedFiles.push(file);
+      }
+    }
+    batches.delete(id);
+    if (batch && !batch.resolved && typeof batch.resolveDone === 'function') {
+      batch.resolved = true;
+      try {
+        batch.resolveDone(buildBatchSnapshot(batch));
+      } catch {
+        // A waiter resolving must never fail deletion.
+      }
+    }
+
+    const childResults = await Promise.allSettled([...childSessionIds].map(async (sid) => {
+      if (deleteSessions) {
+        if (sessionStore.get(sid) || activeTurns.has(sid)) await deleteChildSession(sid);
+        return sessionStore.get(sid) ? null : sid;
+      }
+      const turn = activeTurns.get(sid);
+      if (turn) await ctx.cancelTurn(sid, turn.turnId);
+      return null;
+    }));
+    const deletedSessionIds = childResults.flatMap((result) =>
+      result.status === 'fulfilled' && result.value ? [result.value] : [],
+    );
+    const cleanupFailed = childResults.some((result) =>
+      result.status === 'rejected' || (deleteSessions && !result.value),
+    );
+
+    try {
+      ctx.eventBus?.push?.('runset/deleted', { batchId: id, deletedSessionIds });
+    } catch {
+      // Broadcasting is best-effort; the return value carries the result.
+    }
+
+    return {
+      ok: true,
+      batchId: id,
+      deleted: true,
+      deletedSessionIds,
+      ...(failedFiles.length || cleanupFailed ? { warning: 'Some Run-Set files or child sessions could not be cleaned up.' } : {}),
+      ...(deleteSessions === false ? { sessionsKept: true } : {}),
+    };
+  }
+
   function markServerExited() {
     for (const batch of batches.values()) {
-      if (batch.terminal) continue;
+      if (batch.terminal || isDeletedBatch(batch)) continue;
       batch.serverExited = true;
       for (const task of batch.tasks) {
         if (!task.terminal) {
@@ -683,6 +821,7 @@ export function createRunSets(ctx) {
     startRunSet,
     getRunSetStatus,
     listRunSets,
+    deleteRunSet,
     onTurnPermissionRequested,
     onTurnPermissionResolved,
     markServerExited,

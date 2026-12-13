@@ -334,6 +334,25 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         _meta: APP_ONLY,
       },
       {
+        name: 'acp_run_set_delete',
+        title: 'Delete ACP Run-Set',
+        description:
+          'App-only: permanently delete a Run-Set (in memory and its persisted batch file) and, by default, its child sessions. Git worktrees and branches are left intact.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            batchId: { type: 'string', pattern: '^[a-zA-Z0-9_-]{1,128}$', description: 'Batch ID of the Run-Set to delete.' },
+            finishedOnly: { type: 'boolean', description: 'Skip Run-Sets with active, queued, or waiting work.' },
+            deleteSessions: {
+              type: 'boolean',
+              description: 'When true (default), also delete every child session belonging to the Run-Set. Git worktrees and branches are never deleted automatically.',
+            },
+          },
+          required: ['batchId'],
+        },
+        _meta: APP_ONLY,
+      },
+      {
         name: 'acp_agent_probe',
         title: 'Probe ACP Agent',
         description: 'App-only: lazily start an ACP agent and fetch its advertised models, modes, config options, and slash commands.',
@@ -941,6 +960,39 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         return {
           content: [{ type: 'text', text: `${count} Run-Set${count === 1 ? '' : 's'} in this workspace.` }],
           structuredContent: data,
+        };
+      }
+
+      // #187: app-only on purpose (like acp_session_delete) — deletion is a
+      // History-UI action, never a model-facing tool.
+      if (name === 'acp_run_set_delete') {
+        if (typeof hub.deleteRunSet !== 'function') throw new Error('Run-Set deletion is not available.');
+        const data = await hub.deleteRunSet(args.batchId, {
+          deleteSessions: args.deleteSessions !== false,
+          finishedOnly: args.finishedOnly === true,
+        });
+        if (data?.reason === 'not_finished_run_set') {
+          return { content: [{ type: 'text', text: 'Skipped Run-Set because it is no longer finished.' }], structuredContent: data };
+        }
+        if (!data?.ok) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: data?.error || `Run-Set not found: ${args.batchId}` }],
+            structuredContent: data || { ok: false, batchId: args.batchId },
+          };
+        }
+        let list = null;
+        try {
+          list = hub.listRunSets({ callerConversationId });
+        } catch {
+          list = null;
+        }
+        return {
+          content: [{ type: 'text', text: `Deleted Run-Set ${data.batchId}.` }],
+          structuredContent: {
+            ...data,
+            ...(list ? { runSets: list.runSets, runs: list.runs } : {}),
+          },
         };
       }
 

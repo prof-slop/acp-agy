@@ -1,4 +1,4 @@
-import React from 'react';
+import { useEffect, useState } from 'react';
 import {
   countRunTasks,
   groupRunTasks,
@@ -82,6 +82,8 @@ export function RunsInbox({
   onToggle,
   onJump,
   availableSessionIds,
+  onDeleteRunSet,
+  onDeleteSession,
 }: {
   runSets: RunSetSummary[];
   runs?: RunActivity[];
@@ -91,7 +93,59 @@ export function RunsInbox({
   onToggle: (batchId: string) => void;
   onJump: (sessionId: string) => void;
   availableSessionIds?: ReadonlyMap<string, unknown>;
+  /** #187: permanently delete a whole Run-Set (and, server-side, its child sessions). */
+  onDeleteRunSet?: (batchId: string) => void | Promise<void>;
+  /** #187: permanently delete a standalone run's session in place. */
+  onDeleteSession?: (sessionId: string) => void | Promise<void>;
 }) {
+  // #187: inline two-step delete confirm (one at a time). Reset on query
+  // change; tab switch / popover close unmount this inbox, which also resets.
+  const [confirmDelete, setConfirmDelete] = useState<{ kind: 'runset' | 'run'; id: string } | null>(null);
+  useEffect(() => {
+    setConfirmDelete(null);
+  }, [query]);
+
+  const confirmBar = (title: string, onConfirm: () => void, rowKey?: string) => (
+    <div
+      key={rowKey}
+      className="popover-item popover-row"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation?.();
+          setConfirmDelete(null);
+        }
+      }}
+    >
+      <div className="popover-confirm-bar">
+        <span className="popover-confirm-title">{title}</span>
+        <span className="popover-confirm-group">
+          <button
+            type="button"
+            className="popover-delete-confirm"
+            data-nav-item
+            title="Confirm permanent delete"
+            onClick={() => {
+              setConfirmDelete(null);
+              void onConfirm();
+            }}
+          >
+            Delete?
+          </button>
+          <button
+            type="button"
+            className="popover-delete-cancel"
+            data-nav-item
+            autoFocus
+            title="Cancel delete"
+            onClick={() => setConfirmDelete(null)}
+          >
+            Cancel
+          </button>
+        </span>
+      </div>
+    </div>
+  );
   const visibleRunSets = (runSets || []).filter((runSet) => runSetMatchesQuery(runSet, query));
   const counts = countRunTasks(visibleRunSets);
   const needle = query.trim().toLowerCase();
@@ -122,24 +176,45 @@ export function RunsInbox({
         return (
           <div key={bucket} className="runs-group">
             <div className="popover-heading runs-group-heading">{RUN_BUCKET_LABELS[bucket]}</div>
-            {group.map((run) => (
-              <button
-                key={run.sessionId}
-                type="button"
-                className="popover-item runs-task-row"
-                data-nav-item
-                onClick={() => onJump(run.sessionId)}
-              >
-                <span className="runs-task-main">
-                  <span className="runs-task-title">{run.title}</span>
-                  <span className="runs-task-meta">
-                    <span className={`runs-task-status ${run.status}`}>{taskStatusLabel(run)}</span>
-                    {run.permissionTitle && <span className="runs-task-files">{run.permissionTitle}</span>}
-                  </span>
-                </span>
-                <span className="popover-item-sub">{relativeTime(run.updatedAt)}</span>
-              </button>
-            ))}
+            {group.map((run) => {
+              if (confirmDelete?.kind === 'run' && confirmDelete.id === run.sessionId) {
+                return confirmBar(run.title, () => onDeleteSession?.(run.sessionId), run.sessionId);
+              }
+              return (
+                <div key={run.sessionId} className="popover-item popover-row runs-run-row">
+                  <button
+                    type="button"
+                    className="popover-item-hit runs-task-row"
+                    data-nav-item
+                    onClick={() => onJump(run.sessionId)}
+                  >
+                    <span className="runs-task-main">
+                      <span className="runs-task-title">{run.title}</span>
+                      <span className="runs-task-meta">
+                        <span className={`runs-task-status ${run.status}`}>{taskStatusLabel(run)}</span>
+                        {run.permissionTitle && <span className="runs-task-files">{run.permissionTitle}</span>}
+                      </span>
+                    </span>
+                    <span className="popover-item-sub">{relativeTime(run.updatedAt)}</span>
+                  </button>
+                  {onDeleteSession && (
+                    <button
+                      type="button"
+                      className="popover-delete"
+                      data-nav-item
+                      title="Delete run"
+                      aria-label={`Delete run ${run.title}`}
+                      onClick={(e) => {
+                        e.stopPropagation?.();
+                        setConfirmDelete({ kind: 'run', id: run.sessionId });
+                      }}
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
         );
       })}
@@ -152,30 +227,52 @@ export function RunsInbox({
           const expanded = expandedId === runSet.batchId;
           const groups = groupRunTasks(runSet);
           const statusLabel = runSetStatusLabel(runSet);
+          const confirmingDelete = confirmDelete?.kind === 'runset' && confirmDelete.id === runSet.batchId;
           return (
             <div key={runSet.batchId} className={`runs-set${expanded ? ' expanded' : ''}`}>
-              <button
-                type="button"
-                className="popover-item runs-set-row"
-                data-nav-item
-                aria-expanded={expanded}
-                aria-label={`Run-Set ${runSet.batchId}, ${statusLabel}, ${runSetProgress(runSet)} completed`}
-                onClick={() => onToggle(runSet.batchId)}
-              >
-                <span className="popover-item-main">
-                  <span className={`dot ${runSet.status || 'unknown'}`} />
-                  <span className="popover-item-text">
-                    <span className="popover-item-title-row">
-                      <span className="popover-item-title">Run-Set {runSet.batchId.slice(0, 6)}</span>
-                      <span className={`popover-badge-bg runs-badge ${runSet.status || 'unknown'}`}>{statusLabel}</span>
+              {confirmingDelete ? (
+                confirmBar(`Run-Set ${runSet.batchId.slice(0, 6)}`, () => onDeleteRunSet?.(runSet.batchId))
+              ) : (
+                <div className="popover-item popover-row runs-set-wrap">
+                  <button
+                    type="button"
+                    className="popover-item-hit runs-set-row"
+                    data-nav-item
+                    aria-expanded={expanded}
+                    aria-label={`Run-Set ${runSet.batchId}, ${statusLabel}, ${runSetProgress(runSet)} completed`}
+                    onClick={() => onToggle(runSet.batchId)}
+                  >
+                    <span className="popover-item-main">
+                      <span className={`dot ${runSet.status || 'unknown'}`} />
+                      <span className="popover-item-text">
+                        <span className="popover-item-title-row">
+                          <span className="popover-item-title">Run-Set {runSet.batchId.slice(0, 6)}</span>
+                          <span className={`popover-badge-bg runs-badge ${runSet.status || 'unknown'}`}>{statusLabel}</span>
+                        </span>
+                        <span className="popover-item-detail">
+                          {runSetProgress(runSet)} completed · {runSetFileSummary(runSet)}
+                        </span>
+                      </span>
                     </span>
-                    <span className="popover-item-detail">
-                      {runSetProgress(runSet)} completed · {runSetFileSummary(runSet)}
-                    </span>
-                  </span>
-                </span>
-                <span className="popover-item-sub">{relativeTime(runSet.updatedAt)}</span>
-              </button>
+                    <span className="popover-item-sub">{relativeTime(runSet.updatedAt)}</span>
+                  </button>
+                  {onDeleteRunSet && (
+                    <button
+                      type="button"
+                      className="popover-delete"
+                      data-nav-item
+                      title="Delete Run-Set"
+                      aria-label={`Delete Run-Set ${runSet.batchId}`}
+                      onClick={(e) => {
+                        e.stopPropagation?.();
+                        setConfirmDelete({ kind: 'runset', id: runSet.batchId });
+                      }}
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              )}
               {expanded && (
                 <div className="runs-dashboard" role="group" aria-label={`Run-Set ${runSet.batchId} tasks`}>
                   {groups.map((group) => (

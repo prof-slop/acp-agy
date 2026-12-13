@@ -123,6 +123,56 @@ export function finishedAgentSessionIds(sessions: SessionRecord[], ctx: Finished
   return sessions.filter((s) => isFinishedAgentSession(s, ctx)).map((s) => s.sessionId);
 }
 
+/**
+ * #187: a Run-Set is safely "finished" for Clear-finished only when it is
+ * terminal (not running / needs_permission / queued) and none of its child
+ * tasks is running, queued, or awaiting approval (and no child session is
+ * live/waiting/queued per the shared live signals).
+ */
+export interface FinishedRunSetContext {
+  runningIds?: Iterable<string> | null;
+  waitingSessionIds?: Iterable<string> | null;
+  backgroundRuns?: Array<{ sessionId: string }> | null;
+  queues?: Record<string, { count: number }>;
+}
+
+const RUN_SET_ACTIVE_STATUSES = new Set(['running', 'queued', 'pending']);
+const RUN_SET_WAITING_STATUSES = new Set(['needs_permission', 'needs_approval', 'blocked']);
+const RUN_SET_TERMINAL_STATUSES = new Set(['completed', 'partial_error', 'error', 'server_exited', 'finished', 'failed']);
+
+export function isFinishedRunSet(
+  runSet: {
+    batchId?: string;
+    status?: string;
+    terminal?: boolean;
+    tasks?: Array<{ sessionId?: string | null; status?: string; pendingPermission?: unknown }> | null;
+  } | null | undefined,
+  ctx: FinishedRunSetContext = {},
+): boolean {
+  if (!runSet?.batchId) return false;
+  const status = String(runSet.status || '').toLowerCase();
+  if (RUN_SET_ACTIVE_STATUSES.has(status) || RUN_SET_WAITING_STATUSES.has(status)) return false;
+  const waiting = idSetOf(ctx.waitingSessionIds);
+  const running = idSetOf(ctx.runningIds);
+  const backgroundIds = new Set((ctx.backgroundRuns || []).map((r) => r.sessionId));
+  for (const task of runSet.tasks || []) {
+    const taskStatus = String(task?.status || '').toLowerCase();
+    if (task?.pendingPermission || RUN_SET_WAITING_STATUSES.has(taskStatus) || RUN_SET_ACTIVE_STATUSES.has(taskStatus)) {
+      return false;
+    }
+    const sid = task?.sessionId || null;
+    if (sid && (waiting.has(sid) || running.has(sid) || backgroundIds.has(sid) || ctx.queues?.[sid]?.count)) return false;
+  }
+  return runSet.terminal === true || RUN_SET_TERMINAL_STATUSES.has(status);
+}
+
+export function finishedRunSetIds(
+  runSets: Array<Parameters<typeof isFinishedRunSet>[0]> | null | undefined,
+  ctx: FinishedRunSetContext = {},
+): string[] {
+  return (runSets || []).filter((rs) => isFinishedRunSet(rs, ctx)).map((rs) => rs!.batchId!);
+}
+
 export function selectGeminiSessions(
   sessions: SessionRecord[],
   opts: { conversationId?: string | null; clearedIds?: Iterable<string> | null } = {},

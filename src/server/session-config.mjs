@@ -18,6 +18,7 @@ export function createSessionConfig(ctx) {
     connections,
     agentMetaCache,
     activeTurns,
+    backgroundStreams,
     loadingSessions,
     sessionRuntime,
     draftStore,
@@ -735,19 +736,25 @@ export function createSessionConfig(ctx) {
     };
   }
 
-  async function deleteSession(sessionId, { localOnly = false, finishedAgentOnly = false } = {}) {
-    const session = sessionStore.get(sessionId);
-    // Guard the same synchronous path that removes the record. A previous
-    // delete can await its provider while this session starts a new turn.
-    if (finishedAgentOnly && (
-      !session ||
-      (session.origin !== 'gemini' && session.source !== 'headless') ||
+  function isSessionBusy(session) {
+    const { sessionId } = session;
+    return Boolean(
       session.pendingTurn ||
       activeTurns.has(sessionId) ||
+      backgroundStreams?.has(sessionId) ||
       promptQueue.state(sessionId).count > 0 ||
       lastTurnResults.get(sessionId)?.status === 'needs_permission' ||
       eventBus.listPendingPermissions().some((p) => p.sessionId === sessionId) ||
       eventBus.listPendingElicitations().some((e) => e.sessionId === sessionId)
+    );
+  }
+
+  async function deleteSession(sessionId, { localOnly = false, finishedAgentOnly = false } = {}) {
+    const session = sessionStore.get(sessionId);
+    if (finishedAgentOnly && (
+      !session ||
+      (session.origin !== 'gemini' && session.source !== 'headless') ||
+      isSessionBusy(session)
     )) return { ok: false, reason: 'not_finished_agent' };
     const rt = sessionRuntime.get(sessionId);
     const agentId = rt?.agentId || session?.agentId || null;
@@ -757,8 +764,19 @@ export function createSessionConfig(ctx) {
     if (activeTurns.has(sessionId)) {
       const turn = activeTurns.get(sessionId);
       promptQueue.forget(sessionId, { persistDeletion: false });
-      await ctx.cancelTurn(sessionId, turn.turnId).catch(() => {});
-      await Promise.race([turn.donePromise, new Promise((r) => setTimeout(r, 2000))]);
+      turn.deleting = true;
+      eventBus.cancelSessionPermissions(sessionId, 'session deleted');
+      eventBus.cancelSessionElicitations?.(sessionId, 'session deleted');
+      let timer;
+      try {
+        await Promise.race([
+          Promise.all([ctx.cancelTurn(sessionId, turn.turnId).catch(() => {}), turn.donePromise]),
+          new Promise((resolve) => { timer = setTimeout(resolve, 2000); }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+      if (activeTurns.get(sessionId) === turn) activeTurns.delete(sessionId);
     }
 
     // A bind may have finished while cancellation was pending.
@@ -1204,6 +1222,7 @@ export function createSessionConfig(ctx) {
     createSession,
     openSession,
     deleteSession,
+    isSessionBusy,
     configureSession,
     setWorkspaceWidgets,
   };

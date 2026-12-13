@@ -332,6 +332,7 @@ export class AcpConnection {
       workspacePaths: Array.isArray(ctx.workspacePaths) && ctx.workspacePaths.length > 0 ? ctx.workspacePaths : [ctx.cwd || process.cwd()],
       policy: ctx.policy || 'ask',
       widgetsEnabled: Boolean(ctx.widgetsEnabled),
+      sessionDeleted: Boolean(ctx.sessionDeleted),
       isDelegated: Boolean(ctx.isDelegated),
       onHeadlessPermissionBlocked: ctx.onHeadlessPermissionBlocked || null,
       onPermissionRequested: ctx.onPermissionRequested || null,
@@ -347,6 +348,7 @@ export class AcpConnection {
       },
       requestApproval: async (info) => {
         const ctx = this.getContextForAcpSession(info.sessionId);
+        if (ctx.sessionDeleted) return false;
         if (ctx.isDelegated && !this.eventBus.hasActiveUiPoller()) {
           if (typeof ctx.onHeadlessPermissionBlocked === 'function') {
             ctx.onHeadlessPermissionBlocked(`Write outside workspace requires approval: ${info.path}`);
@@ -405,6 +407,7 @@ export class AcpConnection {
       })
       .onRequest(CLIENT_METHODS.session_request_permission, async ({ params }) => {
         const ctx = this.getContextForAcpSession(params.sessionId);
+        if (ctx.sessionDeleted) return { outcome: { outcome: 'cancelled' } };
         const options = Array.isArray(params.options) ? params.options : [];
         const title = params.toolCall?.title || 'Agent requests permission';
         const kind = params.toolCall?.kind || 'other';
@@ -484,7 +487,7 @@ export class AcpConnection {
           return { action: 'cancel' };
         }
         const ctx = this.getContextForAcpSession(params.sessionId);
-        if (!ctx.sessionId) {
+        if (!ctx.sessionId || ctx.sessionDeleted) {
           return { action: 'cancel' };
         }
         if (ctx.isDelegated && !this.eventBus.hasActiveUiPoller()) {
