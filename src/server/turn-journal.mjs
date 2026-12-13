@@ -62,10 +62,20 @@ export function createTurnJournal(dataDir, { pid = process.pid, gcGraceMs = 10 *
     const touchedFiles = Array.from(turn.touchedFiles?.values?.() || []).map((f) => ({
       path: String(f.path || '').slice(0, 1000), additions: f.additions || 0, deletions: f.deletions || 0,
     }));
+    const summary = buildTurnSummary({ ...turn, status });
+    const transcriptFile = summary.transcriptFile
+      || (typeof turn.transcriptFile === 'string' && turn.transcriptFile ? turn.transcriptFile.slice(0, 1000) : null)
+      || (typeof turn.transcriptPath === 'string' && turn.transcriptPath ? turn.transcriptPath.slice(0, 1000) : null);
     return {
       status, sessionId: turn.sessionId, turnId: turn.turnId, touchedFiles,
       responseText: String(turn.responseText || '').slice(0, MAX_RESPONSE),
-      summary: buildTurnSummary({ ...turn, status }),
+      summary,
+      // #182: surface compact verification / transcript pointer at the top level
+      // too so compact waiters can keep them without the raw responseText.
+      ...(summary.verification ? { verification: summary.verification } : {}),
+      ...(transcriptFile ? { transcriptFile } : {}),
+      ...(turn.worktreePath ? { worktreePath: String(turn.worktreePath).slice(0, 1000) } : {}),
+      ...(turn.worktreeBranch || turn.branch ? { branch: String(turn.worktreeBranch || turn.branch).slice(0, 200) } : {}),
       // #128: keep the resolved model/effort selection (and any warnings) in journaled results.
       ...(turn.modelId ? { model: String(turn.modelId).slice(0, 200) } : {}),
       ...(turn.effort ? { effort: String(turn.effort).slice(0, 80) } : {}),

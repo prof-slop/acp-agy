@@ -35,6 +35,113 @@ export function getCallerConversationId(req, extra) {
   return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
 }
 
+// #182: compact delegation outputs. Default ("full") keeps the historical
+// responseText-in-text + structuredContent shape; "summary" swaps the text for
+// one concise line and drops the duplicate raw responseText from structured.
+export function normalizeResponseMode(value) {
+  return value === 'summary' ? 'summary' : 'full';
+}
+
+export function formatVerificationForSummary(verification) {
+  if (!verification) return null;
+  if (verification === true) return 'reported';
+  if (typeof verification === 'string') return verification;
+  if (typeof verification === 'object') {
+    const status = verification.status || (verification.passed !== undefined ? (verification.passed ? 'passed' : 'failed') : null);
+    const command = verification.command || verification.cmd;
+    if (typeof verification.exitCode === 'number') {
+      return `${status || (verification.exitCode === 0 ? 'passed' : 'failed')}${command ? `:${command}` : ''} (exit ${verification.exitCode})`;
+    }
+    if (status && command) return `${status}:${command}`;
+    if (command) return command;
+    if (status) return String(status);
+    return verification.reported ? 'reported' : null;
+  }
+  return String(verification);
+}
+
+export function turnSummaryLine(result) {
+  const summary = result?.summary || {};
+  const touchedCount = Array.isArray(result?.touchedFiles)
+    ? result.touchedFiles.length
+    : Array.isArray(summary.filesTouched)
+      ? summary.filesTouched.length
+      : Array.isArray(summary.gitChangeset?.files)
+        ? summary.gitChangeset.files.length
+        : 0;
+  const failureCount = typeof summary.toolFailures?.count === 'number'
+    ? summary.toolFailures.count
+    : Array.isArray(summary.toolFailures?.labels)
+      ? summary.toolFailures.labels.length
+      : 0;
+  const verification = formatVerificationForSummary(result?.verification ?? summary.verification);
+  // Prefer the bounded summary excerpt; fall back to a bounded tail of any raw
+  // text a minimal hub result carried without a summary.
+  const rawExcerpt = typeof summary.lastAssistantExcerpt === 'string' && summary.lastAssistantExcerpt
+    ? summary.lastAssistantExcerpt
+    : typeof result?.responseText === 'string' && result.responseText
+      ? result.responseText
+      : typeof result?.partialOutput === 'string'
+        ? result.partialOutput
+        : '';
+  const excerpt = rawExcerpt.length > 1500 ? `…${rawExcerpt.slice(rawExcerpt.length - 1499)}` : rawExcerpt;
+  const parts = [
+    `status=${result?.status ?? 'unknown'}`,
+    result?.sessionId ? `sessionId=${result.sessionId}` : null,
+    result?.turnId ? `turnId=${result.turnId}` : null,
+    `filesTouched=${touchedCount}`,
+    `toolFailures=${failureCount}`,
+    verification ? `verification=${verification}` : null,
+  ].filter(Boolean);
+  return excerpt ? `${parts.join(' ')} ${excerpt}` : parts.join(' ');
+}
+
+export function compactTurnResult(result) {
+  if (!result || typeof result !== 'object') return result;
+  const { responseText: _responseText, partialOutput: _partialOutput, ...rest } = result;
+  return rest;
+}
+
+// #182 lean acp_list_agents rows: ids only, no bulky modes/commands/config or
+// model descriptions. A minimal capabilities.{models,effort.options} id shim
+// is kept because existing consumers/tests read capabilities.models[].id (#28).
+export function leanListAgent(agent, defaultModel) {
+  const modelIds = (Array.isArray(agent?.capabilities?.models) ? agent.capabilities.models : [])
+    .map((m) => (typeof m === 'string' ? m : m?.id))
+    .filter(Boolean);
+  const effortIds = (Array.isArray(agent?.capabilities?.effort?.options) ? agent.capabilities.effort.options : [])
+    .map((o) => (typeof o === 'string' ? o : o?.id))
+    .filter(Boolean);
+  return {
+    id: agent?.id,
+    name: agent?.name ?? agent?.id ?? null,
+    status: agent?.status ?? null,
+    defaultModel: defaultModel ?? null,
+    modelIds,
+    effortOptions: effortIds,
+    capabilities: {
+      models: modelIds.map((id) => ({ id })),
+      ...(effortIds.length > 0 ? { effort: { options: effortIds.map((id) => ({ id })) } } : {}),
+    },
+  };
+}
+
+const COMPACT_SESSION_FIELDS = [
+  'sessionId', 'agentId', 'modelId', 'modeId', 'effortValue', 'effortConfigId',
+  'title', 'cwd', 'conversationId', 'createdAt', 'updatedAt',
+  'worktreePath', 'worktreeBranch', 'batchId', 'isolateProcess',
+  'origin', 'source', 'lastSource',
+];
+
+export function compactListSession(session) {
+  if (!session || typeof session !== 'object') return session;
+  const out = {};
+  for (const field of COMPACT_SESSION_FIELDS) {
+    if (session[field] !== undefined) out[field] = session[field];
+  }
+  return out;
+}
+
 export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appHtmlPath = DEFAULT_HTML_PATH } = {}) {
   const getResourceMeta = () => {
     const origin = sseServer?.getClientConfig()?.origin;
@@ -85,7 +192,12 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         title: 'List ACP Agents',
         description:
           'List installed ACP agents (Claude Code, Codex, OpenCode, Antigravity, custom), their availability status, active workspace, current persisted defaults (agent, model, mode), advertised models and reasoning effort levels, and recent workspace sessions.',
-        inputSchema: { type: 'object', properties: {} },
+        inputSchema: {
+          type: 'object',
+          properties: {
+            verbose: { type: 'boolean', description: 'When true, return full agent capabilities and full sessions in structuredContent. Default false returns lean agent rows (ids only) and compact sessions; the text summary is identical either way.' },
+          },
+        },
       },
       {
         name: 'acp_delegate',
@@ -109,6 +221,10 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             waitSec: { type: 'number', description: 'Bounded wait window in seconds (default 45, max 300; pass 0 for immediate fire-and-return with status "running"). Use the returned waitCmd for a zero-token background wakeup.' },
             stageOnly: { type: 'boolean', description: 'Stage the text into the target tab composer without starting a turn.' },
             queueIfBusy: { type: 'boolean', description: 'If the target tab is currently busy, queue this prompt to run automatically when the active turn finishes.' },
+            responseMode: { type: 'string', enum: ['summary', 'full'], description: 'Output mode (default "full" for backward compatibility). Use "summary" for a concise one-line result (status, ids, touched-file and tool-failure counts, verification, lastAssistantExcerpt) and omit raw responseText from structuredContent.' },
+            verifyCmd: { type: 'string', description: 'Optional verification command to run/record for this delegation (passthrough).' },
+            maxRetries: { type: 'number', description: 'Optional maximum verification/delegation retries (passthrough).' },
+            requireCleanGit: { type: 'boolean', description: 'When true, require a clean git working tree for this delegation (passthrough).' },
           },
           required: ['prompt'],
         },
@@ -123,6 +239,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             sessionId: { type: 'string' },
             turnId: { type: 'string' },
             waitSec: { type: 'number', description: 'Bounded wait window in seconds (default 45, max 300; pass 0 to check status immediately without waiting).' },
+            responseMode: { type: 'string', enum: ['summary', 'full'], description: 'Output mode (default "full" for backward compatibility). Use "summary" for a concise one-line result and omit raw responseText from structuredContent.' },
           },
           required: ['sessionId'],
         },
@@ -161,6 +278,9 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
                   mode: { type: 'string', description: 'Optional mode override (ask, auto, plan, or raw agent mode ID).' },
                   title: { type: 'string', description: 'Optional explicit tab title.' },
                   label: { type: 'string', description: 'Optional short label for the tab title (swarm:<n> — <label>).' },
+                  verifyCmd: { type: 'string', description: 'Optional verification command for this task (passthrough).' },
+                  maxRetries: { type: 'number', description: 'Optional maximum verification/delegation retries for this task (passthrough).' },
+                  requireCleanGit: { type: 'boolean', description: 'When true, require a clean git working tree for this task (passthrough).' },
                 },
                 required: ['prompt'],
               },
@@ -169,6 +289,9 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             maxParallel: { type: 'number', description: 'Maximum concurrent tasks (capped at 3, default 3). Extra tasks stay queued until a slot finishes.' },
             cwd: { type: 'string', description: 'Optional git repository working directory override.' },
             waitSec: { type: 'number', description: 'Optional bounded wait window in seconds (default 0 for immediate fire-and-return with waitCmd).' },
+            verifyCmd: { type: 'string', description: 'Optional verification command for every task in this Run-Set (passthrough, batch-level default).' },
+            maxRetries: { type: 'number', description: 'Optional maximum verification/delegation retries for every task (passthrough, batch-level default).' },
+            requireCleanGit: { type: 'boolean', description: 'When true, require a clean git working tree for every task (passthrough, batch-level default).' },
           },
           required: ['tasks'],
         },
@@ -647,6 +770,10 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
           tabsText += ` | Other workspace sessions: ${otherSessions.map(formatTab).join(', ')}`;
         }
 
+        // #182: text stays byte-identical; only structuredContent sheds bulk
+        // unless verbose:true. Lean agents keep an id-only capabilities shim
+        // for existing capabilities.models[].id consumers (#28).
+        const verbose = args.verbose === true;
         return {
           content: [
             {
@@ -655,10 +782,12 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             },
           ],
           structuredContent: {
-            agents: boot.agents,
+            agents: verbose
+              ? boot.agents
+              : boot.agents.map((a) => leanListAgent(a, boot.prefs?.modelsByAgent?.[a.id] ?? null)),
             workspace: boot.workspace,
             prefs: boot.prefs,
-            sessions: boot.sessions.slice(0, 15),
+            sessions: verbose ? boot.sessions.slice(0, 15) : boot.sessions.slice(0, 15).map(compactListSession),
             activeSessionId,
             runningSessionIds: [...runningIds],
             queues: boot.queues || {},
@@ -675,6 +804,19 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             result = { ...result, ...waitInfo };
             waiterText = `\n\nWaiter: ${waitInfo.waitCmd}`;
           }
+        }
+        if (normalizeResponseMode(args.responseMode) === 'summary') {
+          let text = turnSummaryLine(result);
+          if (result.status === 'staged') text += ` Staged draft in composer for session ${result.sessionId} (no turn started).`;
+          else if (result.status === 'queued') text += ` Queued follow-up #${result.queuePosition} on busy session ${result.sessionId}; it will start automatically when the active turn finishes.`;
+          else if (result.status === 'needs_permission' && !result.waitCmd && !result.error) text += ' needs permission: approve in the ACP pane or switch mode to Auto.';
+          if (result.error && result.status !== 'completed') text += ` ${result.error}`;
+          text += waiterText;
+          return {
+            isError: result.status === 'error' ? true : undefined,
+            content: [{ type: 'text', text }],
+            structuredContent: compactTurnResult(result),
+          };
         }
         const text =
           result.status === 'completed'
@@ -706,6 +848,17 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             result = { ...result, ...waitInfo };
             waiterText = `\n\nWaiter: ${waitInfo.waitCmd}`;
           }
+        }
+        if (normalizeResponseMode(args.responseMode) === 'summary') {
+          let text = turnSummaryLine(result);
+          if (result.status === 'needs_permission' && !result.waitCmd && !result.error) text += ' needs permission: approve in the ACP pane or switch mode to Auto.';
+          if (result.error && result.status !== 'completed') text += ` ${result.error}`;
+          text += waiterText;
+          return {
+            isError: result.status === 'error' ? true : undefined,
+            content: [{ type: 'text', text }],
+            structuredContent: compactTurnResult(result),
+          };
         }
         const text =
           result.status === 'completed'
