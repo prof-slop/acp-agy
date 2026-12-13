@@ -138,6 +138,7 @@ function writeManifestAtomic(dataDir, manifest) {
 export function removeNodeModulesSymlink(worktreePath) {
   try {
     if (!worktreePath) return false;
+    if (!lstatSync(worktreePath).isDirectory()) return false;
     const target = path.join(path.resolve(worktreePath), 'node_modules');
     let st;
     try {
@@ -153,24 +154,24 @@ export function removeNodeModulesSymlink(worktreePath) {
   }
 }
 
-function bootstrapNodeModules(repoRoot, worktreePath) {
+export function bootstrapNodeModules(repoRoot, worktreePath) {
   try {
     const src = path.join(repoRoot, 'node_modules');
     const dest = path.join(worktreePath, 'node_modules');
     let srcStat;
     try {
-      srcStat = lstatSync(src);
+      srcStat = statSync(src);
     } catch {
       return false;
     }
-    if (!srcStat.isDirectory() && !srcStat.isSymbolicLink()) return false;
+    if (!srcStat.isDirectory()) return false;
     try {
       lstatSync(dest);
       return false;
     } catch {
       // dest does not exist yet — create the symlink below.
     }
-    symlinkSync(src, dest, process.platform === 'win32' ? 'junction' : 'dir');
+    symlinkSync(realpathSync(src), dest, process.platform === 'win32' ? 'junction' : 'dir');
     return true;
   } catch {
     // Non-fatal: agents can still run, they just won't see shared deps.
@@ -349,6 +350,7 @@ export function pruneStaleWorktrees(dataDir, { activeSessionIds } = {}) {
         continue;
       }
       const wtPath = meta?.worktreePath ? path.resolve(meta.worktreePath) : path.join(worktreesDir, sid);
+      if (!SESSION_ID_RE.test(sid) || sid === '.' || sid === '..' || wtPath !== path.join(worktreesDir, sid)) continue;
       const repoRoot = meta?.repoRoot ? path.resolve(meta.repoRoot) : inferRepoRootFromWorktreeDir(wtPath);
       removeNodeModulesSymlink(wtPath);
       if (repoRoot && existsSync(repoRoot)) {

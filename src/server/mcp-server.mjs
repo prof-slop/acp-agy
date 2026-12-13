@@ -1,3 +1,4 @@
+import { compactVerification } from './turn-summary.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -99,6 +100,7 @@ export function turnSummaryLine(result) {
 export function compactTurnResult(result) {
   if (!result || typeof result !== 'object') return result;
   const { responseText: _responseText, partialOutput: _partialOutput, ...rest } = result;
+  if (rest.verification) rest.verification = compactVerification(rest.verification);
   return rest;
 }
 
@@ -222,8 +224,8 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             stageOnly: { type: 'boolean', description: 'Stage the text into the target tab composer without starting a turn.' },
             queueIfBusy: { type: 'boolean', description: 'If the target tab is currently busy, queue this prompt to run automatically when the active turn finishes.' },
             responseMode: { type: 'string', enum: ['summary', 'full'], description: 'Output mode (default "full" for backward compatibility). Use "summary" for a concise one-line result (status, ids, touched-file and tool-failure counts, verification, lastAssistantExcerpt) and omit raw responseText from structuredContent.' },
-            verifyCmd: { type: 'string', description: 'Optional verification command to run/record for this delegation (passthrough).' },
-            maxRetries: { type: 'number', description: 'Optional maximum verification/delegation retries (passthrough).' },
+            verifyCmd: { type: 'string', description: 'Trusted local shell command run in the session directory after completion. Runs outside agent permission prompts.' },
+            maxRetries: { type: 'number', description: 'Same-session retries on verification failure (default 0, capped at 3).' },
             requireCleanGit: { type: 'boolean', description: 'When true, require a clean git working tree for this delegation (passthrough).' },
           },
           required: ['prompt'],
@@ -278,8 +280,8 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
                   mode: { type: 'string', description: 'Optional mode override (ask, auto, plan, or raw agent mode ID).' },
                   title: { type: 'string', description: 'Optional explicit tab title.' },
                   label: { type: 'string', description: 'Optional short label for the tab title (swarm:<n> — <label>).' },
-                  verifyCmd: { type: 'string', description: 'Optional verification command for this task (passthrough).' },
-                  maxRetries: { type: 'number', description: 'Optional maximum verification/delegation retries for this task (passthrough).' },
+                  verifyCmd: { type: 'string', description: 'Trusted local shell command run in the session directory after completion. Runs outside agent permission prompts.' },
+                  maxRetries: { type: 'number', description: 'Same-session retries on verification failure (default 0, capped at 3).' },
                   requireCleanGit: { type: 'boolean', description: 'When true, require a clean git working tree for this task (passthrough).' },
                 },
                 required: ['prompt'],
@@ -289,8 +291,8 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
             maxParallel: { type: 'number', description: 'Maximum concurrent tasks (capped at 3, default 3). Extra tasks stay queued until a slot finishes.' },
             cwd: { type: 'string', description: 'Optional git repository working directory override.' },
             waitSec: { type: 'number', description: 'Optional bounded wait window in seconds (default 0 for immediate fire-and-return with waitCmd).' },
-            verifyCmd: { type: 'string', description: 'Optional verification command for every task in this Run-Set (passthrough, batch-level default).' },
-            maxRetries: { type: 'number', description: 'Optional maximum verification/delegation retries for every task (passthrough, batch-level default).' },
+            verifyCmd: { type: 'string', description: 'Trusted local shell command run in the session directory after completion. Runs outside agent permission prompts.' },
+            maxRetries: { type: 'number', description: 'Same-session retries on verification failure (default 0, capped at 3).' },
             requireCleanGit: { type: 'boolean', description: 'When true, require a clean git working tree for every task (passthrough, batch-level default).' },
           },
           required: ['tasks'],

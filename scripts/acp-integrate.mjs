@@ -6,7 +6,8 @@
 // only on full success with --cleanup, removes integrated worktrees/branches.
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { bootstrapNodeModules, isSamePath } from '../src/server/worktrees.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -76,7 +77,7 @@ function assertRef(name, label) {
 export function runVerifyCommand(command, cwd) {
   const result = spawnSync(command, {
     cwd,
-    shell: process.env.SHELL || '/bin/sh',
+    shell: true,
     encoding: 'utf8',
     timeout: 10 * 60_000,
     maxBuffer: 16 * 1024 * 1024,
@@ -101,6 +102,7 @@ export function parseBatchBranches(parsed) {
   if (Array.isArray(parsed.tasks)) items = parsed.tasks;
   else if (Array.isArray(parsed.branches)) items = parsed.branches;
   else if (Array.isArray(parsed.results)) items = parsed.results;
+  else if (parsed.branch && parsed.status) items = [parsed];
   else throw new Error('Batch file has no tasks/branches array to integrate');
 
   const entries = [];
@@ -111,6 +113,7 @@ export function parseBatchBranches(parsed) {
     }
     if (!item || typeof item !== 'object') continue;
     if (typeof item.status === 'string' && item.status && item.status !== 'completed') continue;
+    if (item.verification?.passed === false || item.verification?.status === 'failed' || item.approved === false) continue;
     const branch = typeof item.branch === 'string' ? item.branch.trim() : '';
     if (!branch) continue;
     entries.push({
@@ -153,14 +156,8 @@ function listWorktrees(repoRoot) {
 }
 
 function removeWorktree(repoRoot, worktreePath) {
-  const target = path.resolve(worktreePath);
-  const res = tryGit(repoRoot, ['worktree', 'remove', '--force', target]);
-  if (res.ok) return true;
-  try {
-    if (existsSync(target)) rmSync(target, { recursive: true, force: true });
-  } catch { /* best effort */ }
-  tryGit(repoRoot, ['worktree', 'prune']);
-  return !existsSync(target);
+  // Git refuses dirty, locked and unregistered paths. Never bypass that check.
+  return tryGit(repoRoot, ['worktree', 'remove', worktreePath]).ok;
 }
 
 function sanitizeForPath(name) {
@@ -220,31 +217,15 @@ export function integrateBranches(opts = {}, deps = {}) {
     for (const part of opts.branches.split(',')) pushBranch(part);
   }
 
-  const branchEntries = [];
-  const seen = new Set();
-  const addEntry = (branch, worktreePath) => {
-    if (seen.has(branch)) return;
-    seen.add(branch);
-    branchEntries.push({ branch, worktreePath: worktreePath || null });
-  };
-  for (const e of batchEntries) addEntry(e.branch, e.worktreePath);
-  for (const b of explicit) addEntry(b, opts.worktreePathsByBranch?.[b] || null);
-  // Preserve explicit-only worktree hints passed as a parallel array.
-  if (Array.isArray(opts.worktreePaths)) {
-    opts.worktreePaths.forEach((wt, i) => {
-      const entry = branchEntries[i];
-      if (entry && typeof wt === 'string' && wt.trim()) entry.worktreePath = path.resolve(wt.trim());
-    });
-  }
-
-  if (branchEntries.length === 0) {
-    throw new Error('No branches to integrate: pass --branches <b1,b2,...> or --batch-file <batch_*.json>');
-  }
-
-  const branches = branchEntries.map((e) => e.branch);
+  const branches = [...new Set([...batchEntries.map(e => assertRef(e.branch, 'branch')), ...explicit])];
+  if (!branches.length) throw new Error('No branches to integrate: pass --branches or --batch-file');
+  const tips = new Map();
   for (const branch of branches) {
-    const check = tryGit(repoRoot, ['rev-parse', '--verify', '--quiet', `${branch}^{commit}`]);
-    if (!check.ok || !check.stdout.trim()) throw new Error(`Branch "${branch}" does not exist in "${repoRoot}"`);
+    const ref = `refs/heads/${branch}`;
+    if (!tryGit(repoRoot, ['check-ref-format', ref]).ok) throw new Error(`Invalid branch "${branch}"`);
+    const check = tryGit(repoRoot, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
+    if (!check.ok) throw new Error(`Branch "${branch}" does not exist in "${repoRoot}"`);
+    tips.set(branch, check.stdout.trim());
   }
 
   const verifyCommand = typeof opts.verify === 'string' && opts.verify.trim() ? opts.verify.trim() : null;
@@ -254,11 +235,11 @@ export function integrateBranches(opts = {}, deps = {}) {
   let integrationCwd = repoRoot;
   let integrationWorktreePath = null;
   if (targetBranch) {
-    if (targetBranch.startsWith('-') || /\s/.test(targetBranch)) {
+    if (tips.has(targetBranch) || !tryGit(repoRoot, ['check-ref-format', `refs/heads/${targetBranch}`]).ok) {
       throw new Error(`Invalid targetBranch "${targetBranch}"`);
     }
     const dataDir = path.resolve(opts.dataDir || defaultDataDir());
-    const parent = path.join(dataDir, 'worktrees');
+    const parent = path.join(dataDir, 'cli', 'worktrees');
     mkdirSync(parent, { recursive: true });
     integrationWorktreePath = path.join(parent, `integrate-${sanitizeForPath(targetBranch)}-${randomBytes(4).toString('hex')}`);
     const existing = tryGit(repoRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${targetBranch}^{commit}`]);
@@ -272,6 +253,12 @@ export function integrateBranches(opts = {}, deps = {}) {
       throw new Error(`Failed to create integration worktree for "${targetBranch}": ${res.error}`);
     }
     integrationCwd = integrationWorktreePath;
+    bootstrapNodeModules(repoRoot, integrationCwd);
+  } else {
+    const status = gitOrThrow(repoRoot, ['status', '--porcelain', '--untracked-files=no']);
+    if (status.trim() || tryGit(repoRoot, ['rev-parse', '--verify', 'CHERRY_PICK_HEAD']).ok) {
+      throw new Error('Integration requires a clean index and working tree with no cherry-pick in progress');
+    }
   }
 
   const targetFields = targetBranch
@@ -284,12 +271,13 @@ export function integrateBranches(opts = {}, deps = {}) {
 
   for (let i = 0; i < branches.length; i += 1) {
     const branch = branches[i];
-    const range = tryGit(integrationCwd, ['rev-list', '--reverse', `${baseSha}..${branch}`]);
+    const range = tryGit(integrationCwd, ['rev-list', '--reverse', `${baseSha}..${tips.get(branch)}`]);
     if (!range.ok) throw new Error(`Cannot list commits for branch "${branch}": ${range.error}`);
     const shas = range.stdout.split('\n').map((s) => s.trim()).filter(Boolean);
 
     let failed = false;
     for (const sha of shas) {
+      if (commits.includes(sha)) continue;
       const pick = tryGit(integrationCwd, ['cherry-pick', sha]);
       if (!pick.ok) {
         failed = true;
@@ -361,31 +349,31 @@ export function integrateBranches(opts = {}, deps = {}) {
   const removedBranches = [];
   const removedWorktrees = [];
   if (opts.cleanup) {
-    const worktreePathsToRemove = new Set();
-    for (const entry of branchEntries) {
-      if (entry.worktreePath) worktreePathsToRemove.add(path.resolve(entry.worktreePath));
-    }
-    for (const wt of listWorktrees(repoRoot)) {
-      if (wt.branch && branches.includes(wt.branch) && wt.branch !== targetBranch) {
-        worktreePathsToRemove.add(wt.worktreePath);
-      }
-    }
-    // Never remove the integration worktree in this pass; handled last.
-    if (integrationWorktreePath) worktreePathsToRemove.delete(path.resolve(integrationWorktreePath));
-
-    for (const wtPath of worktreePathsToRemove) {
-      if (removeWorktree(repoRoot, wtPath)) removedWorktrees.push(wtPath);
-    }
+    // Batch paths are untrusted hints. Only Git can identify a source checkout.
+    const sources = listWorktrees(repoRoot).slice(1); // exclude the primary checkout
+    cleanedUp = true;
     for (const branch of branches) {
-      if (branch === targetBranch) continue;
-      const res = tryGit(repoRoot, ['branch', '-D', branch]);
-      if (res.ok) removedBranches.push(branch);
+      const tip = gitOrThrow(repoRoot, ['rev-parse', '--verify', `refs/heads/${branch}`]).trim();
+      if (branch === targetBranch || tip !== tips.get(branch)) {
+        cleanedUp = false;
+        continue;
+      }
+      const source = sources.find(wt => wt.branch === branch);
+      if (source) {
+        const dir = source.worktreePath;
+        if (isSamePath(dir, repoRoot) || isSamePath(dir, integrationCwd) || !removeWorktree(repoRoot, dir)) {
+          cleanedUp = false;
+          continue;
+        }
+        removedWorktrees.push(dir);
+      }
+      if (tryGit(repoRoot, ['branch', '-D', '--', branch]).ok) removedBranches.push(branch);
+      else cleanedUp = false;
     }
-    tryGit(repoRoot, ['worktree', 'prune']);
     if (integrationWorktreePath) {
       if (removeWorktree(repoRoot, integrationWorktreePath)) removedWorktrees.push(integrationWorktreePath);
+      else cleanedUp = false;
     }
-    cleanedUp = true;
   }
 
   return {
@@ -486,7 +474,7 @@ in-progress cherry-pick is aborted and a JSON report is printed.
 
 Options:
   --branches <list>      Comma-separated branches (repeatable)
-  --batch-file <path>    Run-Set batch_*.json (completed tasks, in task order)
+  --batch-file <path>    Pipeline report or Run-Set batch_*.json (completed tasks, in task order)
   --cwd <path>           Repository root (default: current directory)
   --base-ref <ref>       Base ref for commit ranges (default HEAD)
   --target-branch <name> Integrate onto this branch in a clean worktree

@@ -110,7 +110,8 @@ test('POST /delegate requires bearer auth, validates JSON body, forces waitSec 0
   };
   const server = createSseServer({ hub, dataDir: dir, heartbeatMs: 100 });
   try {
-    const { origin, token } = await server.start();
+    const { origin, token: eventToken } = await server.start();
+    const { token } = readLoopbackInfo(dir);
     const url = `${origin}/delegate`;
 
     // No auth -> 401 (query-secret style auth is not accepted here).
@@ -121,6 +122,10 @@ test('POST /delegate requires bearer auth, validates JSON body, forces waitSec 0
     });
     assert.equal(res.status, 401);
     assert.deepEqual(await res.json(), { error: 'Unauthorized' });
+
+    assert.equal((await fetch(url, {
+      method: 'POST', headers: { Authorization: `Bearer ${eventToken}` }, body: '{"prompt":"hi"}',
+    })).status, 401);
 
     // Wrong bearer -> 401.
     res = await fetch(url, {
@@ -160,7 +165,7 @@ test('POST /delegate requires bearer auth, validates JSON body, forces waitSec 0
     res = await fetch(url, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: 'do it', agent: 'codex', waitSec: 99, verify: 'npm test', maxRetries: 2 }),
+      body: JSON.stringify({ prompt: 'do it', agent: 'codex', waitSec: 99, verifyCmd: 'npm test', maxRetries: 2 }),
     });
     assert.equal(res.status, 200);
     const payload = await res.json();
@@ -172,7 +177,7 @@ test('POST /delegate requires bearer auth, validates JSON body, forces waitSec 0
     assert.equal(calls[0].waitSec, 0, 'server must force waitSec: 0');
     assert.equal(calls[0].prompt, 'do it');
     assert.equal(calls[0].agent, 'codex');
-    assert.equal(calls[0].verify, 'npm test');
+    assert.equal(calls[0].verifyCmd, 'npm test');
     assert.equal(calls[0].maxRetries, 2);
 
     // GET /delegate is not a route.
@@ -195,7 +200,7 @@ test('loopback.json is atomically written (0600) on start and removed on close o
     const parsed = JSON.parse(readFileSync(file, 'utf8'));
     assert.equal(parsed.pid, process.pid);
     assert.equal(parsed.origin, origin);
-    assert.equal(parsed.token, token);
+    assert.notEqual(parsed.token, token);
     assert.ok(typeof parsed.updatedAt === 'string' && parsed.updatedAt.length > 0);
     if (process.platform !== 'win32') {
       assert.equal(statSync(file).mode & 0o777, 0o600, 'loopback.json must be mode 0600');
@@ -265,7 +270,7 @@ test('parsePaneArgs parses flags, =values, booleans and prompt (#184)', () => {
     worktree: true,
     isolate: 'worktree',
     baseRef: 'main',
-    verify: 'npm test',
+    verifyCmd: 'npm test',
     maxRetries: 3,
     requireCleanGit: true,
   });
@@ -307,7 +312,7 @@ test('acp-pane CLI delegates through the loopback server and awaits in-process: 
     assert.equal(sent.agent, 'codex');
     assert.equal(sent.model, 'gpt-x');
     assert.equal(sent.effort, 'low');
-    assert.equal(sent.verify, 'npm test');
+    assert.equal(sent.verifyCmd, 'npm test');
     assert.equal(sent.maxRetries, 2);
     assert.equal(sent.requireCleanGit, true);
 
@@ -379,6 +384,7 @@ test('acp-pane fails cleanly (exit 1) when loopback.json is missing or its PID i
     assert.equal(dead.status, 1);
     const deadOut = JSON.parse(dead.stdout);
     assert.equal(deadOut.status, 'error');
+    assert.ok(!dead.stdout.includes('deadbeef'));
     assert.match(deadOut.error, /not alive/i);
 
     // Missing prompt with an open stdin pipe must not hang the CLI.
@@ -417,4 +423,18 @@ test('acp-pane --help exits 0 and documents exit codes (#184)', async () => {
   assert.equal(res.status, 0);
   assert.match(res.stdout, /--compact/);
   assert.match(res.stdout, /124/);
+});
+
+test('pane passes compact and permission waiting to the shared waiter', async () => {
+  const opts = parsePaneArgs(['--compact', '--wait-through-permissions', 'go']);
+  const result = await runPaneTurn(opts, {
+    readLoopbackFn: () => ({ pid: process.pid, origin: 'http://127.0.0.1:1', token: 'private' }),
+    fetchFn: async () => ({ ok: true, text: async () => '{"stateFile":"journal"}' }),
+    waitFn: async (args) => {
+      assert.equal(args.compact, true);
+      assert.equal(args.waitThroughPermissions, true);
+      return { state: { status: 'completed', verification: { passed: false } }, code: 0 };
+    },
+  });
+  assert.equal(result.code, 3);
 });

@@ -43,7 +43,7 @@ export function appendTelemetryLog(telemetryPath, entry) {
   if (!telemetryPath) return false;
   try {
     mkdirSync(path.dirname(telemetryPath), { recursive: true });
-    appendFileSync(telemetryPath, `${JSON.stringify(entry)}\n`, 'utf8');
+    appendFileSync(telemetryPath, `${JSON.stringify(entry)}\n`, { encoding: 'utf8', mode: 0o600 });
     return true;
   } catch {
     return false;
@@ -333,7 +333,8 @@ export async function runHeadlessTurn(opts = {}) {
   if (wantWorktree) {
     const wt = createSessionWorktree({
       repoCwd: cwd,
-      dataDir,
+      // Pane startup prunes worktrees without a pane session.
+      dataDir: path.join(dataDir, 'cli'),
       sessionId: localSessionId,
       baseRef: baseRef || 'HEAD',
       bootstrapDeps,

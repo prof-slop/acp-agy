@@ -78,6 +78,8 @@ export function createSseServer({
     throw new Error(`SSE server must bind strictly to 127.0.0.1 (got ${host})`);
   }
 
+  // The event token travels in URLs. Keep command execution credentials file-only.
+  const delegateToken = randomBytes(32).toString('hex');
   const token = randomBytes(24).toString('hex');
   const activeStreams = new Set();
   let clientConfig = null;
@@ -111,7 +113,7 @@ export function createSseServer({
       const match = auth.match(/^Bearer\s+(.+)$/i);
       return match ? match[1].trim() : '';
     }
-    return headerToken(req);
+    return '';
   }
 
   function loopbackFilePath() {
@@ -124,8 +126,7 @@ export function createSseServer({
     if (!file) return;
     const dir = path.dirname(file);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    try { chmodSync(dir, 0o700); } catch { /* best effort */ }
-    const payload = { pid: process.pid, origin, token, updatedAt: new Date().toISOString() };
+    const payload = { pid: process.pid, origin, token: delegateToken, updatedAt: new Date().toISOString() };
     const tmp = path.join(dir, `.loopback.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
     writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     try { chmodSync(tmp, 0o600); } catch { /* best effort */ }
@@ -138,7 +139,7 @@ export function createSseServer({
     try {
       if (!existsSync(file)) return;
       const parsed = JSON.parse(readFileSync(file, 'utf8'));
-      if (Number(parsed?.pid) !== process.pid) return;
+      if (Number(parsed?.pid) !== process.pid || parsed.token !== delegateToken) return;
       rmSync(file, { force: true });
     } catch {
       // Only remove the file when we can prove this process owns it.
@@ -177,7 +178,7 @@ export function createSseServer({
 
   // #184: authenticated loopback delegation for scripts/acp-pane.mjs (1-turn CLI).
   async function handlePostDelegate(req, res) {
-    if (!isValidToken(bearerToken(req), token)) {
+    if (!isValidToken(bearerToken(req), delegateToken)) {
       writeJson(res, 401, { error: 'Unauthorized' });
       return;
     }
@@ -190,7 +191,7 @@ export function createSseServer({
       return;
     }
     const body = await readJsonBody(req, res, MAX_DELEGATE_BODY_BYTES);
-    if (body === null) return;
+    if (body === null && res.writableEnded) return;
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       writeJson(res, 400, { error: 'Delegate payload must be a JSON object' });
       return;

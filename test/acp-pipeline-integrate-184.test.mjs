@@ -302,10 +302,17 @@ test('pipeline --worktree runs the worker in an isolated worktree branch (#184)'
   assert.ok(seenCwd && seenCwd !== repo, 'worker ran inside the worktree');
   assert.equal(report.worktreePath, seenCwd);
   assert.equal(report.branch, 'acp/sess_pipe184');
+  const { pruneStaleWorktrees } = await import('../src/server/worktrees.mjs');
+  pruneStaleWorktrees(dataDir, { activeSessionIds: [] });
   assert.equal(report.commits.length, 1);
   assert.ok(existsSync(path.join(seenCwd, 'wt-file.txt')));
   assert.equal(existsSync(path.join(repo, 'wt-file.txt')), false, 'main tree untouched');
   assert.equal(git(repo, ['status', '--porcelain']), '');
+  const batchFile = path.join(dataDir, 'report.json');
+  writeFileSync(batchFile, JSON.stringify(report));
+  const integrated = integrateBranches({ cwd: repo, batchFile });
+  assert.equal(integrated.status, 'completed');
+  assert.ok(existsSync(path.join(repo, 'wt-file.txt')));
 });
 
 test('pipeline CLI --help exits 0; missing prompt without stdin exits 1 (#184)', async () => {
@@ -496,4 +503,37 @@ test('integrateBranches rejects an unknown branch / empty branch list (#184)', a
   assert.throws(() => integrateBranches({ cwd: repo, branches: ['no-such-branch'] }), /does not exist/);
   assert.throws(() => integrateBranches({ cwd: repo, branches: [] }), /No branches/);
   assert.throws(() => integrateBranches({ cwd: repo, branches: ['-bad'] }), /must not start/);
+});
+
+test('cleanup ignores arbitrary batch paths and preserves dirty source worktrees', (t) => {
+  const { repo } = repoWithFeatures();
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'cleanup-'));
+  t.after(() => [repo, dir].forEach(p => rmSync(p, { recursive: true, force: true })));
+  const wt = path.join(dir, 'source');
+  git(repo, ['worktree', 'add', wt, 'feature1']);
+  writeFileSync(path.join(wt, 'unsaved'), 'keep');
+  const batchFile = path.join(dir, 'batch.json');
+  writeFileSync(batchFile, JSON.stringify({ tasks: [{ branch: 'feature1', worktreePath: dir }] }));
+  const res = integrateBranches({ cwd: repo, batchFile, cleanup: true });
+  assert.ok(existsSync(batchFile));
+  assert.ok(existsSync(path.join(wt, 'unsaved')));
+  assert.equal(res.cleanedUp, false);
+});
+
+test('failed verification is ineligible for batch integration', () => {
+  assert.deepEqual(parseBatchBranches({ tasks: [
+    { branch: 'failed', status: 'completed', verification: { passed: false } },
+  ] }), []);
+});
+
+test('failed review cannot approve a pipeline with partial output', async (t) => {
+  const repo = initRepo();
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const report = await runPipeline({ cwd: repo, prompt: 'go', reviewAgent: 'reviewer' }, {
+    runTurn: async ({ agentId }) => agentId === 'reviewer'
+      ? { status: 'error', responseText: verdictJson(true, [], 'ok') }
+      : { status: 'completed', sessionId: 'worker' },
+  });
+  assert.equal(report.status, 'review_failed');
+  assert.equal(report.approved, false);
 });

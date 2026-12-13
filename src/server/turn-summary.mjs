@@ -26,6 +26,8 @@ export function compactVerification(verification) {
     if (verification.status) out.status = clip(verification.status, 80);
     else if (verification.passed !== undefined) out.status = verification.passed ? 'passed' : 'failed';
     if (verification.passed !== undefined) out.passed = Boolean(verification.passed);
+    if (Number.isInteger(verification.attempts)) out.attempts = verification.attempts;
+    if (typeof verification.cleanGit === 'boolean' || verification.cleanGit === null) out.cleanGit = verification.cleanGit;
     if (typeof verification.durationMs === 'number') out.durationMs = verification.durationMs;
     if (typeof verification.exitCode === 'number') out.exitCode = verification.exitCode;
     if (typeof verification.at === 'number') out.at = verification.at;

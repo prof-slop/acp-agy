@@ -50,6 +50,7 @@ function tryGit(cwd, args, { timeout = 30_000 } = {}) {
 
 export function getCommits(cwd, baseRef = 'HEAD') {
   const ref = typeof baseRef === 'string' && baseRef.trim() ? baseRef.trim() : 'HEAD';
+  if (ref.startsWith('-')) throw new Error('Invalid baseRef');
   const res = tryGit(cwd, ['log', '--oneline', `${ref}..HEAD`]);
   if (!res.ok) return [];
   return res.stdout.split('\n').map((l) => l.trim()).filter(Boolean).reverse();
@@ -63,6 +64,7 @@ export function getBranch(cwd) {
 
 export function getDiff(cwd, baseRef = 'HEAD') {
   const ref = typeof baseRef === 'string' && baseRef.trim() ? baseRef.trim() : 'HEAD';
+  if (ref.startsWith('-')) throw new Error('Invalid baseRef');
   const parts = [];
   const committed = tryGit(cwd, ['diff', `${ref}..HEAD`]);
   if (committed.ok && committed.stdout.trim()) parts.push(committed.stdout);
@@ -203,7 +205,7 @@ export function hasBlockingFindings(review) {
 export function runVerifyCommand(command, cwd) {
   const result = spawnSync(command, {
     cwd,
-    shell: process.env.SHELL || '/bin/sh',
+    shell: true,
     encoding: 'utf8',
     timeout: 10 * 60_000,
     maxBuffer: 16 * 1024 * 1024,
@@ -230,6 +232,7 @@ export async function runPipeline(opts = {}, deps = {}) {
 
   const prompt = String(opts.prompt || '').trim();
   const baseRef = typeof opts.baseRef === 'string' && opts.baseRef.trim() ? opts.baseRef.trim() : 'HEAD';
+  if (baseRef.startsWith('-')) throw new Error('Invalid baseRef');
   const workerAgent = opts.agent || opts.workerAgent || 'claude';
   const workerModel = opts.model ?? opts.workerModel ?? null;
   const workerEffort = opts.effort ?? opts.workerEffort ?? null;
@@ -267,7 +270,7 @@ export async function runPipeline(opts = {}, deps = {}) {
     const sessionId = opts.worktreeSessionId || opts.sessionId || opts.workerSessionId || `sess_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
     let wt;
     try {
-      wt = makeWorktree({ repoCwd: worktreePath, dataDir, sessionId, baseRef });
+      wt = makeWorktree({ repoCwd: worktreePath, dataDir: path.join(dataDir, 'cli'), sessionId, baseRef });
     } catch (err) {
       return finish('error', { error: err?.message || String(err), worktreePath });
     }
@@ -280,11 +283,10 @@ export async function runPipeline(opts = {}, deps = {}) {
 
   // Capture the starting HEAD so `baseRef..HEAD` diffs/commits stay meaningful
   // after the worker commits on top of it (a literal HEAD..HEAD would be empty).
-  let effectiveBaseRef = baseRef;
-  if (baseRef === 'HEAD') {
-    const head = tryGit(worktreePath, ['rev-parse', 'HEAD']);
-    if (head.ok && head.stdout.trim()) effectiveBaseRef = head.stdout.trim();
-  }
+  const head = tryGit(worktreePath, ['rev-parse', '--verify', `${baseRef}^{commit}`]);
+  if (!head.ok && baseRef !== 'HEAD') return finish('error', { error: 'Invalid baseRef' });
+  const effectiveBaseRef = head.ok ? head.stdout.trim() : baseRef;
+  report.baseRef = effectiveBaseRef;
 
   // --- optional scout pass ----------------------------------------------------
   let scoutText = '';
@@ -315,8 +317,7 @@ export async function runPipeline(opts = {}, deps = {}) {
       model: scoutModel || null,
       sessionId: scoutResult?.sessionId || null,
       status: scoutResult?.status || 'error',
-      brief: scoutText,
-      responseText: scoutText,
+      brief: truncateOutput(scoutText),
     };
     if (opts.scoutOnly) {
       const st = scoutReport.status === 'completed' ? 'completed' : scoutReport.status;
@@ -465,10 +466,11 @@ export async function runPipeline(opts = {}, deps = {}) {
       report.review = review;
       report.approved = review.approved;
 
-      if (reviewResult?.status && opts.reviewRequired !== false && reviewResult.status !== 'completed') {
+      if (reviewResult?.status !== 'completed') {
         // A failed review turn cannot approve anything; still surface it.
-        review = { ...review, reviewStatus: reviewResult.status };
-        report.review = review;
+        review = { ...review, approved: false, reviewStatus: reviewResult?.status || 'error' };
+        refreshGitInfo();
+        return finish('review_failed', { approved: false, review });
       }
 
       const blocking = hasBlockingFindings(review);
@@ -517,7 +519,7 @@ export async function runPipeline(opts = {}, deps = {}) {
     approved: review ? review.approved : null,
     ...(scoutReport ? { scout: scoutReport } : {}),
   };
-  if (review && !review.approved && hasBlockingFindings(review)) {
+  if (review && !review.approved) {
     return finish('review_failed', extra);
   }
   return finish('completed', extra);

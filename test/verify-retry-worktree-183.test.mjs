@@ -287,6 +287,8 @@ test('#183 delegatePrompt: verifyCmd failure retries on the same bound ACP sessi
     });
     assert.equal(res.status, 'completed');
     assert.equal(res.verification.passed, true);
+    assert.equal(res.summary.verification.attempts, 2);
+    assert.equal(res.summary.verification.cleanGit, false);
     assert.equal(res.verification.attempts, 2);
     assert.equal(res.verification.exitCode, 0);
     assert.equal(env.controlled.prompts.length, 2);
@@ -718,5 +720,54 @@ test('#183 acp-run: --compact caps responseText to a tail excerpt, suppresses to
     assert.equal(defaultEntry.attempts, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('pane to hub to journal preserves isolated branch and compact retry evidence', async () => {
+  const { createSseServer } = await import('../src/server/sse-server.mjs');
+  const { runPane } = await import('../scripts/acp-pane.mjs');
+  const env = await setupHub({ withNodeModules: true });
+  const server = createSseServer({ hub: env.hub, dataDir: env.dir });
+  try {
+    await server.start();
+    const { state, code } = await runPane([
+      '--data-dir', env.dir, '--cwd', env.repo, '--worktree', '--compact',
+      '--verify', 'node -e "process.exit(7)"', '--max-retries', '1',
+      '--require-clean-git', '--wait-through-permissions', '--timeout', '10', 'go',
+    ]);
+    assert.equal(code, 3);
+    assert.equal(state.branch, `acp/${state.sessionId}`);
+    assert.ok(existsSync(path.join(state.worktreePath, 'node_modules')));
+    assert.equal(state.verification.attempts, 2);
+    assert.equal(state.verification.cleanGit, true);
+    assert.equal(state.verification.exitCode, 7);
+    assert.equal(state.responseText, undefined);
+    assert.equal(state.verification.outputTail, undefined);
+  } finally {
+    await server.close();
+    await env.cleanup();
+  }
+});
+
+test('verification stays running until finished and queued verification survives drain', async () => {
+  const env = await setupHub();
+  try {
+    const first = await env.hub.delegatePrompt({
+      prompt: 'first', cwd: env.repo, waitSec: 0,
+      verifyCmd: 'node -e "require(\'fs\').writeFileSync(\'started\',\'1\');setTimeout(()=>{},500)"',
+    });
+    for (let i = 0; i < 200 && !existsSync(path.join(env.repo, 'started')); i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    const { sessionId, turnId } = first;
+    assert.equal((await env.hub.waitForTurn({ sessionId, turnId, waitSec: 0 })).status, 'running');
+    const queued = await env.hub.delegatePrompt({ sessionId, prompt: 'second', queueIfBusy: true, verifyCmd: 'true' });
+    assert.equal(queued.status, 'queued');
+    await env.hub.waitForTurn({ sessionId, turnId });
+    await new Promise(resolve => setImmediate(resolve));
+    const next = await env.hub.waitForTurn({ sessionId });
+    assert.equal(next.verification.command, 'true');
+  } finally {
+    await env.cleanup();
   }
 });

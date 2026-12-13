@@ -22,7 +22,7 @@ export function compactWaitState(state) {
     if (value && typeof value === 'object') {
       const out = {};
       for (const [key, val] of Object.entries(value)) {
-        if (key === 'responseText' || key === 'partialOutput') continue;
+        if (key === 'responseText' || key === 'partialOutput' || key === 'outputTail') continue;
         out[key] = clone(val);
       }
       return out;

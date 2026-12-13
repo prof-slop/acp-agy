@@ -7,7 +7,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { waitForTurnState } from './acp-wait.mjs';
+import { compactWaitState, waitForTurnState } from './acp-wait.mjs';
 
 export { waitForTurnState };
 
@@ -63,6 +63,8 @@ export function parsePaneArgs(argv = []) {
       out.format = 'json';
     } else if (token === '--text') {
       out.format = 'text';
+    } else if (token === '--wait-through-permissions' || token === '--wait-through-permission') {
+      out.waitThroughPermissions = true;
     } else if (token === '--compact') {
       out.compact = true;
     } else if (token === '--require-clean-git' || token === '--require-clean-git=true') {
@@ -134,7 +136,7 @@ export function buildDelegateBody(opts = {}) {
     body.isolate = String(opts.isolate);
   }
   if (opts.baseRef) body.baseRef = String(opts.baseRef);
-  if (opts.verify) body.verify = String(opts.verify);
+  if (opts.verifyCmd || opts.verify) body.verifyCmd = String(opts.verifyCmd || opts.verify);
   if (opts.maxRetries !== null && opts.maxRetries !== undefined) body.maxRetries = Number(opts.maxRetries);
   if (opts.requireCleanGit) body.requireCleanGit = true;
   return body;
@@ -165,23 +167,13 @@ export function readLoopbackInfo(dataDir, { read = readFileSync } = {}) {
   return { ...parsed, pid: Number(parsed.pid), loopbackFile: file };
 }
 
-// --compact: strip raw responseText (top-level and nested result) from the
-// printed JSON, keeping the bounded summary intact.
-export function compactState(state) {
-  if (!state || typeof state !== 'object') return state;
-  const copy = { ...state };
-  delete copy.responseText;
-  if (copy.result && typeof copy.result === 'object' && !Array.isArray(copy.result)) {
-    copy.result = { ...copy.result };
-    delete copy.result.responseText;
-  }
-  return copy;
-}
+export const compactState = compactWaitState;
 
 export function formatPaneState(state, { compact = false, format = null } = {}) {
+  if (compact) state = compactState(state);
   const useJson = format ? format === 'json' : !process.stdout.isTTY;
   if (useJson) {
-    return `${JSON.stringify(compact ? compactState(state) : state, null, 2)}\n`;
+    return `${JSON.stringify(state, null, 2)}\n`;
   }
   const text =
     (typeof state?.responseText === 'string' && state.responseText) ||
@@ -194,7 +186,7 @@ export function formatPaneState(state, { compact = false, format = null } = {}) 
 }
 
 function exitCodeForState(state) {
-  if (state?.status === 'completed') return 0;
+  if (state?.status === 'completed') return state.verification?.passed === false ? 3 : 0;
   if (state?.status === 'needs_permission') return 2;
   if (state?.status === 'timeout') return 124;
   return 1;
@@ -211,11 +203,11 @@ export async function runPaneTurn(opts = {}, deps = {}) {
   const waitFn = deps.waitFn || deps.waitForTurnState || waitForTurnState;
   const killFn = deps.killFn || process.kill;
   const dataDir = path.resolve(opts.dataDir || deps.dataDir || defaultDataDir());
-  const fail = (error, extra = {}) => ({
+  const fail = (error, { loopback = null, ...extra } = {}) => ({
     state: { status: 'error', error, ...extra },
     code: 1,
     delegateResult: extra.delegateResult || null,
-    loopback: extra.loopback || null,
+    loopback,
   });
 
   if (!String(opts.prompt || '').trim()) return fail('Prompt text is required.');
@@ -238,6 +230,7 @@ export async function runPaneTurn(opts = {}, deps = {}) {
   try {
     const res = await fetchFn(`${loopback.origin}/delegate`, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         Authorization: `Bearer ${loopback.token}`,
         'Content-Type': 'application/json',
@@ -262,7 +255,7 @@ export async function runPaneTurn(opts = {}, deps = {}) {
   if (!stateFile) {
     // Fast-completing or failed turns may have no live waiter to await.
     return {
-      state: delegateResult,
+      state: opts.compact ? compactState(delegateResult) : delegateResult,
       code: exitCodeForState(delegateResult),
       delegateResult,
       loopback,
@@ -270,8 +263,11 @@ export async function runPaneTurn(opts = {}, deps = {}) {
   }
 
   const timeoutSec = Number(opts.timeoutSec || 0) || 0;
-  const { state, code } = await waitFn({ file: stateFile, timeoutSec });
-  return { state, code, delegateResult, loopback };
+  const { state, code } = await waitFn({
+    file: stateFile, timeoutSec, compact: Boolean(opts.compact),
+    waitThroughPermissions: Boolean(opts.waitThroughPermissions),
+  });
+  return { state, code: code || exitCodeForState(state), delegateResult, loopback };
 }
 
 // Convenience wrapper accepting raw argv (parsed here) or a parsed opts object.
@@ -299,12 +295,13 @@ Options:
   --verify <cmd>        Verification command forwarded to the delegate
   --max-retries <n>     Max verification/retry rounds forwarded to the delegate
   --require-clean-git   Require a clean git tree for the turn
+  --wait-through-permissions  Keep waiting during live pane approvals
   --compact             Strip raw responseText from printed JSON (keeps summary)
   --timeout <sec>       Cancel the wait after N seconds (exit 124)
   --json                Output structured JSON (default when stdout is not a TTY)
   --text                Output plain response text
   --data-dir <path>     ACP data dir holding loopback.json (default: $ACP_AGY_DATA_DIR / $PLUGIN_DATA)
-Exit codes: 0 completed, 2 needs_permission, 1 error, 124 timeout`);
+Exit codes: 0 completed, 2 needs_permission, 3 verification failed, 1 error, 124 timeout`);
 }
 
 function isEntrypoint(metaUrl) {

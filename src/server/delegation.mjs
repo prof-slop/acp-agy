@@ -212,6 +212,8 @@ export function createDelegation(ctx) {
 
     const turn = {
       idPrefix: turnId,
+      worktreePath: session.worktreePath,
+      worktreeBranch: session.worktreeBranch,
       turnId,
       sessionId: session.sessionId,
       agentId: session.agentId,
@@ -336,22 +338,24 @@ export function createDelegation(ctx) {
         } else if (promptRes?.stopReason === 'cancelled') {
           turn.status = 'cancelled';
         } else {
-          turn.status = 'completed';
+          turn.status = hasVerification ? 'running' : 'completed';
         }
 
         // #183: self-verification loop on the same bound ACP session. The
         // outer turn (donePromise / waiters / Run-Set finish) only resolves
         // after verification passes or retries are exhausted.
-        if (turn.status === 'completed' && hasVerification && !turn.cancelBeforePrompt) {
+        if (turn.status === 'running' && hasVerification) {
           let attempts = 0;
           while (true) {
             attempts += 1;
+            turn.verifying = true;
             const verification = await runVerification({
               verifyCmd: verifyCommand,
               requireCleanGit: verifyRequireCleanGit,
               cwd: session.cwd,
               attempts,
             });
+            turn.verifying = false;
             turn.verification = verification;
             if (verification.passed || turn.cancelBeforePrompt) break;
             if (attempts > verifyMaxRetries) break;
@@ -419,6 +423,7 @@ export function createDelegation(ctx) {
             }
             // Re-verify now that the retry prompt has finished.
           }
+          if (turn.status === 'running') turn.status = turn.cancelBeforePrompt ? 'cancelled' : 'completed';
           if (turn.status === 'completed' && turn.verification && !turn.verification.passed) {
             turn.verificationWarning = `Verification failed after ${turn.verification.attempts} attempt(s)${turn.verification.command ? ` running "${turn.verification.command}"` : ''}${turn.verification.cleanGit === false ? ' (working tree is not clean)' : ''}.`;
           }
@@ -513,6 +518,7 @@ export function createDelegation(ctx) {
                   mode: next.mode,
                   modelId: next.modelId,
                   effort: next.effort ?? null,
+                  verifyCmd: next.verifyCmd, maxRetries: next.maxRetries, requireCleanGit: next.requireCleanGit,
                 });
               }
             });
@@ -600,10 +606,10 @@ export function createDelegation(ctx) {
   }
 
   async function cancelTurn(sessionId, turnId) {
-    if (turnId) {
+    if (turnId || activeTurns.get(sessionId)?.verifying) {
       const turn = activeTurns.get(sessionId);
-      if (turn?.turnId !== turnId) return { ok: false };
-      if (!turn.acceptingUpdates) {
+      if (turnId && turn?.turnId !== turnId) return { ok: false };
+      if (turn.verifying || !turn.acceptingUpdates) {
         turn.cancelBeforePrompt = true;
         return { ok: true };
       }
@@ -646,7 +652,7 @@ export function createDelegation(ctx) {
     }
   }
 
-  function queuePromptForSession(session, { text, files = [], source = 'gemini', mode, modelId, effort = null }) {
+  function queuePromptForSession(session, { text, files = [], source = 'gemini', mode, modelId, effort = null, verificationOptions }) {
     const length = promptQueue.length(session.sessionId);
     if (length >= MAX_QUEUED_PROMPTS) {
       return {
@@ -666,6 +672,7 @@ export function createDelegation(ctx) {
       mode,
       modelId,
       ...(effort ? { effort } : {}),
+      ...verificationOptions,
       queuedAt: Date.now(),
     });
     return {
@@ -728,9 +735,11 @@ export function createDelegation(ctx) {
     const targetAgent = agent || prefs.agent;
     const targetCwd = cwd ? path.resolve(cwd) : ws.cwd;
     // #183: normalize verification options (clamped retries) once, here.
-    const normalizedVerifyCmd = typeof verifyCmd === 'string' && verifyCmd.trim() ? verifyCmd.trim() : null;
-    const normalizedMaxRetries = clampMaxRetries(maxRetries);
-    const normalizedRequireCleanGit = Boolean(requireCleanGit);
+    const verificationOptions = {
+      verifyCmd: typeof verifyCmd === 'string' && verifyCmd.trim() ? verifyCmd.trim() : null,
+      maxRetries: clampMaxRetries(maxRetries),
+      requireCleanGit: Boolean(requireCleanGit),
+    };
     const explicitMode = typeof mode === 'string' && mode.trim() ? mode.trim() : null;
     // Worktree writes are already fenced to the worktree boundary, so an
     // implicit delegation there defaults to auto instead of inheriting a
@@ -798,6 +807,7 @@ export function createDelegation(ctx) {
         if (queueIfBusy) {
           return queuePromptForSession(session, {
             text: cleaned,
+            verificationOptions,
             mode: targetMode,
             modelId: explicitModel || session.modelId || prefs.modelsByAgent[session.agentId] || null,
             effort: targetEffort,
@@ -838,6 +848,7 @@ export function createDelegation(ctx) {
         if (focusedBusy && !stageOnly && queueIfBusy) {
           return queuePromptForSession(session, {
             text: cleaned,
+            verificationOptions,
             mode: targetMode,
             modelId: targetModel,
             effort: targetEffort,
@@ -900,9 +911,7 @@ export function createDelegation(ctx) {
       modelId: turnModelId,
       effort: targetEffort,
       preserveTitle: Boolean(explicitTitle),
-      verifyCmd: normalizedVerifyCmd,
-      maxRetries: normalizedMaxRetries,
-      requireCleanGit: normalizedRequireCleanGit,
+      ...verificationOptions,
     });
 
     return waitOnTurn(turn, waitSec, onProgress);
@@ -936,6 +945,7 @@ export function createDelegation(ctx) {
           mode: next.mode,
           modelId: next.modelId,
           effort: next.effort ?? null,
+          verifyCmd: next.verifyCmd, maxRetries: next.maxRetries, requireCleanGit: next.requireCleanGit,
         });
       }
     }
