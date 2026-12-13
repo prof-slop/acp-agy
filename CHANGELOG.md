@@ -4,6 +4,10 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 
 ## [Unreleased]
 
+### Fixed
+
+- Agent terminals no longer return empty output for fast commands on Linux: a terminal now finishes when its output streams close instead of when the process exits, with a 2s grace period so a background process holding the output open cannot hang `waitForTerminalExit`. ACP request timeouts also keep Node running until they fire, so a hung agent request now times out cleanly instead of Node exiting early. Fixes Linux/Node 22 CI failures. [#198](https://github.com/prof-slop/acp-agy/issues/198) (`730ecd3`)
+
 ## [0.2.0] - 2026-12-13
 
 ### Added
