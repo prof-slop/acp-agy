@@ -28,6 +28,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 
 ### Fixed
 
+- Normalized Run-Set `verifyCmd` `{ passed, command }` payloads on both live and persisted batches so tasks render `<cmd> · passed` / `<cmd> · failed` instead of "Verification not reported", and collapsed Run-Set rows visibly surface **Verification failed** (error tone) when a completed batch has a failed verification. [#190](https://github.com/prof-slop/acp-agy/issues/190) (`ac818c1`)
 - Canonicalized symlinked workspace paths (`workspace.canonicalCwd`) and `widgetsEnabledByCwd` keys so worktree Run-Set sessions stay in scope across `sessionInScope`, live `session/created` events, History, Agents space, TopBar badges, and cross-session permission card titles (`From <title>` instead of raw session IDs). [#189](https://github.com/prof-slop/acp-agy/issues/189) (`55c5c2c`)
 - Relative `fs_read_text_file` and `fs_write_text_file` paths now resolve against the session's `cwd` (such as an isolated worktree or workspace root) instead of the server's `process.cwd()`, eliminating false outside-workspace write prompts while still requiring approval for path traversals escaping the allowed roots. [#188](https://github.com/prof-slop/acp-agy/issues/188) (`144c24f`)
 
