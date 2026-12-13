@@ -669,6 +669,18 @@ function normalizeLastTurn(value) {
 
 function normalizeSessionRecord(record) {
   const origin = normalizeOrigin(record.origin) || (record.lastSource === 'gemini' ? 'gemini' : 'user');
+  // A hard exit skips hub.close(). Never claim a live sibling's turn failed.
+  const pending = record.pendingTurn;
+  if (Number.isInteger(pending?.pid) && pending.pid > 0 && Number.isFinite(pending.startedAt)) {
+    try {
+      process.kill(pending.pid, 0);
+    } catch (err) {
+      if (err.code === 'ESRCH') {
+        const lastTurn = { status: 'failed', startedAt: pending.startedAt, endedAt: record.updatedAt, filesEdited: 0 };
+        return { ...record, origin, pendingTurn: undefined, lastTurn };
+      }
+    }
+  }
   const lastTurn = normalizeLastTurn(record.lastTurn);
   if (record.origin === origin && record.lastTurn === lastTurn) return record;
   return { ...record, origin, lastTurn };
@@ -680,6 +692,10 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
   const transcriptCache = new Map();
   const transcriptIndexCache = new Map();
   const pendingFlushTimers = new Map();
+  // #185: ids deleted in this process lifetime; late appends/flushes for them
+  // (a turn finishing after delete) must not recreate orphan transcript files.
+  // Explicit creation and ingestion may reuse an id.
+  const deletedSessionIds = new Set();
   let cachedIndexSig = undefined;
   let cachedIndex = null;
 
@@ -709,6 +725,10 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
     cachedIndexSig = statSignature(indexPath);
   }
 
+  function isDeletedGhost(sessionId) {
+    return deletedSessionIds.has(sessionId) && !loadIndex().some((s) => s.sessionId === sessionId);
+  }
+
   function transcriptPath(sessionId) {
     const safeId = String(sessionId).replace(/[^a-zA-Z0-9._-]/g, '_');
     return path.join(transcriptsDir, `${safeId}.json`);
@@ -724,6 +744,7 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
 
   function flushTranscript(sessionId) {
     clearFlushTimer(sessionId);
+    if (isDeletedGhost(sessionId)) return;
     if (!transcriptCache.has(sessionId)) return;
     writeJsonAtomic(transcriptPath(sessionId), {
       sessionId,
@@ -798,6 +819,7 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
     const all = loadIndex().filter((s) => s.sessionId !== session.sessionId);
     all.unshift(session);
     saveIndex(all);
+    deletedSessionIds.delete(session.sessionId);
     saveTranscript(session.sessionId, []);
     return session;
   }
@@ -866,6 +888,7 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
       lastSource: patch.lastSource !== undefined ? (normalizeNonEmpty(patch.lastSource) || current.lastSource) : current.lastSource,
       // #179: origin is stable; only an explicit patch changes it.
       origin: normalizeOrigin(patch.origin) || normalizeOrigin(current.origin) || (current.lastSource === 'gemini' ? 'gemini' : 'user'),
+      pendingTurn: patch.lastTurn !== undefined ? undefined : patch.pendingTurn ?? current.pendingTurn,
       lastTurn: patch.lastTurn !== undefined ? normalizeLastTurn(patch.lastTurn) : normalizeLastTurn(current.lastTurn),
       updatedAt: Date.now(),
     };
@@ -881,6 +904,7 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
     const all = loadIndex();
     const next = all.filter((s) => s.sessionId !== sessionId);
     saveIndex(next);
+    deletedSessionIds.add(sessionId);
     try {
       rmSync(transcriptPath(sessionId), { force: true });
     } catch {
@@ -923,6 +947,9 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
   }
 
   function appendItem(sessionId, item, { flush = true, touchIndex = true } = {}) {
+    // #185: a late turn-finally append for a deleted session must not resurrect
+    // its transcript (cache-free early return; callers still broadcast the event).
+    if (isDeletedGhost(sessionId)) return item;
     const { items, idMap } = ensureTranscriptLoaded(sessionId);
     let stored;
     const idx = item?.id ? idMap.get(item.id) : undefined;
@@ -1009,6 +1036,7 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
         });
       }
 
+      deletedSessionIds.delete(targetSessionId);
       const items = Array.isArray(record.items) ? record.items.filter((it) => it && typeof it === 'object') : [];
       if (items.length > 0) {
         for (const item of items) {

@@ -36,6 +36,8 @@ export function forgetKeptTab(prev: KeptTabs, sessionId: string): KeptTabs {
  */
 export function sessionInScope(session: SessionRecord | null | undefined, workspace: ScopeLike): boolean {
   if (!session) return false;
-  if (session.cwd !== workspace.cwd) return false;
+  const root = (value?: string | null) => value?.replace(/[\\/]+$/, '');
+  const cwd = root(workspace.cwd);
+  if (root(session.cwd) !== cwd && (!session.worktreeRepoRoot || root(session.worktreeRepoRoot) !== cwd)) return false;
   return !workspace.conversationId || session.conversationId === workspace.conversationId;
 }

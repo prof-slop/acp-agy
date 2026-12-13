@@ -868,6 +868,19 @@ export function createAcpHub({
     stopWorkspaceWatcher();
     runSets.markServerExited();
     turnJournal.markServerExited();
+    // #185: on graceful exit an in-flight turn is failed, not silently left at
+    // its previous lastTurn (which would read as done/idle after a restart).
+    // Late completions must not overwrite the exit outcome.
+    for (const turn of Array.from(activeTurns.values())) {
+      sessionStore?.update?.(turn.sessionId, {
+        lastTurn: {
+          status: 'failed',
+          startedAt: turn.startedAt,
+          endedAt: Date.now(),
+          filesEdited: turn.touchedFiles?.size ?? 0,
+        },
+      });
+    }
     draftStore.flush();
     promptQueue.releaseAll();
     for (const sessionId of Array.from(backgroundStreams.keys())) {

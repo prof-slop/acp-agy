@@ -651,8 +651,14 @@ export function TopBar({
   const runVisibleIds = new Set(dedupedRuns.map((r) => r.sessionId));
   const dedupedOpenHistoryTabs = openHistoryTabs.filter((s) => !runVisibleIds.has(s.sessionId));
   const visibleTabIds = new Set(visibleTabs.map((s) => s.sessionId));
+  // #185: a live delegated agent also keeps its Sessions row (with delete):
+  // gemini sessions never become Open tabs, so the Runs-only dedup above would
+  // leave a running/waiting agent undeletable from History. Chat sessions keep
+  // the single-home rule (Runs now, deletable from Open tabs once opened).
   const dedupedSavedSessions = savedHistorySessions.filter(
-    (s) => !runVisibleIds.has(s.sessionId) && !visibleTabIds.has(s.sessionId),
+    (s) =>
+      !visibleTabIds.has(s.sessionId) &&
+      (!runVisibleIds.has(s.sessionId) || sessionOrigin(s) === 'gemini'),
   );
   const wsState = workspace.pinned ? 'pinned' : workspace.autoSynced ? 'synced' : 'manual';
   const wsStateLabel =
@@ -951,8 +957,8 @@ export function TopBar({
               aria-pressed={space === 'gemini'}
               aria-label={
                 geminiSummary.waiting > 0
-                  ? `Agents, ${geminiSummary.total} agents, ${geminiSummary.waiting} waiting for you`
-                  : `Agents, ${geminiSummary.total} agents`
+                  ? `Agents, ${geminiSummary.total} ${geminiSummary.total === 1 ? 'agent' : 'agents'}, ${geminiSummary.waiting} waiting for you`
+                  : `Agents, ${geminiSummary.total} ${geminiSummary.total === 1 ? 'agent' : 'agents'}`
               }
               onClick={() => switchSpace('gemini')}
             >

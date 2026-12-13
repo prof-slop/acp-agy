@@ -257,6 +257,12 @@ export function createSessionConfig(ctx) {
     }
   }
 
+  function requireSession(sessionId) {
+    const stored = sessionStore.get(sessionId);
+    if (!stored) throw new Error(`Session "${sessionId}" was deleted while binding`);
+    return stored;
+  }
+
   async function ensureAcpSessionBound(session, { modeOverride, modelOverride, effortOverride } = {}) {
     const isolateProcess = Boolean(
       session.isolateProcess || (session.agentId === 'opencode' && isWidgetsEnabledForCwd(session.cwd)),
@@ -271,7 +277,7 @@ export function createSessionConfig(ctx) {
       if (!modeOverride && !modelOverride && !effortOverride) return existingBind;
       await existingBind;
       if (bindingPromises.get(session.sessionId) === existingBind) bindingPromises.delete(session.sessionId);
-      return ensureAcpSessionBound(sessionStore.get(session.sessionId) || session, {
+      return ensureAcpSessionBound(requireSession(session.sessionId), {
         modeOverride,
         modelOverride,
         effortOverride,
@@ -407,6 +413,12 @@ export function createSessionConfig(ctx) {
           ...(desiredEffort ? { effort: desiredEffort } : {}),
           mcpServers: buildGenuiMcpServers(session),
         });
+        // Only a new, unrecorded binding needs agent-side cleanup here.
+        // A loaded session is already handled by deleteSession (including localOnly).
+        if (!sessionStore.get(session.sessionId)) {
+          await removeOrphanedAcpSession(conn, bound.acpSessionId);
+          throw new Error(`Session "${session.sessionId}" was deleted while binding`);
+        }
         sessionStore.update(session.sessionId, { acpSessionId: bound.acpSessionId, bindDeferred: false });
         // #158: the replacement bind orphaned the previous ACP session (failed load);
         // remove it agent-side instead of leaving a permanent blank thread behind.
@@ -417,12 +429,12 @@ export function createSessionConfig(ctx) {
         effortAppliedInCreate = Boolean(desiredEffort);
         modelNormalized = Boolean(effectiveModel && bound.currentModelId && effectiveModel !== bound.currentModelId);
       }
-      if (!loadedFromAgent || isolateProcess) {
-        sessionStore.update(session.sessionId, {
-          acpSessionId: bound.acpSessionId,
-          ...(isolateProcess ? { isolateProcess: true } : {}),
-        });
+      if (loadedFromAgent && !sessionStore.get(session.sessionId)) {
+        conn.sessionMeta?.delete(bound.acpSessionId);
+        conn.acpToLocalSession?.delete(bound.acpSessionId);
       }
+      requireSession(session.sessionId);
+      if (isolateProcess) sessionStore.update(session.sessionId, { isolateProcess: true });
       if (migratingProcess && rt?.acpSessionId) {
         const oldConn = connections.get(rt.connectionKey);
         if (oldConn?.acpToLocalSession?.get(rt.acpSessionId) === session.sessionId) {
@@ -463,6 +475,9 @@ export function createSessionConfig(ctx) {
             initialEffort,
             { effortOverride: desiredEffort },
           );
+      // Model and effort negotiation both yield to concurrent deletes.
+      requireSession(session.sessionId);
+      if (shared.closed) throw new Error('Server closed while binding');
       const finalBoundMeta = conn.sessionMeta?.get(bound.acpSessionId) || latestBoundMeta;
       const finalConfigOptions = finalBoundMeta.configOptions?.length
         ? finalBoundMeta.configOptions
@@ -606,6 +621,7 @@ export function createSessionConfig(ctx) {
           })
           .catch((err) => {
             if (shared.closed) return;
+            if (!sessionStore.get(session.sessionId)) return;
             eventBus.push('agent/status', {
               agentId: resolvedAgent,
               state: 'error',
@@ -635,8 +651,8 @@ export function createSessionConfig(ctx) {
       agentError = err?.message || String(err);
     }
 
+    const rawUpdated = requireSession(session.sessionId);
     if (focus) ctx.setFocusedSessionId(callerConversationId, session.sessionId);
-    const rawUpdated = sessionStore.get(session.sessionId) || session;
     const updated = ctx.hydrateSessionUsage ? ctx.hydrateSessionUsage(rawUpdated) : rawUpdated;
     eventBus.push('session/created', { session: updated });
     return {
@@ -675,6 +691,7 @@ export function createSessionConfig(ctx) {
       if (!bindDeferred) {
         void ensureAcpSessionBound(session).catch((err) => {
           if (shared.closed) return;
+          if (!sessionStore.get(session.sessionId)) return;
           const msg = err?.message || String(err);
           eventBus.push('agent/status', {
             agentId: session.agentId,
@@ -706,7 +723,7 @@ export function createSessionConfig(ctx) {
       }
     }
     const capabilities = buildSessionCapabilities(session.sessionId, session.agentId);
-    const rawSession = sessionStore.get(session.sessionId) || session;
+    const rawSession = requireSession(session.sessionId);
     const hydrated = ctx.hydrateSessionUsage ? ctx.hydrateSessionUsage(rawSession) : rawSession;
     return {
       session: hydrated,
@@ -721,17 +738,19 @@ export function createSessionConfig(ctx) {
   async function deleteSession(sessionId, { localOnly = false } = {}) {
     const session = sessionStore.get(sessionId);
     const rt = sessionRuntime.get(sessionId);
-    const acpSessionId = rt?.acpSessionId || session?.acpSessionId || null;
     const agentId = rt?.agentId || session?.agentId || null;
     const isolateProcess = Boolean(rt?.isolateProcess || session?.isolateProcess);
     const connKey = agentId ? (rt?.connectionKey || getConnectionKey(agentId, sessionId, isolateProcess)) : null;
 
     if (activeTurns.has(sessionId)) {
       const turn = activeTurns.get(sessionId);
-      await ctx.cancelTurn(sessionId).catch(() => {});
+      promptQueue.forget(sessionId, { persistDeletion: false });
+      await ctx.cancelTurn(sessionId, turn.turnId).catch(() => {});
       await Promise.race([turn.donePromise, new Promise((r) => setTimeout(r, 2000))]);
     }
 
+    // A bind may have finished while cancellation was pending.
+    const acpSessionId = sessionStore.get(sessionId)?.acpSessionId || rt?.acpSessionId || null;
     // Close any post-turn background stream before the transcript is removed.
     finalizeBackgroundStream(sessionId);
 
@@ -752,6 +771,9 @@ export function createSessionConfig(ctx) {
     promptQueue.forget(sessionId, { persistDeletion: false });
     ctx.forgetFocusedSession(sessionId);
 
+    // Remove local state before yielding to a potentially slow provider RPC.
+    const res = sessionStore.delete(sessionId);
+    eventBus.push('session/deleted', { sessionId });
     let agentDeleted = false;
     let agentClosed = false;
     let warning;
@@ -803,8 +825,6 @@ export function createSessionConfig(ctx) {
       closeIsolatedConnection(connKey, sessionId);
     }
 
-    const res = sessionStore.delete(sessionId);
-    eventBus.push('session/deleted', { sessionId });
     return {
       ok: res.ok,
       agentDeleted,

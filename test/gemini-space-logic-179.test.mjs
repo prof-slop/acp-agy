@@ -128,7 +128,7 @@ test('formatElapsed', () => {
 
 test('spaceSummary counts failures and prioritizes waiting, running, failed, done, none', () => {
   const rows = [{ status: 'running' }, { status: 'waiting' }, { status: 'done' }, { status: 'running' }];
-  assert.deepEqual(G.spaceSummary(rows), { total: 4, running: 2, waiting: 1, failed: 0 });
+  assert.deepEqual(G.spaceSummary(rows), { total: 4, running: 2, waiting: 1, failed: 0, done: 1 });
   const status = (...states) => G.summaryStatus(G.spaceSummary(states.map(status => ({ status }))));
   assert.equal(status('failed', 'running', 'waiting'), 'waiting');
   assert.equal(status('failed', 'running'), 'running');

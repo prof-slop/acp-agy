@@ -196,7 +196,7 @@ test('sessionEventReducer coalesces batched transcript updates via applyTranscri
   );
   // App applies the reducer's transcript exactly once, after the batch is reduced.
   const batchStart = appSrc.indexOf('const applyEventBatch');
-  const batchBody = appSrc.slice(batchStart, appSrc.indexOf('[refreshBootstrap],', batchStart));
+  const batchBody = appSrc.slice(batchStart, appSrc.indexOf('// Live event stream:', batchStart));
   assert.ok(batchBody, 'applyEventBatch body must exist');
   assert.equal(
     (batchBody.match(/setTranscript\(/g) || []).length,

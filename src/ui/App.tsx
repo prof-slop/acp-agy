@@ -18,6 +18,7 @@ import { addClosedTab, loadClosedTabs, reopenClosedTab, saveClosedTabs } from '.
 import {
   buildAgentRows,
   type AgentRow,
+  hiddenClearedIds,
   isFinishedStatus,
   nextFollowTarget,
   selectChatSessions,
@@ -28,10 +29,12 @@ import {
 } from './geminiSpace';
 import {
   addClearedAgents,
+  dropClearedAt,
   loadClearedAgents,
+  loadClearedAt,
   loadSpace,
-  restoreClearedAgent,
   saveClearedAgents,
+  saveClearedAt,
   saveSpace,
 } from './geminiSpacePrefs';
 import type { Space } from './geminiSpacePrefs';
@@ -293,11 +296,33 @@ export function App() {
   // #179: Chats | Gemini space, remembered per Antigravity conversation like other UI prefs.
   const convKey = workspace.conversationId ?? null;
   const storedSpace = useMemo(() => loadSpace(convKey), [convKey]);
-  const storedCleared = useMemo(() => loadClearedAgents(convKey), [convKey]);
   const [spaceState, setSpaceState] = useState<{ key: string | null; space: Space } | null>(null);
-  const [clearedState, setClearedState] = useState<{ key: string | null; ids: string[] } | null>(null);
   const space: Space = spaceState && spaceState.key === convKey ? spaceState.space : storedSpace;
-  const clearedIds = clearedState && clearedState.key === convKey ? clearedState.ids : storedCleared;
+  // Keep the bounded dismissal list and its turn baselines together, including
+  // across consecutive SSE batches that arrive before the next render.
+  const storedCleared = useMemo(() => ({
+    key: convKey, ids: loadClearedAgents(convKey), at: loadClearedAt(convKey),
+  }), [convKey]);
+  const [clearedState, setClearedState] = useState(storedCleared);
+  const cleared = clearedState.key === convKey ? clearedState : storedCleared;
+  const { ids: clearedIds, at: clearedAt } = cleared;
+  const clearedRef = useRef(cleared);
+  clearedRef.current = cleared;
+  const deletedActiveRef = useRef(false);
+  const saveDismissals = useCallback((next: typeof storedCleared) => {
+    clearedRef.current = next;
+    setClearedState(next);
+    saveClearedAgents(next.key, next.ids);
+    saveClearedAt(next.key, next.at);
+  }, []);
+  const restoreAgents = useCallback((ids: string[], key = clearedRef.current.key) => {
+    const current = clearedRef.current.key === key ? clearedRef.current
+      : { key, ids: loadClearedAgents(key), at: loadClearedAt(key) };
+    const drop = new Set(ids);
+    const next = current.ids.filter((id) => !drop.has(id));
+    const at = dropClearedAt(current.at, drop);
+    if (next.length !== current.ids.length || at !== current.at) saveDismissals({ key, ids: next, at });
+  }, [saveDismissals]);
   const [follow, setFollow] = useState(true);
   const [geminiListOpen, setGeminiListOpen] = useState(false);
   const [, setClockTick] = useState(0);
@@ -580,6 +605,7 @@ export function App() {
           if (opened.session && sessionOrigin(opened.session) === 'gemini') {
             applySpace(data.workspace.conversationId ?? null, 'gemini');
             setFollow(false);
+            restoreAgents([opened.session.sessionId], data.workspace.conversationId ?? null);
           }
           if (opened.capabilities && opened.session) {
             setAgentCaps((prev) => ({ ...prev, [opened.session.agentId]: opened.capabilities }));
@@ -628,7 +654,7 @@ export function App() {
       setErrorBanner(err?.message || 'Failed to connect to ACP server.');
       setBootstrapped(true);
     }
-  }, [callTool, probeAgentCaps, applyStagedDraft, rememberSessionEffort, applySpace]);
+  }, [callTool, probeAgentCaps, applyStagedDraft, rememberSessionEffort, applySpace, restoreAgents]);
 
   // #100: focusing a tab acknowledges its outcome. Pending permissions stay flagged
   // until they are actually answered, regardless of focus history.
@@ -679,12 +705,14 @@ export function App() {
       // reducer (src/ui/sessionEventReducer.ts); this wrapper only applies the
       // returned state (React bails out on unchanged references) and runs the
       // reported side effects.
+      const wasActiveId = eventStateRef.current?.activeSession?.sessionId || null;
       // #179: `turn/step` / `turn/completed` events update the live step on the runs; start from
       // this response's run snapshot when it carries one.
       const batchState = Array.isArray(res.backgroundRuns)
         ? { ...eventStateRef.current!, backgroundRuns: res.backgroundRuns as BackgroundRun[] }
         : eventStateRef.current!;
       const { state: next, resyncs } = reduceEventBatch(batchState, res);
+      eventStateRef.current = next;
       if (next.backgroundRuns) setBackgroundRuns(next.backgroundRuns);
       setSessions(next.sessions);
       activeSessionRef.current = next.activeSession;
@@ -712,17 +740,34 @@ export function App() {
       // batch cannot reopen an overlay the user already closed.
       if (Array.isArray(res.events)) {
         // #157: a deleted session's widget context slot must not linger.
+        // #185: same for cleared/baseline + composer-draft entries, and remember
+        // when the deleted session was the active one so Chats can fall back.
+        const deletedIds: string[] = [];
         for (const evt of res.events as Array<{ type?: string; payload?: any }>) {
           if (!evt || evt.type !== 'session/deleted') continue;
           const deletedId = typeof evt.payload?.sessionId === 'string' ? evt.payload.sessionId : null;
           if (!deletedId) continue;
+          deletedIds.push(deletedId);
+          delete transcriptCacheRef.current[deletedId];
+          keptTabsRef.current = forgetKeptTab(keptTabsRef.current, deletedId);
+          if (deletedId === wasActiveId) {
+            selectSeqRef.current += 1;
+            deletedActiveRef.current = true;
+          }
           setWidgetContextBySession((prev) => {
             if (!(deletedId in prev)) return prev;
             const pruned = { ...prev };
             delete pruned[deletedId];
             return pruned;
           });
+          setDrafts((prev) => {
+            if (!(deletedId in prev)) return prev;
+            const pruned = { ...prev };
+            delete pruned[deletedId];
+            return pruned;
+          });
         }
+        if (deletedIds.length) restoreAgents(deletedIds);
         const targetSessionId = next.activeSession?.sessionId || null;
         let widgetToExpand: { widgetId: string; title: string } | null = null;
         for (const evt of res.events as Array<{ type?: string; payload?: any }>) {
@@ -751,7 +796,7 @@ export function App() {
       if (resyncs) refreshBootstrap(null);
       return false;
     },
-    [refreshBootstrap],
+    [refreshBootstrap, restoreAgents],
   );
 
   // Live event stream: prefer loopback SSE (streams during blocking acp_delegate/acp_wait),
@@ -964,22 +1009,27 @@ export function App() {
       });
       keptTabsRef.current = forgetKeptTab(keptTabsRef.current, sessionId);
       setClosedTabIds((prev) => reopenClosedTab(prev, sessionId));
-      const remaining = sessions.filter((s) => s.sessionId !== sessionId);
-      const deletedWasGemini = sessionOrigin(sessions.find((s) => s.sessionId === sessionId) || ({} as SessionRecord)) === 'gemini';
-      setSessions(remaining);
-      if (activeSession?.sessionId === sessionId && deletedWasGemini) {
-        // #179: the Gemini space picks its next agent itself.
-        setActiveSession(null);
+      // #185: read post-await truth from the refs/state mirrors, not the render
+      // captured at click time — a session created while the delete RPC was in
+      // flight must not be clobbered by a stale setSessions(remaining).
+      restoreAgents([sessionId]);
+      setDrafts((prev) => {
+        if (!(sessionId in prev)) return prev;
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      setSessions((prev) => prev.filter((s) => s.sessionId !== sessionId));
+      const current = activeSessionRef.current;
+      if (current?.sessionId === sessionId) {
+        selectSeqRef.current += 1;
         activeSessionRef.current = null;
+        setActiveSession(null);
         setTranscript([]);
-      } else if (activeSession?.sessionId === sessionId) {
-        const nextTab =
-          selectVisibleTabs(selectChatSessions(remaining), null, workspace.conversationId, undefined, keptTabsRef.current.ids, closedTabIds)[0] || null;
-        if (nextTab) {
-          await handleSelectSession(nextTab.sessionId);
-        } else {
-          setActiveSession(null);
-          setTranscript([]);
+        if (sessionOrigin(current) === 'user') {
+          const remaining = (eventStateRef.current?.sessions ?? sessions).filter((s) => s.sessionId !== sessionId);
+          const nextTab = firstRemainingChat(selectChatSessions(remaining));
+          if (nextTab) await handleSelectSession(nextTab.sessionId);
         }
       }
       if (res?.warning) {
@@ -1914,9 +1964,11 @@ export function App() {
   for (const p of pendingPermissions) if (p.sessionId) waitingSessionIds.add(p.sessionId);
   for (const e of pendingElicitations) if (e.sessionId) waitingSessionIds.add(e.sessionId);
   // A cleared agent that is working again (follow-up from Gemini) comes back on its own.
+  // #185: "working again" also covers a turn that started after the dismissal and
+  // already finished before any live render (fast turn / reload mid-turn).
   const liveSessionIds = new Set<string>([...backgroundRuns.map((r) => r.sessionId), ...waitingSessionIds]);
-  const visibleClearedIds = clearedIds.filter((id) => !liveSessionIds.has(id));
-  const geminiSessions = selectGeminiSessions(sessions, {
+  const visibleClearedIds = hiddenClearedIds(clearedIds, { sessions, liveSessionIds, clearedAt });
+  const geminiSessions = selectGeminiSessions(sessions.filter((s) => sessionInScope(s, workspace)), {
     conversationId: workspace.conversationId,
     clearedIds: visibleClearedIds,
   });
@@ -1930,17 +1982,17 @@ export function App() {
   const geminiRowsSignal = geminiRows.map((r) => `${r.sessionId}:${r.status}`).join('|');
   const wideLayout = shouldWideLayout(paneWidth);
   useEffect(() => {
-    if (!geminiListOpen) return;
-    if (wideLayout || space !== 'gemini') {
-      setGeminiListOpen(false);
-      return;
-    }
+    if (geminiListOpen && (!geminiRows.length || wideLayout || space !== 'gemini')) setGeminiListOpen(false);
+  }, [geminiListOpen, wideLayout, space, geminiRows.length]);
+  // Install before All can be opened so an immediate Escape is never lost.
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.addEventListener) return;
     const dismiss = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setGeminiListOpen(false);
     };
     window.addEventListener('keydown', dismiss);
     return () => window.removeEventListener('keydown', dismiss);
-  }, [geminiListOpen, wideLayout, space]);
+  }, []);
   const selectedGeminiRow =
     space === 'gemini' && activeSession ? geminiRows.find((r) => r.sessionId === activeSession.sessionId) || null : null;
 
@@ -2002,11 +2054,7 @@ export function App() {
     if (target && sessionOrigin(target) === 'gemini') {
       if (space !== 'gemini') applySpace(convKey, 'gemini');
       setFollow(false);
-      if (clearedIds.includes(sessionId)) {
-        const next = restoreClearedAgent(clearedIds, sessionId);
-        setClearedState({ key: convKey, ids: next });
-        saveClearedAgents(convKey, next);
-      }
+      restoreAgents([sessionId]);
     } else if (space === 'gemini') {
       applySpace(convKey, 'chats');
     }
@@ -2024,9 +2072,13 @@ export function App() {
     if (ids.length === 0) return;
     const remembered = lastIdBySpaceRef.current.gemini;
     if (remembered && ids.includes(remembered)) lastIdBySpaceRef.current.gemini = null;
-    const next = addClearedAgents(clearedIds, ids);
-    setClearedState({ key: convKey, ids: next });
-    saveClearedAgents(convKey, next);
+    const next = addClearedAgents(clearedRef.current.ids, ids);
+    const at = { ...clearedRef.current.at };
+    const byId = new Map(sessions.map((s) => [s.sessionId, s]));
+    for (const id of ids) at[id] = byId.get(id)?.lastTurn?.startedAt ?? 0;
+    const retained = new Set(next);
+    for (const id of Object.keys(at)) if (!retained.has(id)) delete at[id];
+    saveDismissals({ key: convKey, ids: next, at });
     if (ids.length === geminiRows.length) setGeminiListOpen(false);
   };
 
@@ -2060,13 +2112,28 @@ export function App() {
     if (activeSession && sessionOrigin(activeSession) === 'gemini') void goToChats(lastIdBySpaceRef.current.chats);
   }, [bootstrapped, space, activeSession?.sessionId]);
 
-  // Persist un-clearing when a cleared agent starts working again.
+  // Persist un-clearing when a cleared agent starts working again (live now, or a
+  // turn that started after its dismissal baseline — #185).
   useEffect(() => {
-    if (!clearedIds.some((id) => liveSessionIds.has(id))) return;
-    const next = clearedIds.filter((id) => !liveSessionIds.has(id));
-    setClearedState({ key: convKey, ids: next });
-    saveClearedAgents(convKey, next);
-  }, [convKey, clearedIds.join('|'), [...liveSessionIds].join('|')]);
+    if (visibleClearedIds.length === clearedIds.length) return;
+    const hidden = new Set(visibleClearedIds);
+    restoreAgents(clearedIds.filter((id) => !hidden.has(id)), convKey);
+  }, [convKey, clearedIds, visibleClearedIds, restoreAgents]);
+
+  function firstRemainingChat(chats: SessionRecord[]) {
+    return selectVisibleTabs(chats, null, workspace.conversationId, undefined, keptTabsRef.current.ids, closedTabIds)[0];
+  }
+
+  // For remote deletes, select after the reducer has applied the full batch.
+  // In Agents the follow effect already picks the next agent.
+  useEffect(() => {
+    if (!deletedActiveRef.current) return;
+    deletedActiveRef.current = false;
+    if (!bootstrapped || space !== 'chats' || draftActive || activeSession) return;
+    const nextTab = firstRemainingChat(chatSessions);
+    if (nextTab) void handleSelectSession(nextTab.sessionId, { focusComposer: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bootstrapped, space, draftActive, activeSession?.sessionId]);
 
   // Live elapsed times in the agent list.
   useEffect(() => {

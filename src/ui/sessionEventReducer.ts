@@ -114,7 +114,10 @@ export function reduceEventBatch(state: EventBatchState, batch: EventBatch): Eve
       const created = evt.payload.session as SessionRecord;
       // #126: ignore sessions created in another project, and never auto-focus
       // a blank pane onto a session created for a different conversation.
-      if (!st.workspace.cwd || !created.cwd || created.cwd === st.workspace.cwd) {
+      // #185: an isolated-worktree session of this repo (cwd inside the worktree,
+      // repo root recorded) is local too — bootstrap lists it via worktreeRepoRoot,
+      // so the live event must not drop it until reload.
+      if (!st.workspace.cwd || sessionInScope(created, { cwd: st.workspace.cwd })) {
         st.sessions = [created, ...st.sessions.filter((s) => s.sessionId !== created.sessionId)];
         // #179: a delegated (gemini-origin) session never steals the pane; the Gemini space follows it.
         if (
@@ -135,6 +138,20 @@ export function reduceEventBatch(state: EventBatchState, batch: EventBatch): Eve
       const deletedId = evt.payload.sessionId as string;
       st.sessions = st.sessions.filter((s) => s.sessionId !== deletedId);
       st.attention = withoutAttention(st.attention, deletedId);
+      // #185: a session deleted elsewhere (another pane/client) must not linger as
+      // the active tab — the pane would keep showing its transcript and a send
+      // would silently mint a fresh session on the server.
+      if (st.activeSession?.sessionId === deletedId) {
+        st.activeSession = null;
+        st.transcript = [];
+      }
+      if (deletedId in st.drafts) {
+        st.drafts = { ...st.drafts };
+        delete st.drafts[deletedId];
+      }
+      if (st.backgroundRuns?.some((run) => run.sessionId === deletedId)) {
+        st.backgroundRuns = st.backgroundRuns.filter((run) => run.sessionId !== deletedId);
+      }
       if (deletedId in st.queues) {
         const nextQueues = { ...st.queues };
         delete nextQueues[deletedId];

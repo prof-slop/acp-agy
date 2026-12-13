@@ -149,6 +149,8 @@ export interface SessionRecord {
   lastSource: 'user' | 'gemini' | string;
   /** #179: who created the session; 'gemini' sessions live in the Gemini space. */
   origin?: 'user' | 'gemini';
+  /** #25: repo root when this session runs in an isolated worktree of it. */
+  worktreeRepoRoot?: string | null;
   /** #179: outcome summary of the most recent finished turn. */
   lastTurn?: {
     status: 'done' | 'failed' | 'cancelled';

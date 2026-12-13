@@ -329,7 +329,9 @@ export function createEventBus({ maxEvents = 1000, wakeDelayMs = 40, pollerTtlMs
     const slice = () => events.filter((e) => e.seq > cursor);
     const meta = () => {
       const oldestSeq = events.length > 0 ? events[0].seq : seq;
-      const truncated = cursor > 0 && events.length > 0 && oldestSeq > cursor + 1;
+      // A cursor ahead of this server belongs to a previous instance. Force a
+      // bootstrap immediately, including on SSE where empty polls are suppressed.
+      const truncated = cursor > seq || (cursor > 0 && events.length > 0 && oldestSeq > cursor + 1);
       return { oldestSeq, truncated };
     };
     const immediate = slice();

@@ -178,15 +178,15 @@ export function createDelegation(ctx) {
 
     const turnId = `turn_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
     const existingTranscript = sessionStore.readTranscript(session.sessionId);
-    let refreshedSession;
-    if (!preserveTitle && (existingTranscript.length === 0 || session.title === 'New session')) {
-      refreshedSession = sessionStore.update(session.sessionId, { title: makeTitleFromText(text), lastSource: source });
-    } else {
-      refreshedSession = sessionStore.update(session.sessionId, { lastSource: source });
-    }
-    if (refreshedSession) {
-      eventBus.push('session/updated', { session: refreshedSession });
-    }
+    const startedAt = Date.now();
+    const refreshedSession = sessionStore.update(session.sessionId, {
+      lastSource: source,
+      pendingTurn: { pid: process.pid, startedAt },
+      ...(!preserveTitle && (!existingTranscript.length || session.title === 'New session')
+        ? { title: makeTitleFromText(text) } : {}),
+    });
+    if (!refreshedSession) throw new Error(`Session not found: ${session.sessionId}`);
+    eventBus.push('session/updated', { session: refreshedSession });
 
     const userItem = {
       id: `user_${turnId}`,
@@ -223,7 +223,7 @@ export function createDelegation(ctx) {
       modelWarning: null,
       effort: effortOverride,
       effortWarning: null,
-      startedAt: Date.now(),
+      startedAt,
       thoughtStartedAt: null,
       thoughtText: '',
       thoughtClosed: false,
@@ -297,7 +297,7 @@ export function createDelegation(ctx) {
           modelOverride: effectiveModel,
           ...(effortOverride ? { effortOverride } : {}),
         });
-        if (turn.cancelBeforePrompt) {
+        if (shared.closed || turn.cancelBeforePrompt) {
           turn.status = 'cancelled';
           return;
         }
@@ -480,7 +480,7 @@ export function createDelegation(ctx) {
         activeTurns.delete(session.sessionId);
         ctx.flushRunStep?.(turn);
         // #179: summary of the finished turn, kept on the record for the Gemini space.
-        const finishedSession = sessionStore.update(session.sessionId, {
+        const finishedSession = !shared.closed && sessionStore.update(session.sessionId, {
           lastTurn: {
             status: turn.status === 'completed' ? 'done' : turn.status === 'cancelled' ? 'cancelled' : 'failed',
             startedAt: turn.startedAt,
@@ -491,7 +491,7 @@ export function createDelegation(ctx) {
         if (finishedSession) eventBus.push('session/updated', { session: finishedSession });
         touchConnectionActivity(resolveConnectionKey(session.agentId, session));
         const result = buildTurnResult(turn);
-        lastTurnResults.set(session.sessionId, result);
+        if (finishedSession) lastTurnResults.set(session.sessionId, result);
         eventBus.push('turn/completed', {
           sessionId: session.sessionId,
           turnId,
@@ -565,6 +565,7 @@ export function createDelegation(ctx) {
     if (!cleaned) throw new Error('Prompt text is required');
 
     let session = sessionId ? sessionStore.get(sessionId) : null;
+    if (sessionId && !session) throw new Error(`Session not found: ${sessionId}`);
     if (!session) {
       const created = await createSession({ agentId, cwd, modelId, mode, focus: true, persistPrefs: true, callerConversationId });
       session = created.session;
@@ -863,6 +864,7 @@ export function createDelegation(ctx) {
       const created = await createSession({
         agentId: targetAgent,
         cwd: targetCwd,
+        title: explicitTitle || makeTitleFromText(cleaned),
         modelId: targetModel,
         mode: targetMode,
         isolateProcess: Boolean(isolateProcess),

@@ -328,7 +328,7 @@ test('App: Chats stays the default; the switch summarises agents and delegations
   try {
     const bar = t.app.getComponentProps('TopBar');
     assert.equal(bar.space, 'chats');
-    assert.deepEqual(bar.geminiSummary, { total: 3, running: 1, waiting: 1, failed: 0 });
+    assert.deepEqual(bar.geminiSummary, { total: 3, running: 1, waiting: 1, failed: 0, done: 1 });
     assert.equal(space(t.app).active, false);
     assert.equal(t.app.getComposerProps().sessionId, 'chat1', 'chat stays focused while Gemini works');
     assert.deepEqual(space(t.app).rows.map((r) => [r.sessionId, r.status]), [['g2', 'waiting'], ['g1', 'running'], ['g3', 'done']]);

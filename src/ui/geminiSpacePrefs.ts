@@ -7,6 +7,7 @@ export type Space = 'chats' | 'gemini';
 
 const SPACE_PREFIX = 'acp-agy:space:';
 const CLEARED_PREFIX = 'acp-agy:geminiCleared:';
+const CLEARED_AT_PREFIX = 'acp-agy:geminiClearedAt:';
 export const MAX_CLEARED_AGENTS = 200;
 
 function storage(): Storage | null {
@@ -63,4 +64,40 @@ export function saveClearedAgents(conversationId: string | null | undefined, ids
   } catch {
     // Same as above: clearing still works for this session.
   }
+}
+
+/**
+ * #185: dismissal baselines — the `lastTurn.startedAt` each cleared agent had when
+ * it was dismissed. A later turn (startedAt past the baseline) revives the agent
+ * even if the live window was never rendered (fast turn, reload mid-turn).
+ */
+export function loadClearedAt(conversationId: string | null | undefined): Record<string, number> {
+  try {
+    const raw = storage()?.getItem(CLEARED_AT_PREFIX + scope(conversationId));
+    const parsed = raw ? JSON.parse(raw) : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [id, v] of Object.entries(parsed)) {
+      if (id && Number.isFinite(Number(v))) out[id] = Number(v);
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveClearedAt(conversationId: string | null | undefined, at: Record<string, number>): void {
+  try {
+    storage()?.setItem(CLEARED_AT_PREFIX + scope(conversationId), JSON.stringify(at));
+  } catch {
+    // Storage may be unavailable; revival still works in-session via the live path.
+  }
+}
+
+export function dropClearedAt(at: Record<string, number>, ids: Iterable<string>): Record<string, number> {
+  const drop = new Set(ids);
+  if (!Object.keys(at).some((id) => drop.has(id))) return at;
+  const next: Record<string, number> = {};
+  for (const [id, v] of Object.entries(at)) if (!drop.has(id)) next[id] = v;
+  return next;
 }

@@ -130,7 +130,52 @@ export function spaceSummary(rows: AgentRow[]) {
     running: rows.filter((r) => r.status === 'running').length,
     waiting: rows.filter((r) => r.status === 'waiting').length,
     failed: rows.filter((r) => r.status === 'failed').length,
+    done: rows.filter((r) => r.status === 'done').length,
   };
+}
+
+/**
+ * #185: which cleared (dismissed) agents must stay hidden. A cleared agent comes
+ * back when it is live again, or when a turn started after the dismissal baseline
+ * (its `lastTurn.startedAt` moved past the snapshot taken at dismiss time) — the
+ * second case covers fast turns and reloads that never render the live window.
+ * Legacy cleared entries without a baseline only revive via the live path.
+ */
+export function hiddenClearedIds(
+  clearedIds: Iterable<string>,
+  ctx: { sessions: SessionRecord[]; liveSessionIds: Iterable<string>; clearedAt?: Record<string, number> | null },
+): string[] {
+  const live = ctx.liveSessionIds instanceof Set ? ctx.liveSessionIds : new Set(ctx.liveSessionIds);
+  const byId = new Map(ctx.sessions.map((s) => [s.sessionId, s]));
+  const out: string[] = [];
+  for (const id of clearedIds) {
+    if (live.has(id)) continue;
+    const base = ctx.clearedAt?.[id];
+    if (base === undefined) {
+      out.push(id);
+      continue;
+    }
+    const startedAt = byId.get(id)?.lastTurn?.startedAt ?? 0;
+    if (!(startedAt > base)) out.push(id);
+  }
+  return out;
+}
+
+/** #185: index chip/row arrow navigation moves to (wraps, like the Chats tab strip). */
+export function agentKeyboardIndex(count: number, current: number, key: string): number | null {
+  if (count <= 0) return null;
+  switch (key) {
+    case 'ArrowRight':
+      return current < 0 ? 0 : (current + 1) % count;
+    case 'ArrowLeft':
+      return current < 0 ? count - 1 : (current - 1 + count) % count;
+    case 'Home':
+      return 0;
+    case 'End':
+      return count - 1;
+    default:
+      return null;
+  }
 }
 
 export function nextFollowTarget(
@@ -163,9 +208,13 @@ export function isFinishedStatus(status: AgentStatus): boolean {
 }
 
 /** Aggregate state shown by the dot on the Chats | Gemini switch. */
-export function summaryStatus(summary: { total: number; running: number; waiting: number; failed?: number }): AgentStatus | 'none' {
+export function summaryStatus(summary: { total: number; running: number; waiting: number; failed?: number; done?: number }): AgentStatus | 'none' {
   if (summary.waiting > 0) return 'waiting';
   if (summary.running > 0) return 'running';
   if ((summary.failed ?? 0) > 0) return 'failed';
-  return summary.total > 0 ? 'done' : 'none';
+  // #185: summaries without a done count (legacy callers) keep the old read;
+  // a real summary with zero done agents is idle (e.g. only staged sessions).
+  const done = summary.done ?? (summary.total > 0 ? 1 : 0);
+  if (done > 0) return 'done';
+  return summary.total > 0 ? 'idle' : 'none';
 }

@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { AgentIcon, hasAgentIcon } from './ProviderIcon';
-import { formatElapsed, isFinishedStatus, spaceSummary } from '../geminiSpace';
+import { agentKeyboardIndex, formatElapsed, isFinishedStatus, spaceSummary } from '../geminiSpace';
 import type { AgentRow, AgentStatus } from '../geminiSpace';
 import type { AgentDescriptor } from '../types';
 
@@ -14,6 +14,51 @@ export function agentName(agents: AgentDescriptor[], agentId: string): string {
 
 export function StatusDot({ status }: { status: AgentStatus | 'none' }) {
   return <span className={`gs-dot ${status}`} aria-hidden="true" />;
+}
+
+/**
+ * #185: Arrow/Home/End (and Alt+Arrow) move the agent selection from the chip rail
+ * or wide sidebar, like the Chats tab strip. Alt+Arrow is consumed here so the
+ * global Chats shortcut does not swallow it as a no-op in the Agents space.
+ */
+function agentNavKeyDown(
+  event: React.KeyboardEvent,
+  rows: AgentRow[],
+  selectedId: string | null,
+  onSelect: (sessionId: string) => void,
+  itemSelector: string,
+) {
+  if (event.ctrlKey || event.metaKey) return;
+  const key = event.altKey ? (event.key === 'ArrowLeft' || event.key === 'ArrowRight' ? event.key : null) : event.key;
+  if (!key) return;
+  const current = rows.findIndex((r) => r.sessionId === selectedId);
+  const next = agentKeyboardIndex(rows.length, current, key);
+  if (next === null) return;
+  event.preventDefault();
+  event.stopPropagation?.();
+  onSelect(rows[next].sessionId);
+  const items = (event.currentTarget as HTMLElement | undefined)?.querySelectorAll?.(itemSelector);
+  (items?.[next] as HTMLElement | undefined)?.focus?.({ preventScroll: true });
+}
+
+/** #185: keep the selected chip/row visible inside its own scroll container. */
+function scrollSelectedIntoView(container: HTMLElement | null, selector: string, axis: 'x' | 'y') {
+  if (!container || typeof container.querySelector !== 'function' || typeof container.getBoundingClientRect !== 'function') return;
+  const el = container.querySelector(selector) as HTMLElement | null;
+  if (!el || typeof el.getBoundingClientRect !== 'function') return;
+  const a = el.getBoundingClientRect();
+  const c = container.getBoundingClientRect();
+  if (axis === 'x') {
+    if (a.left < c.left || a.right > c.right) {
+      const target = Math.max(0, container.scrollLeft + (a.left - c.left) - Math.max(0, (c.width - a.width) / 2));
+      if (typeof container.scrollTo === 'function') container.scrollTo({ left: target });
+      else container.scrollLeft = target;
+    }
+  } else if (a.top < c.top || a.bottom > c.bottom) {
+    const target = Math.max(0, container.scrollTop + (a.top - c.top) - Math.max(0, (c.height - a.height) / 2));
+    if (typeof container.scrollTo === 'function') container.scrollTo({ top: target });
+    else container.scrollTop = target;
+  }
 }
 
 interface RowsProps {
@@ -39,7 +84,7 @@ function AgentButton({
         type="button"
         {...props}
         onKeyDown={(event) => {
-          if (closeable && event.key === 'Delete') {
+          if (closeable && event.key === 'Delete' && !event.repeat) {
             event.preventDefault();
             close();
           }
@@ -103,8 +148,14 @@ export function AgentList({
 }: RowsProps & { onClearDone: () => void }) {
   const summary = spaceSummary(rows);
   const finished = rows.filter((r) => isFinishedStatus(r.status)).length;
+  const listRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const list = listRef.current;
+    const scroller = list?.parentElement?.classList.contains('gs-side') ? list.parentElement : list;
+    scrollSelectedIntoView(scroller, '.gs-row.on', 'y');
+  }, [selectedId, rows.findIndex((row) => row.sessionId === selectedId)]);
   return (
-    <div className="gs-list" aria-label="Agents">
+    <div className="gs-list" ref={listRef} aria-label="Agents">
       <div className="gs-list-head">
         <span>
           {summary.total} {summary.total === 1 ? 'agent' : 'agents'} · {summary.running} running
@@ -137,10 +188,20 @@ interface RailProps extends RowsProps {
 
 /** Narrow layout: one row of chips plus an "All" button that opens the overlay list over the transcript. */
 export function AgentRail({ rows, agents, selectedId, onSelect, onCloseAgent, listOpen, onToggleList, onClearDone }: RailProps) {
+  const chipsRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    scrollSelectedIntoView(chipsRef.current, '[aria-selected="true"]', 'x');
+  }, [selectedId, rows.findIndex((row) => row.sessionId === selectedId)]);
   return (
     <>
       <div className="gs-rail">
-        <div className="gs-chips" role="tablist" aria-label="Agents">
+        <div
+          className="gs-chips"
+          ref={chipsRef}
+          role="tablist"
+          aria-label="Agents"
+          onKeyDown={(event) => agentNavKeyDown(event, rows, selectedId, onSelect, '[role="tab"]')}
+        >
           {rows.map((row) => {
             const selected = row.sessionId === selectedId;
             const name = agentName(agents, row.agentId);
@@ -271,7 +332,10 @@ export function GeminiSpace({
   return (
     <div className={`gs-body${active ? ' is-active' : ''}${active && wide ? ' is-wide' : ''}`}>
       {active && wide && !empty && (
-        <div className="gs-side">
+        <div
+          className="gs-side"
+          onKeyDown={(event) => agentNavKeyDown(event, rows, selectedId, onSelect, '.gs-row')}
+        >
           <AgentList {...listProps} />
         </div>
       )}
