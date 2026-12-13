@@ -148,7 +148,7 @@ test('TopBar pill aria uses the singular for one agent (#185)', async () => {
   } finally { h.cleanup(); }
 });
 
-test('TopBar History: a live gemini agent keeps a Sessions delete row despite its Runs row (#185)', async () => {
+test('TopBar History: a live gemini agent keeps an Agents delete row despite its Runs row (#185, #186)', async () => {
   const g = { ...sess('g-live', { origin: 'gemini', agentId: 'claude', title: 'Live agent', lastSource: 'gemini' }) };
   const chat = { ...sess('chat1', { agentId: 'claude', title: 'My chat' }) };
   const closedRunningChat = { ...sess('c-run', { agentId: 'claude', title: 'Closed running chat' }) };
@@ -171,14 +171,25 @@ test('TopBar History: a live gemini agent keeps a Sessions delete row despite it
     tree = h.render();
     const dialog = h.findAll(tree, (n) => n.props?.role === 'dialog' && n.props?.['aria-label'] === 'Sessions')[0];
     assert.ok(dialog, 'history dialog renders');
-    const text = h.textOf(dialog);
-    const sessionsAt = text.indexOf('Sessions in');
-    assert.ok(sessionsAt >= 0, 'Sessions heading renders');
-    assert.ok(text.indexOf('Live agent', sessionsAt) > sessionsAt, 'live gemini agent is listed under Sessions (its only History delete path)');
+    let text = h.textOf(dialog);
+    // #186: the default Chats view contains zero delegated-agent clutter.
+    assert.ok(!text.includes('Live agent'), 'live gemini agent stays out of the Chats History view (#186)');
+    assert.ok(text.includes('My chat'), 'the open chat still lists in the Chats view');
+    // control: a closed running CHAT keeps the #154 single-home behavior (Runs only, no Sessions row)
+    const chatsInbox = h.findAll(tree, (n) => n.props && Array.isArray(n.props.runs) && 'expandedId' in n.props && 'workspaceName' in n.props)[0];
+    assert.deepEqual(chatsInbox.props.runs.map((r) => r.sessionId), ['c-run'], 'Chats RunsInbox carries only the chat-owned run (#186)');
+    assert.ok(!text.includes('Closed running chat'), 'closed running chat stays out of the Sessions list');
+    // Switch to the Agents History tab: the live agent keeps its delete row (#185).
+    h.findAll(tree, (n) => n.props?.id === 'history-tab-agents')[0].props.onClick();
+    tree = h.render();
+    const agentsDialog = h.findAll(tree, (n) => n.props?.role === 'dialog' && n.props?.['aria-label'] === 'Sessions')[0];
+    text = h.textOf(agentsDialog);
+    const agentsAt = text.indexOf('Agents in');
+    assert.ok(agentsAt >= 0, 'Agents heading renders in the Agents view (#186)');
+    assert.ok(text.indexOf('Live agent', agentsAt) > agentsAt, 'live gemini agent is listed under Agents (its only History delete path)');
+    assert.ok(!text.includes('My chat'), 'user chats stay out of the Agents view (#186)');
     const deletes = h.findAll(tree, (n) => n.props?.['aria-label'] === 'Delete session Live agent');
     assert.equal(deletes.length, 1, 'live gemini agent carries a delete control');
-    // control: a closed running CHAT keeps the #154 single-home behavior (Runs only)
-    assert.ok(text.indexOf('Closed running chat', sessionsAt) < 0 || text.indexOf('Closed running chat', sessionsAt) === -1, 'closed running chat stays out of Sessions');
   } finally { h.cleanup(); }
 });
 

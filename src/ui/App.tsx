@@ -18,6 +18,7 @@ import { addClosedTab, loadClosedTabs, reopenClosedTab, saveClosedTabs } from '.
 import {
   buildAgentRows,
   type AgentRow,
+  finishedAgentSessionIds,
   hiddenClearedIds,
   isFinishedStatus,
   nextFollowTarget,
@@ -1037,6 +1038,82 @@ export function App() {
       }
     } catch (err: any) {
       setErrorBanner(err?.message || 'Failed to delete session');
+    }
+  };
+
+  // #186: check the current pane scope, then let the server guard each deletion.
+  const handleDeleteSessions = async (sessionIds: string[]) => {
+    const sourceSessions = eventStateRef.current?.sessions ?? sessions;
+    const cwd = workspace.cwd;
+    const waiting = new Set<string>();
+    for (const p of pendingPermissions) if (p.sessionId) waiting.add(p.sessionId);
+    for (const e of pendingElicitations) if (e.sessionId) waiting.add(e.sessionId);
+    const eligible = new Set(
+      finishedAgentSessionIds(sourceSessions.filter((s) => sessionInScope(s, { cwd })), {
+        backgroundRuns: eventStateRef.current?.backgroundRuns ?? backgroundRuns,
+        waitingSessionIds: waiting,
+        runs: runActivity?.scope === runsScope ? runActivity.data.runs : [],
+        queues: eventStateRef.current?.queues ?? queues,
+      }),
+    );
+    const targets = [...new Set(sessionIds)].filter((id) => eligible.has(id) && !isDraftSessionId(id));
+    if (!targets.length) return;
+    const deleted = new Set<string>();
+    let firstWarning: string | null = null;
+    let firstError: unknown = null;
+    let skipped = 0;
+    for (const sessionId of targets) {
+      if (workspaceCwdRef.current !== cwd) break;
+      try {
+        const res = await callTool<{ ok: boolean; warning?: string }>('acp_session_delete', {
+          sessionId,
+          finishedAgentOnly: true,
+        });
+        if (!res.ok) {
+          skipped += 1;
+          continue;
+        }
+        deleted.add(sessionId);
+        delete transcriptCacheRef.current[sessionId];
+        keptTabsRef.current = forgetKeptTab(keptTabsRef.current, sessionId);
+        if (res?.warning && !firstWarning) firstWarning = res.warning;
+      } catch (err: any) {
+        if (!firstError) firstError = err;
+      }
+    }
+    if (deleted.size) {
+      setWidgetContextBySession((prev) => {
+        if (![...deleted].some((id) => id in prev)) return prev;
+        const next = { ...prev };
+        for (const id of deleted) delete next[id];
+        return next;
+      });
+      setClosedTabIds((prev) => prev.filter((id) => !deleted.has(id)));
+      // #185: deleted agents leave the cleared list + baselines, never resurrect.
+      restoreAgents([...deleted]);
+      setDrafts((prev) => {
+        if (![...deleted].some((id) => id in prev)) return prev;
+        const next = { ...prev };
+        for (const id of deleted) delete next[id];
+        return next;
+      });
+      setSessions((prev) => prev.filter((s) => !deleted.has(s.sessionId)));
+      const current = activeSessionRef.current;
+      if (current && deleted.has(current.sessionId)) {
+        selectSeqRef.current += 1;
+        activeSessionRef.current = null;
+        setActiveSession(null);
+        setTranscript([]);
+        if (sessionOrigin(current) === 'user' && workspaceCwdRef.current === cwd) {
+          const remaining = (eventStateRef.current?.sessions ?? sessions).filter((s) => !deleted.has(s.sessionId));
+          const nextTab = firstRemainingChat(selectChatSessions(remaining));
+          if (nextTab) await handleSelectSession(nextTab.sessionId);
+        }
+      }
+    }
+    if (firstWarning || skipped) showToast(firstWarning || 'Some agents were no longer eligible to clear');
+    if (firstError) {
+      setErrorBanner(firstError instanceof Error ? firstError.message : 'Failed to delete finished agents');
     }
   };
 
@@ -2296,6 +2373,9 @@ export function App() {
         onSelectSession={openSession}
         onNewSession={handleNewSession}
         onDeleteSession={handleDeleteSession}
+        onDeleteSessions={handleDeleteSessions}
+        waitingSessionIds={waitingSessionIds}
+        queues={queues}
         onCloseTab={handleCloseTab}
         closedIds={closedTabIds}
         onPinWorkspace={handlePinWorkspace}

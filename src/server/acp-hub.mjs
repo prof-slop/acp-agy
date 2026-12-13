@@ -938,7 +938,7 @@ export function createAcpHub({
     deleteSession: async (sessionId, opts) => {
       const existing = sessionStore.get(sessionId);
       const res = await ctx.deleteSession(sessionId, opts);
-      if (existing?.worktreePath) {
+      if (res.ok && existing?.worktreePath) {
         removeSessionWorktree(existing.worktreePath, existing.worktreeRepoRoot, {
           dataDir: resolvedDataDir,
           sessionId,

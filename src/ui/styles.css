@@ -2319,6 +2319,66 @@ button:disabled {
   background: var(--surface-subtle);
   color: var(--fg);
 }
+/* #186: segmented Chats | Agents switch below the History search (reuses the
+   topbar .space-switch chrome); flexes to the ~320px popover at narrow widths. */
+.history-tabs {
+  display: flex;
+  margin: 2px 4px 6px;
+}
+.history-tab-btn {
+  flex: 1 1 0;
+  justify-content: center;
+}
+.history-tab-count {
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+}
+.history-cross-tab-hint {
+  width: calc(100% - 8px);
+  margin: 0 4px 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--info-bg);
+  color: var(--info);
+  font-size: 11.5px;
+  text-align: left;
+}
+.history-cross-tab-hint:hover { text-decoration: underline; }
+.history-agents-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.history-clear-btn {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-2);
+  font-size: 10.5px;
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+.history-clear-btn:hover {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+.history-clear-confirm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 6px;
+  font-size: 11.5px;
+  color: var(--fg-2);
+}
+.history-clear-confirm .popover-delete-confirm { margin-left: auto; }
+.history-tab-btn:focus-visible,
+.history-clear-btn:focus-visible,
+.history-cross-tab-hint:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 /* #153: open-tab rows sit in a popover-row with a sibling delete button. */
 .popover-row .history-tab-result {
   flex: 1;

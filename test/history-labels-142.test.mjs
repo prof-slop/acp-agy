@@ -23,7 +23,10 @@ test('sessionMetaLabel uses registered agent display names (#142)', async () => 
 
 test('History rows show the full title and agent names (#142)', () => {
   const src = readFileSync(path.resolve('src/ui/components/TopBar.tsx'), 'utf8');
-  assert.match(src, /<span className="popover-item-title">\{meaningfulTabTitle\(s\) \|\| formatTabLabel\(s, sessions\)\}<\/span>/);
+  // #186: rows render through renderHistoryRow(s, label); saved/agent callers
+  // pass the full title expression, open tabs pass openTabTitle (same source).
+  assert.match(src, /<span className="popover-item-title">\{label\}<\/span>/);
+  assert.match(src, /renderHistoryRow\(s, meaningfulTabTitle\(s\) \|\| formatTabLabel\(s, sessions\)\)/);
   assert.match(src, /sessionMetaLabel\(s, agentNames\)/);
   const app = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
   assert.match(app, /agentNames=\{agentNames\}/);

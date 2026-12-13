@@ -495,6 +495,10 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
               type: 'boolean',
               description: 'When true, remove only local history and leave the agent-side session untouched.',
             },
+            finishedAgentOnly: {
+              type: 'boolean',
+              description: 'For History bulk cleanup, skip chats and agents with active or queued work or pending approval.',
+            },
           },
           required: ['sessionId'],
         },
@@ -1030,7 +1034,16 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
       }
 
       if (name === 'acp_session_delete') {
-        const data = await hub.deleteSession(args.sessionId, { localOnly: Boolean(args.localOnly) });
+        const data = await hub.deleteSession(args.sessionId, {
+          localOnly: Boolean(args.localOnly),
+          finishedAgentOnly: Boolean(args.finishedAgentOnly),
+        });
+        if (data.reason === 'not_finished_agent') {
+          return {
+            content: [{ type: 'text', text: 'Skipped session because it is no longer a finished agent.' }],
+            structuredContent: data,
+          };
+        }
         const detail = data.agentDeleted
           ? ' (deleted on agent)'
           : data.agentClosed

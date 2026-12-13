@@ -145,6 +145,7 @@ export interface SessionRecord {
   createdAt: number;
   updatedAt: number;
   source?: 'headless' | string;
+  pendingTurn?: { pid: number; startedAt: number };
   resumeCommand?: string | null;
   lastSource: 'user' | 'gemini' | string;
   /** #179: who created the session; 'gemini' sessions live in the Gemini space. */

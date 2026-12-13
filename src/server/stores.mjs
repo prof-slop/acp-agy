@@ -696,6 +696,7 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
   // (a turn finishing after delete) must not recreate orphan transcript files.
   // Explicit creation and ingestion may reuse an id.
   const deletedSessionIds = new Set();
+  let deletedHeadlessIds = new Set();
   let cachedIndexSig = undefined;
   let cachedIndex = null;
 
@@ -706,11 +707,13 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
     }
     if (sig === null) {
       cachedIndexSig = null;
+      deletedHeadlessIds = new Set();
       cachedIndex = [];
       return cachedIndex;
     }
     const parsed = readJsonSafe(indexPath, null, onDiskRead);
     cachedIndexSig = sig;
+    deletedHeadlessIds = new Set(Array.isArray(parsed?.deletedHeadlessIds) ? parsed.deletedHeadlessIds : []);
     cachedIndex = parsed && Array.isArray(parsed.sessions)
       ? parsed.sessions
           .filter((s) => s && typeof s === 'object' && typeof s.sessionId === 'string')
@@ -721,7 +724,10 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
 
   function saveIndex(sessions) {
     cachedIndex = sessions;
-    writeJsonAtomic(indexPath, { sessions });
+    writeJsonAtomic(indexPath, {
+      sessions,
+      ...(deletedHeadlessIds.size ? { deletedHeadlessIds: [...deletedHeadlessIds] } : {}),
+    });
     cachedIndexSig = statSignature(indexPath);
   }
 
@@ -818,6 +824,7 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
     };
     const all = loadIndex().filter((s) => s.sessionId !== session.sessionId);
     all.unshift(session);
+    deletedHeadlessIds.delete(session.sessionId);
     saveIndex(all);
     deletedSessionIds.delete(session.sessionId);
     saveTranscript(session.sessionId, []);
@@ -903,6 +910,7 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
     transcriptIndexCache.delete(sessionId);
     const all = loadIndex();
     const next = all.filter((s) => s.sessionId !== sessionId);
+    if (all.some((s) => s.sessionId === sessionId && s.source === 'headless')) deletedHeadlessIds.add(sessionId);
     saveIndex(next);
     deletedSessionIds.add(sessionId);
     try {
@@ -985,10 +993,8 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
 
     for (const { filePath, record } of pending) {
       const recSessionId = normalizeNonEmpty(record.sessionId);
-      if (!recSessionId) {
-        try { rmSync(filePath, { force: true }); } catch {}
-        continue;
-      }
+      // A late follow-up for the same local id must not restore deleted history.
+      if (!recSessionId || deletedHeadlessIds.has(recSessionId)) continue;
       const recAcpId = normalizeNonEmpty(record.acpSessionId);
       const recAgentId = normalizeNonEmpty(record.agentId) || 'claude';
       const recCwd = normalizeNonEmpty(record.cwd) ? path.resolve(record.cwd) : os.homedir();
@@ -1013,7 +1019,7 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
           effortConfigId: normalizeNonEmpty(record.effortConfigId) || cur.effortConfigId || null,
           effortValue: normalizeNonEmpty(record.effortValue) || cur.effortValue || null,
           title: cur.title && cur.title !== 'New session' ? cur.title : (normalizeNonEmpty(record.title) || cur.title || 'Headless run'),
-          source: cur.source || 'headless',
+          // A headless follow-up does not change where the session was created.
           lastSource: 'headless',
           updatedAt: Math.max(Number(cur.updatedAt) || 0, recUpdatedAt),
         };

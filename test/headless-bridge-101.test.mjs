@@ -175,6 +175,32 @@ test('#101 runHeadlessTurn --session resolves sess_* IDs read-only from sessions
   }
 });
 
+test('a headless follow-up preserves chat classification and cannot replay deleted headless history (#186)', () => {
+  const { dir, workDir, dataDir } = makeTempEnv();
+  try {
+    const store = createSessionStore(dataDir);
+    const chat = store.create({ sessionId: 'sess_chat', cwd: workDir, agentId: 'mock', acpSessionId: 'mock-chat' });
+    const drop = (sessionId, acpSessionId) => writeHeadlessRunDrop(dataDir, {
+      sessionId, acpSessionId, cwd: workDir, agentId: 'mock', items: [],
+    });
+    drop(chat.sessionId, chat.acpSessionId);
+    drop('sess_headless', 'mock-headless');
+    assert.equal(store.ingestHeadlessRuns(), 2);
+    assert.equal(store.get(chat.sessionId).source, undefined);
+    assert.equal(store.get(chat.sessionId).lastSource, 'headless');
+    assert.equal(store.get('sess_headless').source, 'headless');
+
+    store.delete('sess_headless');
+    drop('sess_headless', 'mock-headless');
+    const reloaded = createSessionStore(dataDir);
+    assert.equal(reloaded.ingestHeadlessRuns(), 0);
+    assert.equal(reloaded.get('sess_headless'), null);
+    assert.deepEqual(reloaded.readTranscript('sess_headless'), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('#101 hub attaches resumeCommand on bootstrap and readSession for supported agents', async () => {
   const { dir, workDir, dataDir } = makeTempEnv();
   try {
@@ -287,12 +313,20 @@ test('#101 TopBar History renders bg badge for headless sessions and copies resu
     historyBtn.props.onClick();
     tree = h.render();
 
-    const badges = h.findAll(tree, (n) => String(n.props?.className || '').includes('popover-badge-bg'));
+    // #186: the default Chats view shows only the pane session — the headless
+    // run lives in the Agents History tab, badge and all.
+    let badges = h.findAll(tree, (n) => String(n.props?.className || '').includes('popover-badge-bg') && h.textOf(n).trim() === 'bg');
+    assert.equal(badges.length, 0, 'headless bg session stays out of the Chats History view (#186)');
+
+    h.findAll(tree, (n) => n.props?.id === 'history-tab-agents')[0].props.onClick();
+    tree = h.render();
+
+    badges = h.findAll(tree, (n) => String(n.props?.className || '').includes('popover-badge-bg') && h.textOf(n).trim() === 'bg');
     assert.equal(badges.length, 1, 'only headless session shows bg badge');
     assert.equal(h.textOf(badges[0]).trim(), 'bg');
 
     const copyBtns = h.findAll(tree, (n) => n.type === 'button' && String(n.props?.className || '').includes('popover-copy-resume'));
-    assert.equal(copyBtns.length, 2, 'both sessions with resumeCommand render copy action');
+    assert.equal(copyBtns.length, 1, 'the headless session renders its copy-resume action in the Agents view (#186)');
     copyBtns[0].props.onClick();
     await Promise.resolve();
     assert.equal(copiedText, 'claude --resume claude-bg-1');

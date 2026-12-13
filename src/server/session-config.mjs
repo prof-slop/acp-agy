@@ -735,8 +735,20 @@ export function createSessionConfig(ctx) {
     };
   }
 
-  async function deleteSession(sessionId, { localOnly = false } = {}) {
+  async function deleteSession(sessionId, { localOnly = false, finishedAgentOnly = false } = {}) {
     const session = sessionStore.get(sessionId);
+    // Guard the same synchronous path that removes the record. A previous
+    // delete can await its provider while this session starts a new turn.
+    if (finishedAgentOnly && (
+      !session ||
+      (session.origin !== 'gemini' && session.source !== 'headless') ||
+      session.pendingTurn ||
+      activeTurns.has(sessionId) ||
+      promptQueue.state(sessionId).count > 0 ||
+      lastTurnResults.get(sessionId)?.status === 'needs_permission' ||
+      eventBus.listPendingPermissions().some((p) => p.sessionId === sessionId) ||
+      eventBus.listPendingElicitations().some((e) => e.sessionId === sessionId)
+    )) return { ok: false, reason: 'not_finished_agent' };
     const rt = sessionRuntime.get(sessionId);
     const agentId = rt?.agentId || session?.agentId || null;
     const isolateProcess = Boolean(rt?.isolateProcess || session?.isolateProcess);

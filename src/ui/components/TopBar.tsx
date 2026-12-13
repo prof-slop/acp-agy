@@ -5,8 +5,19 @@ import { sessionMetaLabel } from '../toolFormat';
 import { splitChipName } from '../truncate';
 import { RunsInbox } from './RunsInbox';
 import { ChangesDrawer, type ChangesDrawerProps } from './ChangesDrawer';
-import { dedupeRunsForOpenTabs } from '../runSets';
-import { selectChatSessions, sessionOrigin, summaryStatus } from '../geminiSpace';
+import { dedupeRunsForOpenTabs, runActivityMatchesQuery } from '../runSets';
+import { sessionInScope } from '../keptTabs';
+import {
+  crossTabHintTarget,
+  defaultHistoryTab,
+  finishedAgentSessionIds,
+  isAgenticHistorySession,
+  partitionHistorySessions,
+  selectChatSessions,
+  sessionOrigin,
+  summaryStatus,
+  type HistoryTab,
+} from '../geminiSpace';
 import type { Space } from '../geminiSpacePrefs';
 import { StatusDot } from './GeminiSpace';
 import type { AgentDescriptor, BackgroundRun, RunActivity, RunSetSummary, SessionRecord, TabAttention, WorkspacePreset, WorkspaceState } from '../types';
@@ -48,6 +59,11 @@ interface TopBarProps {
   onSelectSession: (sessionId: string, options?: { focusComposer?: boolean }) => void;
   onNewSession: () => void;
   onDeleteSession: (sessionId: string, options?: TabCloseOptions) => void;
+  /** Guarded batch delete for History > Agents > Clear finished. */
+  onDeleteSessions?: (sessionIds: string[]) => void | Promise<void>;
+  /** #186: sessions waiting on permission/elicitation (never Clear-finished eligible). */
+  waitingSessionIds?: Iterable<string>;
+  queues?: Record<string, { count: number }>;
   onPinWorkspace: (cwd: string) => void;
   /** #123: temporary switch from recent workspaces (unpins on next conversation/project change). */
   onSwitchWorkspace?: (cwd: string) => void;
@@ -490,6 +506,9 @@ export function TopBar({
   onSelectSession,
   onNewSession,
   onDeleteSession,
+  onDeleteSessions,
+  waitingSessionIds,
+  queues,
   draftSession = null,
   keepIds,
   agentNames,
@@ -517,6 +536,12 @@ export function TopBar({
     onSpaceChange?.(next);
   };
   const [historyQuery, setHistoryQuery] = useState('');
+  // #186: History splits into Chats | Agents; defaults per space on every open.
+  const [historyTab, setHistoryTab] = useState<HistoryTab>('chats');
+  const [clearCandidates, setClearCandidates] = useState<string[] | null>(null);
+  const [clearingFinished, setClearingFinished] = useState(false);
+  const historyTabsRef = useRef<HTMLDivElement | null>(null);
+  const cancelClearRef = useRef<HTMLButtonElement | null>(null);
   // #151: which Run-Set dashboard is expanded inside History.
   const [expandedRunSetId, setExpandedRunSetId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -569,10 +594,30 @@ export function TopBar({
       setHistoryQuery('');
       setExpandedRunSetId(null);
       setConfirmDeleteId(null);
+      setClearCandidates(null);
       setCopiedResumeId(null);
     }
     if (openMenu !== 'workspace') setPresetName('');
   }, [openMenu]);
+
+  useEffect(() => {
+    setClearCandidates(null);
+    setConfirmDeleteId(null);
+  }, [workspace.cwd]);
+
+  useEffect(() => {
+    if (clearCandidates) cancelClearRef.current?.focus();
+  }, [clearCandidates]);
+
+  const focusHistoryTab = (tab: HistoryTab) => {
+    historyTabsRef.current?.querySelector<HTMLElement>(`#history-tab-${tab}`)?.focus();
+  };
+
+  const switchHistoryTab = (next: HistoryTab) => {
+    setClearCandidates(null);
+    setConfirmDeleteId(null);
+    setHistoryTab(next);
+  };
 
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => {
@@ -632,33 +677,61 @@ export function TopBar({
     return `${label} ${sessionMetaLabel(session, agentNames)}`.toLowerCase().includes(historyQuery.trim().toLowerCase());
   };
   const openHistoryTabs = openMenu === 'sessions'
-    ? visibleTabs.filter((s) => historyMatches(s, openTabTitle(s)))
+    ? visibleTabs.filter((s) => (isDraftSessionId(s.sessionId) || sessionInScope(s, { cwd: workspace.cwd })) &&
+      historyMatches(s, openTabTitle(s)))
     : [];
-  // #152: standalone Runs activity for an open session duplicates its Open
-  // tabs row in this same popover — hide it there (Needs approval stays).
-  const dedupedRuns = dedupeRunsForOpenTabs(runs, visibleTabs.map((s) => s.sessionId));
-  const savedHistorySessions = openMenu === 'sessions'
-    ? sessions.filter((s) => historyMatches(s, meaningfulTabTitle(s) || formatTabLabel(s, sessions)))
+  const historySessions = openMenu === 'sessions'
+    ? sessions.filter((s) => sessionInScope(s, { cwd: workspace.cwd }))
     : [];
-  // #153: each session appears once in this popover, in the most specific
-  // section — Runs (needs approval, or still running without an open tab),
-  // then Open tabs, then Sessions. Finished standalone activity claims no
-  // Runs row (#154), so a completed session whose tab closed falls through
-  // to Sessions. Open tabs rows carry the two-step delete for real sessions
-  // (below), so hiding open sessions from the Sessions list loses no
-  // capability; a background session hidden by its Runs row becomes
-  // deletable once opened.
-  const runVisibleIds = new Set(dedupedRuns.map((r) => r.sessionId));
-  const dedupedOpenHistoryTabs = openHistoryTabs.filter((s) => !runVisibleIds.has(s.sessionId));
-  const visibleTabIds = new Set(visibleTabs.map((s) => s.sessionId));
-  // #185: a live delegated agent also keeps its Sessions row (with delete):
-  // gemini sessions never become Open tabs, so the Runs-only dedup above would
-  // leave a running/waiting agent undeletable from History. Chat sessions keep
-  // the single-home rule (Runs now, deletable from Open tabs once opened).
-  const dedupedSavedSessions = savedHistorySessions.filter(
-    (s) =>
-      !visibleTabIds.has(s.sessionId) &&
-      (!runVisibleIds.has(s.sessionId) || sessionOrigin(s) === 'gemini'),
+  const sessionsById = new Map(historySessions.map((s) => [s.sessionId, s]));
+  const openTabIds = new Set(visibleTabs.map((s) => s.sessionId));
+  const dedupedRuns = dedupeRunsForOpenTabs(runs, openTabIds);
+  const matchingRuns = dedupedRuns.filter((run) => runActivityMatchesQuery(run, historyQuery));
+  const matchingRunIds = new Set(matchingRuns.map((run) => run.sessionId));
+  const { chats: matchingChatSessions, agents: matchingAgentSessions } = partitionHistorySessions(
+    historySessions,
+    (s) => matchingRunIds.has(s.sessionId) || historyMatches(
+      s,
+      openTabIds.has(s.sessionId) ? openTabTitle(s) : meaningfulTabTitle(s) || formatTabLabel(s, sessions),
+    ),
+  );
+  const agentRuns = matchingRuns.filter((run) => {
+    const session = sessionsById.get(run.sessionId);
+    return session ? isAgenticHistorySession(session) : true;
+  });
+  const agentRunIds = new Set(agentRuns.map((run) => run.sessionId));
+  const chatRuns = matchingRuns.filter((run) => !agentRunIds.has(run.sessionId));
+  const chatRunIds = new Set(chatRuns.map((run) => run.sessionId));
+  const draftMatchesChat = openHistoryTabs.some((s) => draftSession?.sessionId === s.sessionId);
+  const historyCounts = {
+    chats: matchingChatSessions.length + (draftMatchesChat ? 1 : 0),
+    agents: matchingAgentSessions.length + [...agentRunIds].filter((id) => !sessionsById.has(id)).length,
+  };
+  const crossHintTarget = crossTabHintTarget(historyTab, historyCounts, historyQuery);
+  const allAgentSessions = historySessions.filter(isAgenticHistorySession);
+  const waitingIds = new Set<string>(waitingSessionIds);
+  const liveRunIds = new Set(runningIds);
+  for (const run of [...runs, ...runSets.flatMap((batch) => batch.tasks || [])]) {
+    if (!run.sessionId) continue;
+    if (('pendingPermission' in run && run.pendingPermission) ||
+        ['needs_permission', 'needs_approval'].includes(run.status)) waitingIds.add(run.sessionId);
+    if (['running', 'queued', 'pending'].includes(run.status)) liveRunIds.add(run.sessionId);
+  }
+  const finishedClearIds = finishedAgentSessionIds(allAgentSessions, {
+    runningIds: liveRunIds, waitingSessionIds: waitingIds, runs, queues,
+  });
+  const confirmedClearIds = clearCandidates?.filter((id) => finishedClearIds.includes(id)) ?? [];
+  const agentWaitingCount = allAgentSessions.filter((s) => waitingIds.has(s.sessionId)).length;
+  const agentRunningCount = allAgentSessions.filter(
+    (s) => (liveRunIds.has(s.sessionId) || s.pendingTurn) && !waitingIds.has(s.sessionId),
+  ).length;
+  const agentDotStatus = agentWaitingCount > 0 ? 'waiting' : agentRunningCount > 0 ? 'running' : null;
+  // A matching chat appears once. Agents keep their session row for deletion
+  // even when Runs also displays their activity.
+  const openChatTabs = openHistoryTabs.filter((s) => !isAgenticHistorySession(s));
+  const dedupedOpenChatTabs = openChatTabs.filter((s) => !chatRunIds.has(s.sessionId));
+  const dedupedChatSessions = matchingChatSessions.filter(
+    (s) => !openTabIds.has(s.sessionId) && !chatRunIds.has(s.sessionId),
   );
   const wsState = workspace.pinned ? 'pinned' : workspace.autoSynced ? 'synced' : 'manual';
   const wsStateLabel =
@@ -938,6 +1011,123 @@ export function TopBar({
     }
   };
 
+  // #153/#186: one rich row shape for every History section (dot, title +
+  // bg/delegated badges, agent/model meta, relative time, resume copy,
+  // two-step delete); activation and delete are siblings so key presses on
+  // delete can never bubble into row selection (#22).
+  const renderHistoryRow = (s: SessionRecord, label: string) => {
+    if (confirmDeleteId === s.sessionId) {
+      return (
+        <div key={s.sessionId} className="popover-item popover-row">
+          <div className="popover-confirm-bar">
+            <span className="popover-confirm-title">{s.title}</span>
+            <span className="popover-confirm-group">
+              <button
+                type="button"
+                className="popover-delete-confirm"
+                data-nav-item
+                title="Confirm permanent delete"
+                onClick={() => {
+                  setConfirmDeleteId(null);
+                  sessionsMenu.menuRef.current?.focus();
+                  onDeleteSession(s.sessionId);
+                }}
+              >
+                Delete?
+              </button>
+              <button
+                type="button"
+                className="popover-delete-cancel"
+                data-nav-item
+                autoFocus
+                title="Cancel delete"
+                onClick={() => {
+                  setConfirmDeleteId(null);
+                  sessionsMenu.menuRef.current?.focus();
+                }}
+              >
+                Cancel
+              </button>
+            </span>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div key={s.sessionId} className={`popover-item popover-row ${activeSession?.sessionId === s.sessionId ? 'active' : ''}`}>
+        <button
+          type="button"
+          className="popover-item-hit history-tab-result"
+          data-nav-item
+          data-active={activeSession?.sessionId === s.sessionId ? 'true' : undefined}
+          aria-current={activeSession?.sessionId === s.sessionId ? 'true' : undefined}
+          onClick={() => {
+            onSelectSession(s.sessionId);
+            setOpenMenu(null);
+          }}
+        >
+          <span className="popover-item-main">
+            <span className={`dot ${runningIds.has(s.sessionId) ? 'busy' : s.agentId}`} />
+            <span className="popover-item-text">
+              <span className="popover-item-title-row">
+                <span className="popover-item-title">{label}</span>
+                {s.source === 'headless' && (
+                  <span className="popover-badge-bg" title="Background headless run">
+                    bg
+                  </span>
+                )}
+                {sessionOrigin(s) === 'gemini' && (
+                  <span className="popover-badge-bg" title="Delegated agent session">
+                    delegated
+                  </span>
+                )}
+              </span>
+              <span className="popover-item-detail">{sessionMetaLabel(s, agentNames)}</span>
+            </span>
+          </span>
+          <span className="popover-item-sub">{relativeTime(s.updatedAt)}</span>
+        </button>
+        {s.resumeCommand && (
+          <button
+            type="button"
+            className={`popover-copy-resume${copiedResumeId === s.sessionId ? ' copied' : ''}`}
+            data-nav-item
+            title={copiedResumeId === s.sessionId ? 'Copied!' : `Copy resume command: ${s.resumeCommand}`}
+            aria-label={`Copy resume command for ${s.title}`}
+            onClick={() => copyResumeCommand(s.sessionId, s.resumeCommand!)}
+          >
+            {copiedResumeId === s.sessionId ? '✓' : '⎘'}
+          </button>
+        )}
+        <button
+          type="button"
+          className="popover-delete"
+          data-nav-item
+          title="Delete session"
+          aria-label={`Delete session ${s.title}`}
+          onClick={() => {
+            setClearCandidates(null);
+            setConfirmDeleteId(s.sessionId);
+          }}
+        >
+          ×
+        </button>
+      </div>
+    );
+  };
+
+  const clearFinishedAgents = async () => {
+    setClearCandidates(null);
+    focusHistoryTab('agents');
+    if (!confirmedClearIds.length || !onDeleteSessions || clearingFinished) return;
+    setClearingFinished(true);
+    try {
+      await onDeleteSessions(confirmedClearIds);
+    } finally {
+      setClearingFinished(false);
+    }
+  };
+
   return (
     <header className="topbar" ref={barRef}>
       <div className={`topbar-left${space === 'gemini' ? ' is-gemini' : ''}`}>
@@ -1177,7 +1367,11 @@ export function TopBar({
             {...sessionsMenu.triggerProps}
             onClick={() => {
               const next = openMenu === 'sessions' ? null : 'sessions';
-              if (next === 'sessions') onRefreshRuns?.();
+              if (next === 'sessions') {
+                onRefreshRuns?.();
+                setHistoryTab(defaultHistoryTab(space));
+                setClearCandidates(null);
+              }
               setOpenMenu(next);
             }}
             title="History"
@@ -1207,242 +1401,201 @@ export function TopBar({
                 value={historyQuery}
                 onChange={(e) => {
                   setConfirmDeleteId(null);
+                  setClearCandidates(null);
                   setHistoryQuery(e.currentTarget.value);
                 }}
               />
-              <RunsInbox
-                runSets={runSets}
-                runs={dedupedRuns}
-                query={historyQuery}
-                workspaceName={wsName}
-                expandedId={expandedRunSetId}
-                onToggle={(batchId) => setExpandedRunSetId((current) => (current === batchId ? null : batchId))}
-                onJump={(sessionId) => {
-                  onSelectSession(sessionId);
-                  setExpandedRunSetId(null);
-                  setOpenMenu(null);
+              {/* #186: compact segmented Chats | Agents switch, matching the topbar space switch. */}
+              <div
+                className="space-switch history-tabs"
+                ref={historyTabsRef}
+                role="tablist"
+                aria-label="History sections"
+                onKeyDown={(e) => {
+                  if (e.altKey || e.ctrlKey || e.metaKey) return;
+                  const tabs = Array.from(e.currentTarget.querySelectorAll?.('[role="tab"]') ?? []);
+                  const current = tabs.indexOf(e.target as HTMLElement);
+                  const next = tabNavIndex(2, current >= 0 ? current : historyTab === 'agents' ? 1 : 0, e.key);
+                  if (next === null) return;
+                  e.preventDefault();
+                  e.stopPropagation?.();
+                  switchHistoryTab(next === 1 ? 'agents' : 'chats');
+                  (tabs[next] as HTMLElement | undefined)?.focus?.({ preventScroll: true });
                 }}
-              />
-              <section aria-label="Open tabs">
-                {(openHistoryTabs.length === 0 || dedupedOpenHistoryTabs.length > 0) && (
-                  <div className="popover-heading">Open tabs</div>
-                )}
-                {openHistoryTabs.length === 0 && (
-                  <div className="popover-heading">{historyQuery.trim() ? 'No matching open tabs' : 'No open tabs'}</div>
-                )}
-                {dedupedOpenHistoryTabs.map((s) => {
-                  if (isDraftSessionId(s.sessionId)) {
-                    return (
-                      <button
-                        key={s.sessionId}
-                        type="button"
-                        className="popover-item history-tab-result"
-                        data-nav-item
-                        aria-current={activeSession?.sessionId === s.sessionId ? 'true' : undefined}
-                        onClick={() => {
-                          onSelectSession(s.sessionId);
-                          setOpenMenu(null);
-                        }}
-                      >
-                        {openTabTitle(s)}
-                      </button>
-                    );
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  id="history-tab-chats"
+                  aria-selected={historyTab === 'chats'}
+                  aria-controls="history-panel-chats"
+                  tabIndex={historyTab === 'chats' ? 0 : -1}
+                  className={`space-switch-btn history-tab-btn${historyTab === 'chats' ? ' on' : ''}`}
+                  onClick={() => switchHistoryTab('chats')}
+                >
+                  Chats
+                  <span className="history-tab-count">{historyCounts.chats}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  id="history-tab-agents"
+                  aria-selected={historyTab === 'agents'}
+                  aria-controls="history-panel-agents"
+                  tabIndex={historyTab === 'agents' ? 0 : -1}
+                  className={`space-switch-btn history-tab-btn${historyTab === 'agents' ? ' on' : ''}`}
+                  aria-label={
+                    agentWaitingCount > 0
+                      ? `Agents, ${historyCounts.agents} matching, ${agentWaitingCount} waiting for you`
+                      : agentRunningCount > 0
+                        ? `Agents, ${historyCounts.agents} matching, ${agentRunningCount} active`
+                        : `Agents, ${historyCounts.agents} matching`
                   }
-                  if (confirmDeleteId === s.sessionId) {
-                    return (
-                      <div key={s.sessionId} className="popover-item popover-row">
-                        <div className="popover-confirm-bar">
-                          <span className="popover-confirm-title">{s.title}</span>
-                          <span className="popover-confirm-group">
-                            <button
-                              type="button"
-                              className="popover-delete-confirm"
-                              data-nav-item
-                              title="Confirm permanent delete"
-                              onClick={() => {
-                                setConfirmDeleteId(null);
-                                sessionsMenu.menuRef.current?.focus();
-                                onDeleteSession(s.sessionId);
-                              }}
-                            >
-                              Delete?
-                            </button>
-                            <button
-                              type="button"
-                              className="popover-delete-cancel"
-                              data-nav-item
-                              autoFocus
-                              title="Cancel delete"
-                              onClick={() => {
-                                setConfirmDeleteId(null);
-                                sessionsMenu.menuRef.current?.focus();
-                              }}
-                            >
-                              Cancel
-                            </button>
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  }
-                  // #153: open real sessions use the same rich row as the
-                  // Sessions list (dot, title + bg badge, agent/model meta,
-                  // relative time, resume copy, delete) since they no longer
-                  // also appear under Sessions below.
-                  return (
-                    <div key={s.sessionId} className="popover-item popover-row">
-                      <button
-                        type="button"
-                        className="popover-item-hit history-tab-result"
-                        data-nav-item
-                        data-active={activeSession?.sessionId === s.sessionId ? 'true' : undefined}
-                        aria-current={activeSession?.sessionId === s.sessionId ? 'true' : undefined}
-                        onClick={() => {
-                          onSelectSession(s.sessionId);
-                          setOpenMenu(null);
-                        }}
-                      >
-                        <span className="popover-item-main">
-                          <span className={`dot ${runningIds.has(s.sessionId) ? 'busy' : s.agentId}`} />
-                          <span className="popover-item-text">
-                            <span className="popover-item-title-row">
-                              <span className="popover-item-title">{openTabTitle(s)}</span>
-                              {s.source === 'headless' && (
-                                <span className="popover-badge-bg" title="Background headless run">
-                                  bg
-                                </span>
-                              )}
-                            </span>
-                            <span className="popover-item-detail">{sessionMetaLabel(s, agentNames)}</span>
-                          </span>
-                        </span>
-                        <span className="popover-item-sub">{relativeTime(s.updatedAt)}</span>
-                      </button>
-                      {s.resumeCommand && (
-                        <button
-                          type="button"
-                          className={`popover-copy-resume${copiedResumeId === s.sessionId ? ' copied' : ''}`}
-                          data-nav-item
-                          title={copiedResumeId === s.sessionId ? 'Copied!' : `Copy resume command: ${s.resumeCommand}`}
-                          aria-label={`Copy resume command for ${s.title}`}
-                          onClick={() => copyResumeCommand(s.sessionId, s.resumeCommand!)}
-                        >
-                          {copiedResumeId === s.sessionId ? '✓' : '⎘'}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="popover-delete"
-                        data-nav-item
-                        title="Delete session"
-                        aria-label={`Delete session ${s.title}`}
-                        onClick={() => setConfirmDeleteId(s.sessionId)}
-                      >
-                        ×
-                      </button>
-                    </div>
-                  );
-                })}
-              </section>
-              {(savedHistorySessions.length === 0 || dedupedSavedSessions.length > 0) && (
-                <div className="popover-heading">Sessions in {wsName}</div>
+                  onClick={() => switchHistoryTab('agents')}
+                >
+                  {agentDotStatus && <StatusDot status={agentDotStatus} />}
+                  Agents
+                  <span className="history-tab-count">{historyCounts.agents}</span>
+                </button>
+              </div>
+              {crossHintTarget && (
+                <button
+                  type="button"
+                  className="history-cross-tab-hint"
+                  data-nav-item
+                  onClick={() => {
+                    switchHistoryTab(crossHintTarget);
+                    focusHistoryTab(crossHintTarget);
+                  }}
+                >
+                  Show {crossHintTarget === 'agents' ? historyCounts.agents : historyCounts.chats} matching {crossHintTarget}
+                </button>
               )}
-              {savedHistorySessions.length === 0 ? (
-                <div className="popover-heading">{historyQuery.trim() ? 'No matching saved sessions' : 'No saved sessions yet'}</div>
+              {historyTab === 'chats' ? (
+                <div role="tabpanel" id="history-panel-chats" aria-labelledby="history-tab-chats">
+                  {/* #186: chat-owned standalone runs only — no Run-Sets or agent runs in Chats. */}
+                  {chatRuns.length > 0 && (
+                    <RunsInbox
+                      runSets={[]}
+                      runs={chatRuns}
+                      query={historyQuery}
+                      workspaceName={wsName}
+                      expandedId={expandedRunSetId}
+                      onToggle={(batchId) => setExpandedRunSetId((current) => (current === batchId ? null : batchId))}
+                      onJump={(sessionId) => {
+                        onSelectSession(sessionId);
+                        setExpandedRunSetId(null);
+                        setOpenMenu(null);
+                      }}
+                    />
+                  )}
+                  <section aria-label="Open tabs">
+                    {(openChatTabs.length === 0 || dedupedOpenChatTabs.length > 0) && (
+                      <div className="popover-heading">Open tabs</div>
+                    )}
+                    {openChatTabs.length === 0 && (
+                      <div className="popover-heading">{historyQuery.trim() ? 'No matching open tabs' : 'No open tabs'}</div>
+                    )}
+                    {dedupedOpenChatTabs.map((s) => {
+                      if (isDraftSessionId(s.sessionId)) {
+                        return (
+                          <button
+                            key={s.sessionId}
+                            type="button"
+                            className="popover-item history-tab-result"
+                            data-nav-item
+                            aria-current={activeSession?.sessionId === s.sessionId ? 'true' : undefined}
+                            onClick={() => {
+                              onSelectSession(s.sessionId);
+                              setOpenMenu(null);
+                            }}
+                          >
+                            {openTabTitle(s)}
+                          </button>
+                        );
+                      }
+                      // #153: open real sessions use the same rich row as the
+                      // Sessions list since they no longer also appear there.
+                      return renderHistoryRow(s, openTabTitle(s));
+                    })}
+                  </section>
+                  {(matchingChatSessions.length === 0 || dedupedChatSessions.length > 0) && (
+                    <div className="popover-heading">Sessions in {wsName}</div>
+                  )}
+                  {matchingChatSessions.length === 0 ? (
+                    <div className="popover-heading">{historyQuery.trim() ? 'No matching saved sessions' : 'No saved sessions yet'}</div>
+                  ) : (
+                    dedupedChatSessions.map((s) => renderHistoryRow(s, meaningfulTabTitle(s) || formatTabLabel(s, sessions)))
+                  )}
+                </div>
               ) : (
-                dedupedSavedSessions.map((s) => (
-                  <div
-                    key={s.sessionId}
-                    className={`popover-item popover-row ${activeSession?.sessionId === s.sessionId ? 'active' : ''}`}
-                  >
-                    {confirmDeleteId === s.sessionId ? (
-                      <div className="popover-confirm-bar">
-                        <span className="popover-confirm-title">{s.title}</span>
-                        <span className="popover-confirm-group">
-                          <button
-                            type="button"
-                            className="popover-delete-confirm"
-                            data-nav-item
-                            title="Confirm permanent delete"
-                            onClick={() => {
-                              setConfirmDeleteId(null);
-                              sessionsMenu.menuRef.current?.focus();
-                              onDeleteSession(s.sessionId);
-                            }}
-                          >
-                            Delete?
-                          </button>
-                          <button
-                            type="button"
-                            className="popover-delete-cancel"
-                            data-nav-item
-                            autoFocus
-                            title="Cancel delete"
-                            onClick={() => {
-                              setConfirmDeleteId(null);
-                              sessionsMenu.menuRef.current?.focus();
-                            }}
-                          >
-                            Cancel
-                          </button>
-                        </span>
-                      </div>
-                    ) : (
-                      <>
-                        {/* Activation button; the delete controls below are siblings, not descendants,
-                            so key presses on them can never bubble into row selection (#22). */}
-                        <button
-                          type="button"
-                          className="popover-item-hit"
-                          data-nav-item
-                          data-active={activeSession?.sessionId === s.sessionId ? 'true' : undefined}
-                          onClick={() => {
-                            onSelectSession(s.sessionId);
-                            setOpenMenu(null);
-                          }}
-                        >
-                          <span className="popover-item-main">
-                            <span className={`dot ${runningIds.has(s.sessionId) ? 'busy' : s.agentId}`} />
-                            <span className="popover-item-text">
-                              <span className="popover-item-title-row">
-                                <span className="popover-item-title">{meaningfulTabTitle(s) || formatTabLabel(s, sessions)}</span>
-                                {s.source === 'headless' && (
-                                  <span className="popover-badge-bg" title="Background headless run">
-                                    bg
-                                  </span>
-                                )}
-                              </span>
-                              <span className="popover-item-detail">{sessionMetaLabel(s, agentNames)}</span>
-                            </span>
-                          </span>
-                          <span className="popover-item-sub">{relativeTime(s.updatedAt)}</span>
-                        </button>
-                        {s.resumeCommand && (
-                          <button
-                            type="button"
-                            className={`popover-copy-resume${copiedResumeId === s.sessionId ? ' copied' : ''}`}
-                            data-nav-item
-                            title={copiedResumeId === s.sessionId ? 'Copied!' : `Copy resume command: ${s.resumeCommand}`}
-                            aria-label={`Copy resume command for ${s.title}`}
-                            onClick={() => copyResumeCommand(s.sessionId, s.resumeCommand!)}
-                          >
-                            {copiedResumeId === s.sessionId ? '✓' : '⎘'}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="popover-delete"
-                          data-nav-item
-                          title="Delete session"
-                          aria-label={`Delete session ${s.title}`}
-                          onClick={() => setConfirmDeleteId(s.sessionId)}
-                        >
-                          ×
-                        </button>
-                      </>
+                <div role="tabpanel" id="history-panel-agents" aria-labelledby="history-tab-agents">
+                  <RunsInbox
+                    runSets={runSets}
+                    runs={agentRuns}
+                    availableSessionIds={sessionsById}
+                    query={historyQuery}
+                    workspaceName={wsName}
+                    expandedId={expandedRunSetId}
+                    onToggle={(batchId) => setExpandedRunSetId((current) => (current === batchId ? null : batchId))}
+                    onJump={(sessionId) => {
+                      onSelectSession(sessionId);
+                      setExpandedRunSetId(null);
+                      setOpenMenu(null);
+                    }}
+                  />
+                  <div className="popover-heading history-agents-heading">
+                    <span>Agents in {wsName}</span>
+                    {onDeleteSessions && (clearingFinished || (finishedClearIds.length > 0 && !clearCandidates)) && (
+                      <button
+                        type="button"
+                        className="history-clear-btn"
+                        data-nav-item
+                        title="Permanently delete finished agent sessions in this workspace"
+                        disabled={clearingFinished}
+                        onClick={() => {
+                          setConfirmDeleteId(null);
+                          setClearCandidates(finishedClearIds);
+                        }}
+                      >
+                        {clearingFinished ? 'Clearing…' : 'Clear finished'}
+                      </button>
                     )}
                   </div>
-                ))
+                  {clearCandidates && (
+                    <div className="history-clear-confirm" role="group" aria-label="Confirm clear finished agents">
+                      <span>{confirmedClearIds.length ? `Clear ${confirmedClearIds.length} finished?` : 'No selected agents are still eligible.'}</span>
+                      <button
+                        type="button"
+                        className="popover-delete-confirm"
+                        data-nav-item
+                        title="Confirm clear finished agents"
+                        disabled={!confirmedClearIds.length}
+                        onClick={clearFinishedAgents}
+                      >
+                        Clear finished
+                      </button>
+                      <button
+                        type="button"
+                        className="popover-delete-cancel"
+                        data-nav-item
+                        ref={cancelClearRef}
+                        title="Cancel clear finished"
+                        onClick={() => {
+                          setClearCandidates(null);
+                          focusHistoryTab('agents');
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
+                  {matchingAgentSessions.length === 0 ? (
+                    <div className="popover-heading">{historyQuery.trim() ? 'No matching agents' : 'No agents yet'}</div>
+                  ) : (
+                    matchingAgentSessions.map((s) => renderHistoryRow(s, meaningfulTabTitle(s) || formatTabLabel(s, sessions)))
+                  )}
+                </div>
               )}
             </div>
           )}

@@ -29,6 +29,100 @@ export function selectChatSessions(sessions: SessionRecord[]): SessionRecord[] {
   return sessions.filter((s) => sessionOrigin(s) === 'user');
 }
 
+/**
+ * #186: History separates user chats from agentic sessions. Agentic means a
+ * Gemini-delegated session (`sessionOrigin(s) === 'gemini'`) or a headless run
+ * (`source === 'headless'`). Headless records carry origin 'user' server-side,
+ * so they can be chat tabs; History still classifies them as agents (and the
+ * Agents list includes them even while tabbed, so an open tab is never orphaned).
+ */
+export type HistoryTab = 'chats' | 'agents';
+
+export function isAgenticHistorySession(s: SessionRecord): boolean {
+  return sessionOrigin(s) === 'gemini' || s.source === 'headless';
+}
+
+export interface HistoryPartition {
+  chats: SessionRecord[];
+  agents: SessionRecord[];
+}
+
+/** Partition History sessions; `matches` optionally pre-filters (e.g. the search query). */
+export function partitionHistorySessions(
+  sessions: SessionRecord[],
+  matches?: (s: SessionRecord) => boolean,
+): HistoryPartition {
+  const chats: SessionRecord[] = [];
+  const agents: SessionRecord[] = [];
+  for (const s of sessions || []) {
+    if (matches && !matches(s)) continue;
+    (isAgenticHistorySession(s) ? agents : chats).push(s);
+  }
+  return { chats, agents };
+}
+
+/** #186: History opens on Agents from the Agents space, else on Chats. */
+export function defaultHistoryTab(space: string | null | undefined): HistoryTab {
+  return space === 'gemini' ? 'agents' : 'chats';
+}
+
+/** #186: the other tab to offer while searching when the active tab has no matches. */
+export function crossTabHintTarget(
+  active: HistoryTab,
+  counts: { chats: number; agents: number },
+  query: string,
+): HistoryTab | null {
+  if (!String(query || '').trim()) return null;
+  if (active === 'chats') return counts.chats === 0 && counts.agents > 0 ? 'agents' : null;
+  return counts.agents === 0 && counts.chats > 0 ? 'chats' : null;
+}
+
+export interface FinishedAgentContext {
+  runningIds?: Iterable<string> | null;
+  waitingSessionIds?: Iterable<string> | null;
+  /** Standalone run activity (`RunActivity`); live statuses block clearing. */
+  runs?: Array<{ sessionId: string; status?: string; pendingPermission?: unknown }> | null;
+  backgroundRuns?: Array<{ sessionId: string }> | null;
+  queues?: Record<string, { count: number }>;
+}
+
+function idSetOf(ids: Iterable<string> | null | undefined): Set<string> {
+  return ids instanceof Set ? ids : new Set(ids || []);
+}
+
+function runBlocksClearing(run: { status?: string; pendingPermission?: unknown }): boolean {
+  if (run.pendingPermission) return true;
+  switch (String(run.status || '').toLowerCase()) {
+    case 'running':
+    case 'queued':
+    case 'pending':
+    case 'needs_permission':
+    case 'needs_approval':
+    case 'blocked':
+      return true;
+    default:
+      return false;
+  }
+}
+
+/**
+ * #186: an agent session is safely "finished" for Clear-finished only when it is
+ * agentic and neither running (background run / live run activity) nor waiting
+ * for permission/elicitation. Idle/staged agents count as finished.
+ */
+export function isFinishedAgentSession(s: SessionRecord, ctx: FinishedAgentContext = {}): boolean {
+  if (!isAgenticHistorySession(s) || s.pendingTurn || ctx.queues?.[s.sessionId]?.count) return false;
+  if (idSetOf(ctx.waitingSessionIds).has(s.sessionId)) return false;
+  if (idSetOf(ctx.runningIds).has(s.sessionId)) return false;
+  if ((ctx.backgroundRuns || []).some((r) => r.sessionId === s.sessionId)) return false;
+  if ((ctx.runs || []).some((r) => r.sessionId === s.sessionId && runBlocksClearing(r))) return false;
+  return true;
+}
+
+export function finishedAgentSessionIds(sessions: SessionRecord[], ctx: FinishedAgentContext = {}): string[] {
+  return sessions.filter((s) => isFinishedAgentSession(s, ctx)).map((s) => s.sessionId);
+}
+
 export function selectGeminiSessions(
   sessions: SessionRecord[],
   opts: { conversationId?: string | null; clearedIds?: Iterable<string> | null } = {},

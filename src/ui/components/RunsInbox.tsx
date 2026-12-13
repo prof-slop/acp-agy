@@ -10,6 +10,7 @@ import {
   runSetStatusLabel,
   runTaskFiles,
   runTaskBucket,
+  runActivityMatchesQuery,
   taskStatusLabel,
   verificationClassName,
   verificationLabel,
@@ -32,7 +33,8 @@ function taskFilesLabel(task: RunSetTask): string {
   return `${names}${more}`;
 }
 
-function renderTaskRow(task: RunSetTask, onJump: (sessionId: string) => void) {
+function renderTaskRow(task: RunSetTask, onJump: (sessionId: string) => void, availableSessionIds?: ReadonlyMap<string, unknown>) {
+  const canOpen = task.sessionId && (!availableSessionIds || availableSessionIds.has(task.sessionId));
   const key = task.taskId || `task_${task.index}`;
   const files = taskFilesLabel(task);
   const content = (
@@ -46,11 +48,11 @@ function renderTaskRow(task: RunSetTask, onJump: (sessionId: string) => void) {
         </span>
         <span className={verificationClassName(task)}>{verificationLabel(task)}</span>
       </span>
-      {task.sessionId && <span className="popover-item-sub">open</span>}
+      {canOpen && <span className="popover-item-sub">open</span>}
     </>
   );
 
-  if (task.sessionId) {
+  if (canOpen) {
     return (
       <button
         key={key}
@@ -65,7 +67,7 @@ function renderTaskRow(task: RunSetTask, onJump: (sessionId: string) => void) {
     );
   }
   return (
-    <div key={key} className="popover-item runs-task-row is-static" title="No session was created for this task">
+    <div key={key} className="popover-item runs-task-row is-static" title="Session unavailable">
       {content}
     </div>
   );
@@ -79,6 +81,7 @@ export function RunsInbox({
   expandedId,
   onToggle,
   onJump,
+  availableSessionIds,
 }: {
   runSets: RunSetSummary[];
   runs?: RunActivity[];
@@ -87,13 +90,12 @@ export function RunsInbox({
   expandedId: string | null;
   onToggle: (batchId: string) => void;
   onJump: (sessionId: string) => void;
+  availableSessionIds?: ReadonlyMap<string, unknown>;
 }) {
   const visibleRunSets = (runSets || []).filter((runSet) => runSetMatchesQuery(runSet, query));
   const counts = countRunTasks(visibleRunSets);
   const needle = query.trim().toLowerCase();
-  const visibleRuns = runs.filter((run) =>
-    `${run.title} ${run.agentId} ${taskStatusLabel(run)}`.toLowerCase().includes(needle),
-  );
+  const visibleRuns = runs.filter((run) => runActivityMatchesQuery(run, query));
   for (const run of visibleRuns) counts[runTaskBucket(run)] += 1;
 
   // #174: with nothing running and no search, the empty Runs section is only
@@ -181,7 +183,7 @@ export function RunsInbox({
                       <div className="popover-heading runs-group-heading">
                         {group.label} <span className="runs-group-count">{group.tasks.length}</span>
                       </div>
-                      {group.tasks.map((task) => renderTaskRow(task, onJump))}
+                      {group.tasks.map((task) => renderTaskRow(task, onJump, availableSessionIds))}
                     </div>
                   ))}
                 </div>

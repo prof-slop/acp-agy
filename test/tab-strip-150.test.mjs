@@ -9,7 +9,7 @@ const sessions = [
   'Polish the account settings navigation',
   'Compare density in the activity feed',
 ].map((title, i) => ({
-  sessionId: String(i), title, agentId: 'codex', conversationId: 'project',
+  sessionId: String(i), title, agentId: 'codex', conversationId: 'project', cwd: '/workspace/acp-agy',
   createdAt: i + 1, updatedAt: i + 1,
 }));
 const workspace = {

@@ -74,6 +74,10 @@ export function dedupeRunsForOpenTabs(
   });
 }
 
+export function runActivityMatchesQuery(run: RunActivity, query: string): boolean {
+  return `${run.title} ${run.agentId} ${taskStatusLabel(run)}`.toLowerCase().includes(query.trim().toLowerCase());
+}
+
 export function taskStatusLabel(task: Pick<RunSetTask, 'status' | 'pendingPermission'>): string {
   const status = String(task.status || '').toLowerCase();
   if (status === 'needs_permission') return 'Needs approval';
