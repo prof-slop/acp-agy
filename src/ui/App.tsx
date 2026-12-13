@@ -119,6 +119,14 @@ function widgetUriToFilePath(uri: string): string {
   return trimmed;
 }
 
+/** Elapsed label for the run-strip crown: `Xs` under a minute, `Xm YYs` after. */
+function formatRunElapsed(totalSeconds: number): string {
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${minutes}m ${String(secs).padStart(2, '0')}s`;
+}
+
 function RunStrip({ step, steps, startedAt, waiting = false }: { step: string; steps: number; startedAt: number; waiting?: boolean }) {
   const elapsed = () => Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
   const [seconds, setSeconds] = useState(elapsed);
@@ -134,11 +142,33 @@ function RunStrip({ step, steps, startedAt, waiting = false }: { step: string; s
   }
 
   return (
-    <button type="button" className={`run-strip${waiting ? ' is-waiting' : ''}`} onClick={scrollToWork}>
-      <span className={waiting ? 'dot' : 'dot busy'} aria-hidden="true" />
+    <button
+      type="button"
+      className={`run-strip${waiting ? ' is-waiting' : ''}`}
+      onClick={scrollToWork}
+      title={step}
+      aria-label={`Jump to current work: ${step}`}
+    >
+      {waiting ? (
+        <svg className="run-strip-pause" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+          <rect x="3.1" y="2.4" width="1.9" height="7.2" rx="0.9" fill="currentColor" />
+          <rect x="7" y="2.4" width="1.9" height="7.2" rx="0.9" fill="currentColor" />
+        </svg>
+      ) : (
+        <svg className="run-strip-spinner" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+          <circle cx="6" cy="6" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeDasharray="20 8.3" />
+        </svg>
+      )}
       <span className="run-strip-step">{step}</span>
-      <span className="run-strip-meta">· {steps} {steps === 1 ? 'step' : 'steps'}</span>
-      <span className="run-strip-meta">· {seconds}s</span>
+      <span className="run-strip-meta">
+        {steps > 0 && (
+          <span className="run-strip-steps">{steps} {steps === 1 ? 'step' : 'steps'}</span>
+        )}
+        <span className="run-strip-elapsed">{formatRunElapsed(seconds)}</span>
+      </span>
+      <svg className="run-strip-jump" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+        <path d="M2.5 7.5 6 4l3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
     </button>
   );
 }
@@ -2338,8 +2368,8 @@ export function App() {
         />
       )}
 
-      {status && activeRun && <RunStrip key={activeRun.turnId} {...status} startedAt={activeRun.startedAt} waiting={awaitingApproval} />}
       <Composer
+        runStrip={status && activeRun ? <RunStrip key={activeRun.turnId} {...status} startedAt={activeRun.startedAt} waiting={awaitingApproval} /> : undefined}
         agents={agents}
         selectedAgentId={selectedAgentId}
         models={composerModels}

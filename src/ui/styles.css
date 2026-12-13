@@ -1911,6 +1911,124 @@ button:disabled {
   border-color: var(--accent);
 }
 
+/* #168: run strip. Attached Composer Crown: Composer renders the strip as a
+   direct child of .composer-wrap right above .composer-card, so the existing
+   `.composer-wrap > *` rule (reading-column max-width + auto margins) gives
+   the crown exactly the card's width at narrow and wide panes alike. Crown
+   rounds the top (13px, matching the card) and the card squares its top off
+   while crowned, so the two read as one unit split by a 1px seam: the crown
+   overlaps the card's top border by 1px, so the seam takes the crown's
+   border color (warm while waiting). #174: replaced the stretched 999px pill
+   this used to be. Lives here with the card it docks onto, not in the
+   motion-free #45 reading-hierarchy tail at the end of the file. */
+.run-strip {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  width: 100%;
+  height: 30px;
+  margin-bottom: -1px;
+  padding: 0 10px;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--fg-2);
+  background: color-mix(in srgb, var(--bg-2) 93%, var(--fg) 7%);
+  border: 1px solid var(--border-card);
+  border-radius: 13px 13px 0 0;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.run-strip::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1.5px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 75%, transparent), transparent);
+  background-repeat: no-repeat;
+  background-size: 45% 100%;
+  background-position: -45% 0;
+  pointer-events: none;
+  animation: run-strip-shimmer 2.4s ease-in-out infinite;
+}
+@keyframes run-strip-shimmer {
+  0% { background-position: -45% 0; }
+  55%, 100% { background-position: 145% 0; }
+}
+.composer-wrap:has(> .run-strip) > .composer-card {
+  border-radius: 0 0 13px 13px;
+}
+.run-strip:hover { color: var(--fg); }
+.run-strip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.run-strip-spinner,
+.run-strip-pause {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+}
+.run-strip-spinner {
+  color: var(--accent);
+  animation: run-strip-spin 0.9s linear infinite;
+}
+@keyframes run-strip-spin { to { transform: rotate(360deg); } }
+.run-strip-pause { color: var(--warning); }
+.run-strip-step {
+  flex: 1 1 auto;
+  color: var(--fg);
+  font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.run-strip-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-3);
+}
+.run-strip-jump {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  color: var(--fg-3);
+  opacity: 0.65;
+  transition: color 0.12s ease, opacity 0.12s ease, transform 0.12s ease;
+}
+.run-strip:hover .run-strip-jump,
+.run-strip:focus-visible .run-strip-jump {
+  color: var(--fg);
+  opacity: 1;
+  transform: translateY(-1px);
+}
+.run-strip.is-waiting {
+  background: var(--warning-bg);
+  border-color: var(--warning-border);
+  color: var(--warning);
+}
+.run-strip.is-waiting::before {
+  background: var(--warning);
+  background-size: 100% 100%;
+  background-position: 0 0;
+  opacity: 0.55;
+  animation: none;
+}
+.run-strip.is-waiting .run-strip-step { color: var(--warning); }
+@media (prefers-reduced-motion: reduce) {
+  .run-strip-spinner { animation: none; opacity: 0.7; }
+  .run-strip::before { animation: none; background-position: 50% 0; }
+  .run-strip-jump { transition: none; }
+}
+
 .composer-chips {
   display: flex;
   flex-wrap: wrap;
@@ -3944,36 +4062,5 @@ button:disabled {
   text-overflow: ellipsis;
 }
 
-/* #168: run strip. #174: an inset chip aligned with the composer card
-   (calc(100% - 20px) matches .composer-wrap's 10px side padding) instead of
-   an edge-to-edge bar; amber dot while blocked on a permission. */
-.run-strip {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-  height: 26px;
-  width: calc(100% - 20px);
-  max-width: var(--reading-max-width);
-  margin: 0 auto 6px;
-  padding: 0 10px;
-  font-size: 12px;
-  color: var(--fg-2);
-  background: var(--surface-subtle);
-  border: 1px solid var(--border-card);
-  border-radius: 999px;
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.run-strip:hover { border-color: var(--border); color: var(--fg); }
-.run-strip > .dot { background: var(--info); }
-.run-strip.is-waiting > .dot { background: var(--warning); }
-.run-strip-step {
-  color: var(--fg);
-  font-weight: 500;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.run-strip-meta { color: var(--fg-3); }
+/* #168/#174 run-strip crown styles live with the composer card (see
+   .composer-card above); this tail stays motion-free per the #45 guard. */

@@ -73,13 +73,53 @@ test('empty Runs section collapses in History (#174)', () => {
   assert.match(runsInboxSrc, /if \(!needle && visibleRuns\.length === 0 && visibleRunSets\.length === 0\) return null;/);
 });
 
-test('run strip is an inset chip aligned with the composer (#174)', () => {
-  assert.match(css, /\.run-strip\s*\{[^}]*width:\s*calc\(100% - 20px\)/,
-    'inset matches .composer-wrap side padding, not edge to edge');
-  assert.match(css, /\.run-strip\s*\{[^}]*border-radius:\s*999px/);
-  assert.match(css, /\.run-strip\.is-waiting > \.dot\s*\{[^}]*background:\s*var\(--warning\)/,
-    'waiting state gets an amber dot');
+test('run strip is a crown docked onto the composer card (#174 redesign)', () => {
+  const runStripCss = css.slice(css.indexOf('.run-strip {'));
+  // Docked, not floating: Composer renders the strip inside .composer-wrap
+  // directly above .composer-card, so `.composer-wrap > *` sizing aligns the
+  // crown with the card (reading column / narrow pane) with no pill gap.
+  assert.match(appSrc, /runStrip=\{status && activeRun \? <RunStrip/,
+    'App hands the strip to Composer instead of rendering it standalone above it');
+  assert.match(composerSrc, /\{runStrip\}\s*<div className="composer-card">/,
+    'Composer renders the crown immediately above the card');
+  assert.match(css, /\.composer-wrap > \*\s*\{[^}]*max-width:\s*var\(--reading-max-width\)/,
+    'crown and card share the reading-column width');
+  assert.match(runStripCss, /\.run-strip\s*\{[^}]*width:\s*100%/);
+  assert.match(runStripCss, /\.run-strip\s*\{[^}]*border-radius:\s*13px 13px 0 0/,
+    'crown rounds the top like the card, square at the seam — no stretched pill');
+  assert.doesNotMatch(runStripCss, /\.run-strip\s*\{[^}]*border-radius:\s*999px/);
+  assert.match(runStripCss, /\.composer-wrap:has\(> \.run-strip\) > \.composer-card\s*\{[^}]*border-radius:\s*0 0 13px 13px/,
+    'the card squares its top off while crowned so crown+card read as one unit');
   assert.match(appSrc, /waiting=\{awaitingApproval\}/, 'App passes the waiting state into RunStrip');
+});
+
+test('run strip crown: spinner/pause icon, tabular meta, jump hint, waiting tint', () => {
+  const runStripCss = css.slice(css.indexOf('.run-strip {'));
+  assert.match(appSrc, /className="run-strip-spinner"/, 'running state shows the arc spinner');
+  assert.match(appSrc, /className="run-strip-pause"/, 'waiting state swaps to a pause icon (not color alone)');
+  assert.match(runStripCss, /\.run-strip-spinner\s*\{[^}]*animation:\s*run-strip-spin/);
+  assert.match(runStripCss, /@keyframes run-strip-spin/);
+  assert.match(runStripCss, /\.run-strip-pause\s*\{[^}]*color:\s*var\(--warning\)/);
+  assert.match(runStripCss, /\.run-strip::before\s*\{[^}]*animation:\s*run-strip-shimmer/,
+    'running state has the top-seam shimmer hairline');
+  assert.match(runStripCss, /@media \(prefers-reduced-motion: reduce\) \{[^}]*\.run-strip-spinner\s*\{[^}]*animation:\s*none/,
+    'motion settles under prefers-reduced-motion');
+  assert.match(runStripCss, /\.run-strip-step\s*\{[^}]*flex:\s*1 1 auto[^}]*min-width:\s*0[^}]*text-overflow:\s*ellipsis/,
+    'the step label truncates to give the meta room');
+  assert.match(runStripCss, /\.run-strip-meta\s*\{[^}]*font-family:\s*var\(--font-mono\)[^}]*font-variant-numeric:\s*tabular-nums/,
+    'step count + elapsed are tabular mono');
+  assert.match(appSrc, /steps > 0 &&/, 'step count is hidden until the first step lands');
+  assert.match(appSrc, /totalSeconds < 60/, 'elapsed switches format at a minute');
+  assert.match(appSrc, /\$\{minutes\}m \$\{String\(secs\)\.padStart\(2, '0'\)\}s/, 'elapsed reads Xm YYs at 60s+');
+  assert.match(appSrc, /className="run-strip-jump"/, 'a jump-to-work chevron hints the click');
+  assert.match(runStripCss, /\.run-strip:hover \.run-strip-jump[^{]*\{[^}]*color:\s*var\(--fg\)[^}]*opacity:\s*1/,
+    'the chevron brightens on hover');
+  assert.match(runStripCss, /\.run-strip\.is-waiting\s*\{[^}]*background:\s*var\(--warning-bg\)[^}]*border-color:\s*var\(--warning-border\)/,
+    'waiting gets the warm amber surface + border');
+  assert.match(runStripCss, /\.run-strip\.is-waiting \.run-strip-step\s*\{[^}]*color:\s*var\(--warning\)/,
+    'waiting step text/icon carry the warning color');
+  assert.match(appSrc, /\.work-step\.is-running/, 'click still scrolls to the running work step');
+  assert.match(appSrc, /\.work-run/, 'falling back to the work run when nothing is marked running');
 });
 
 test('the detached turn footer is gone (#174)', () => {

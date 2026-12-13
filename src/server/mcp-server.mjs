@@ -91,7 +91,7 @@ export function createAcpServer({ hub, workspaceStore, eventBus, sseServer, appH
         name: 'acp_delegate',
         title: 'Delegate Task to ACP Agent',
         description:
-          'Send a prompt, review, or edit task to an ACP agent (Claude Code, Codex, OpenCode, Antigravity, etc.) streaming live into the ACP side pane. Each call without sessionId starts a fresh session that appears in the Gemini space of the pane (never in the chat tabs); pass sessionId to continue an earlier delegated session. Inherits the pane defaults unless overridden; overrides never mutate saved pane preferences.',
+          'Send a prompt, review, or edit task to an ACP agent (Claude Code, Codex, OpenCode, Antigravity, etc.) streaming live into the ACP side pane. Each call without sessionId starts a fresh session that appears in the Agents space of the pane (never in the chat tabs); pass sessionId to continue an earlier delegated session. Inherits the pane defaults unless overridden; overrides never mutate saved pane preferences.',
         inputSchema: {
           type: 'object',
           properties: {

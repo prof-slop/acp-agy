@@ -61,7 +61,7 @@ async function mountBar(extra = {}) {
   return { h, calls };
 }
 
-test('TopBar shows a Chats | Gemini switch with count, dot and waiting badge (#179)', async () => {
+test('TopBar shows a Chats | Agents switch with count, dot and waiting badge (#179)', async () => {
   const { h, calls } = await mountBar();
   try {
     const tree = h.render();
@@ -69,7 +69,8 @@ test('TopBar shows a Chats | Gemini switch with count, dot and waiting badge (#1
     assert.ok(sw, 'switch renders');
     const [chats, gemini] = byClass(h, sw, 'space-switch-btn');
     assert.equal(textIn(chats), 'Chats');
-    assert.equal(textIn(gemini), 'Gemini32');
+    assert.equal(textIn(gemini), 'Agents32');
+    assert.equal(gemini.props['aria-label'], 'Agents, 3 agents, 2 waiting for you');
     assert.equal(textIn(byClass(h, gemini, 'space-switch-count')[0]), '3');
     assert.equal(textIn(byClass(h, gemini, 'space-switch-badge')[0]), '2', 'amber badge counts agents waiting on the user');
     assert.ok(byClass(h, gemini, 'gs-dot')[0].props.className.includes('waiting'), 'amber dot while any agent waits');
@@ -162,6 +163,7 @@ test('agent rail: chips with status dots, selected chip shows its title, All ope
     let tree = h.getTree();
     const chips = comp(h, (n) => hasClass(n, 'gs-chip'));
     assert.equal(chips.length, 3);
+    assert.equal(comp(h, (n) => hasClass(n, 'gs-chips'))[0].props['aria-label'], 'Agents');
     assert.match(textIn(chips[1]), /Title g1/, 'chip label is the job title');
     assert.doesNotMatch(textIn(chips[1]), /Codex/, 'chip label no longer repeats the agent name');
     assert.match(textIn(chips[0]), /Title g2/, 'unselected chips show their title too');
@@ -214,6 +216,7 @@ test('agent list header counts agents and running, and Clear done is offered onl
   try {
     const head = comp(h, (n) => n.props?.className === 'gs-list-head')[0];
     assert.match(textIn(head), /3 agents · 1 running/);
+    assert.equal(comp(h, (n) => n.props?.className === 'gs-list')[0].props['aria-label'], 'Agents');
     const clear = comp(h, (n) => n.props?.className === 'gs-clear')[0];
     clear.props.onClick();
     assert.equal(calls.clear, 1);
@@ -317,7 +320,7 @@ const perm = (sessionId) => ({ permissionId: `p-${sessionId}`, sessionId, agentI
 
 function space(app) { return app.getComponentProps('GeminiSpace'); }
 
-test('App: Chats stays the default; the switch summarises Gemini agents and delegations do not steal the pane (#179)', async () => {
+test('App: Chats stays the default; the switch summarises agents and delegations do not steal the pane (#179)', async () => {
   const t = await mountApp({
     sessions: [chat, g1, g2, g3], activeSession: chat,
     backgroundRuns: [run('g1', { step: 'Running npm test' })], pendingPermissions: [perm('g2')],

@@ -907,7 +907,7 @@ async function checkGeminiClose(page, url) {
   await page.setViewportSize({ width: 1800, height: 800 });
   await page.goto(url);
   const frame = await findAppFrame(page);
-  await frame.locator('.space-switch-btn').filter({ hasText: 'Gemini' }).click();
+  await frame.locator('.space-switch-btn').filter({ hasText: 'Agents' }).click();
   for (const theme of ['dark', 'light']) {
     if (await page.locator('html').getAttribute('data-theme') !== theme) await page.click('#theme-toggle');
     for (const width of [360, 420, 560, 1280]) {
@@ -930,7 +930,7 @@ async function checkGeminiClose(page, url) {
   }
   await frame.click('.gs-side .gs-row-close');
   await frame.locator('.gs-empty').waitFor({ timeout: 5000 });
-  log('Gemini close checked in both themes at 360, 420, 560 and 1280px');
+  log('Agents close checked in both themes at 360, 420, 560 and 1280px');
 }
 
 async function main() {

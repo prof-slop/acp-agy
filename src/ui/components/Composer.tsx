@@ -66,6 +66,8 @@ interface ComposerProps {
   widgetContext?: string | null;
   /** #157: dismiss the widget context chip (clears the tab's context slot in App). */
   onClearWidgetContext?: () => void;
+  /** Run-strip crown (App's RunStrip) docked directly above .composer-card inside .composer-wrap, so it shares the card's width/reading column. */
+  runStrip?: React.ReactNode;
 }
 
 const DRAFT_SAVE_DELAY_MS = 400;
@@ -240,6 +242,7 @@ export function Composer({
   onQueueRemove,
   widgetContext = null,
   onClearWidgetContext,
+  runStrip,
 }: ComposerProps) {
   // #99: drafts live per tab so switching tabs never carries half-written text into another agent.
   const draftsRef = useRef<Record<string, ComposerDraft> | null>(null);
@@ -783,6 +786,7 @@ export function Composer({
         </div>
       )}
 
+      {runStrip}
       <div className="composer-card">
         {(attachedFiles.length > 0 || Boolean(widgetContext?.trim())) && (
           <div className="composer-chips">

@@ -104,7 +104,7 @@ export function AgentList({
   const summary = spaceSummary(rows);
   const finished = rows.filter((r) => isFinishedStatus(r.status)).length;
   return (
-    <div className="gs-list" aria-label="Gemini agents">
+    <div className="gs-list" aria-label="Agents">
       <div className="gs-list-head">
         <span>
           {summary.total} {summary.total === 1 ? 'agent' : 'agents'} · {summary.running} running
@@ -140,7 +140,7 @@ export function AgentRail({ rows, agents, selectedId, onSelect, onCloseAgent, li
   return (
     <>
       <div className="gs-rail">
-        <div className="gs-chips" role="tablist" aria-label="Gemini agents">
+        <div className="gs-chips" role="tablist" aria-label="Agents">
           {rows.map((row) => {
             const selected = row.sessionId === selectedId;
             const name = agentName(agents, row.agentId);

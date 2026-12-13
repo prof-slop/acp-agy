@@ -951,13 +951,13 @@ export function TopBar({
               aria-pressed={space === 'gemini'}
               aria-label={
                 geminiSummary.waiting > 0
-                  ? `Gemini, ${geminiSummary.total} agents, ${geminiSummary.waiting} waiting for you`
-                  : `Gemini, ${geminiSummary.total} agents`
+                  ? `Agents, ${geminiSummary.total} agents, ${geminiSummary.waiting} waiting for you`
+                  : `Agents, ${geminiSummary.total} agents`
               }
               onClick={() => switchSpace('gemini')}
             >
               <StatusDot status={summaryStatus(geminiSummary)} />
-              Gemini
+              Agents
               {geminiSummary.total > 0 && <span className="space-switch-count">{geminiSummary.total}</span>}
               {geminiSummary.waiting > 0 && <span className="space-switch-badge">{geminiSummary.waiting}</span>}
             </button>
