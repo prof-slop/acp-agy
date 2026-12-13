@@ -762,6 +762,7 @@ export function TopBar({
   const dedupedChatSessions = matchingChatSessions.filter(
     (s) => !openTabIds.has(s.sessionId) && !chatRunIds.has(s.sessionId),
   );
+  const dedupedAgentSessions = matchingAgentSessions.filter((s) => !agentRunIds.has(s.sessionId));
   const wsState = workspace.pinned ? 'pinned' : workspace.autoSynced ? 'synced' : 'manual';
   const wsStateLabel =
     wsState === 'pinned' ? 'Pinned manually' : wsState === 'synced' ? 'Following Antigravity workspace' : 'Manual workspace';
@@ -1445,6 +1446,7 @@ export function TopBar({
                     e.relatedTarget !== sessionsMenu.triggerRef.current) setOpenMenu(null);
               }}
             >
+              <div className="history-popover-header">
               <input
                 type="search"
                 className="popover-search"
@@ -1509,6 +1511,7 @@ export function TopBar({
                   Agents
                   <span className="history-tab-count">{historyCounts.agents}</span>
                 </button>
+              </div>
               </div>
               {crossHintTarget && (
                 <button
@@ -1655,7 +1658,7 @@ export function TopBar({
                   {matchingAgentSessions.length === 0 ? (
                     <div className="popover-heading">{historyQuery.trim() ? 'No matching agents' : 'No agents yet'}</div>
                   ) : (
-                    matchingAgentSessions.map((s) => renderHistoryRow(s, meaningfulTabTitle(s) || formatTabLabel(s, sessions)))
+                    dedupedAgentSessions.map((s) => renderHistoryRow(s, meaningfulTabTitle(s) || formatTabLabel(s, sessions)))
                   )}
                 </div>
               )}

@@ -195,8 +195,11 @@ test('History Agents view: RunsInbox + agents list, badges, individual two-step 
     const dialog = dialogOf(h, tree);
     const text = h.textOf(dialog);
     assert.match(text, /Agents in repo/);
-    for (const title of ['Gamma agent done', 'Delta agent running', 'Epsilon agent waiting', 'Zeta headless done']) {
+    for (const title of ['Gamma agent done', 'Zeta headless done']) {
       assert.ok(text.includes(title), `${title} lists in the Agents view`);
+    }
+    for (const title of ['Delta agent running', 'Epsilon agent waiting']) {
+      assert.ok(!text.includes(title), `${title} is deduplicated from the bottom Agents list because RunsInbox renders it (#192)`);
     }
     for (const title of ['Alpha chat', 'Beta chat']) {
       assert.ok(!text.includes(title), `${title} stays out of the Agents view`);
@@ -204,16 +207,18 @@ test('History Agents view: RunsInbox + agents list, badges, individual two-step 
     const inbox = inboxOf(h, tree);
     assert.deepEqual(inbox.props.runSets.map((r) => r.batchId), ['batch186abc'], 'Run-Sets surface in the Agents view');
     assert.deepEqual(inbox.props.runs.map((r) => r.sessionId).sort(), ['agent-run', 'agent-wait'], 'live agent runs surface in the Agents view');
+    assert.equal(typeof inbox.props.onDeleteSession, 'function', 'RunsInbox receives onDeleteSession for active standalone runs (#187, #192)');
     const badges = h.findAll(dialog, (n) => String(n.props?.className || '').split(' ').includes('popover-badge-bg')).map((b) => h.textOf(b).trim());
-    assert.equal(badges.filter((b) => b === 'delegated').length, 3, 'delegated badge on each gemini agent row');
+    assert.equal(badges.filter((b) => b === 'delegated').length, 1, 'delegated badge on non-deduped gemini agent row');
     assert.equal(badges.filter((b) => b === 'bg').length, 1, 'bg badge on the headless row');
-    // Individual two-step delete still works for a live agent (#185 invariant).
-    h.findAll(tree, (n) => n.props?.['aria-label'] === 'Delete session Delta agent running')[0].props.onClick();
+    // Individual two-step delete works on the bottom list and RunsInbox handles live run deletion (#185, #187, #192).
+    h.findAll(tree, (n) => n.props?.['aria-label'] === 'Delete session Gamma agent done')[0].props.onClick();
     tree = h.render();
     const confirm = h.findAll(tree, (n) => String(n.props?.className || '').includes('popover-delete-confirm'))[0];
-    assert.ok(confirm, 'two-step delete confirm appears for the live agent');
+    assert.ok(confirm, 'two-step delete confirm appears for the agent row');
     confirm.props.onClick();
-    assert.deepEqual(deleted, ['agent-run']);
+    inbox.props.onDeleteSession('agent-run');
+    assert.deepEqual(deleted, ['agent-done', 'agent-run']);
   } finally { h.cleanup(); }
 });
 

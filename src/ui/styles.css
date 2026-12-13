@@ -411,7 +411,16 @@ button:disabled {
 .popover.left { left: 0; }
 .popover.right { right: 0; }
 .popover-anchor:has(> .history-popover) { position: static; }
-.popover.right.history-popover { right: 10px; }
+.popover.right.history-popover {
+  right: 10px;
+  max-height: min(540px, calc(100vh - 110px));
+}
+.history-popover-header {
+  position: sticky;
+  top: 0;
+  background: var(--bg-2);
+  z-index: 2;
+}
 .popover.up {
   top: auto;
   bottom: calc(100% + 6px);
@@ -2402,7 +2411,7 @@ button:disabled {
   color: var(--fg-2);
 }
 .runs-summary-count.needs_approval.has-items {
-  color: var(--danger);
+  color: var(--warning);
 }
 .runs-empty {
   padding-bottom: 4px;
@@ -2427,7 +2436,7 @@ button:disabled {
   min-width: 0;
 }
 .runs-badge.needs_permission {
-  color: var(--danger);
+  color: var(--warning);
 }
 .runs-dashboard {
   margin: 0 0 5px 8px;
@@ -2475,7 +2484,7 @@ button:disabled {
   color: var(--fg-3);
 }
 .runs-task-status.needs_permission {
-  color: var(--danger);
+  color: var(--warning);
 }
 .runs-branch,
 .runs-task-files {

@@ -179,17 +179,18 @@ test('TopBar History: a live gemini agent keeps an Agents delete row despite its
     const chatsInbox = h.findAll(tree, (n) => n.props && Array.isArray(n.props.runs) && 'expandedId' in n.props && 'workspaceName' in n.props)[0];
     assert.deepEqual(chatsInbox.props.runs.map((r) => r.sessionId), ['c-run'], 'Chats RunsInbox carries only the chat-owned run (#186)');
     assert.ok(!text.includes('Closed running chat'), 'closed running chat stays out of the Sessions list');
-    // Switch to the Agents History tab: the live agent keeps its delete row (#185).
+    // Switch to the Agents History tab: the live agent is owned by RunsInbox (with inline delete) and deduplicated from the bottom list (#187, #192).
     h.findAll(tree, (n) => n.props?.id === 'history-tab-agents')[0].props.onClick();
     tree = h.render();
     const agentsDialog = h.findAll(tree, (n) => n.props?.role === 'dialog' && n.props?.['aria-label'] === 'Sessions')[0];
     text = h.textOf(agentsDialog);
     const agentsAt = text.indexOf('Agents in');
     assert.ok(agentsAt >= 0, 'Agents heading renders in the Agents view (#186)');
-    assert.ok(text.indexOf('Live agent', agentsAt) > agentsAt, 'live gemini agent is listed under Agents (its only History delete path)');
+    assert.equal(text.indexOf('Live agent', agentsAt), -1, 'live gemini agent is deduplicated from the bottom Agents list (#192)');
     assert.ok(!text.includes('My chat'), 'user chats stay out of the Agents view (#186)');
-    const deletes = h.findAll(tree, (n) => n.props?.['aria-label'] === 'Delete session Live agent');
-    assert.equal(deletes.length, 1, 'live gemini agent carries a delete control');
+    const agentsInbox = h.findAll(tree, (n) => n.props && Array.isArray(n.props.runs) && 'expandedId' in n.props && 'workspaceName' in n.props)[0];
+    assert.deepEqual(agentsInbox.props.runs.map((r) => r.sessionId), ['g-live'], 'Agents RunsInbox carries the live gemini agent (#192)');
+    assert.equal(typeof agentsInbox.props.onDeleteSession, 'function', 'Agents RunsInbox provides the delete handler for the live agent (#187, #192)');
   } finally { h.cleanup(); }
 });
 

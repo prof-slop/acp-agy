@@ -224,6 +224,9 @@ export function RunsInbox({
           {needle ? 'No matching runs' : 'No background runs in this workspace yet'}
         </div>
       )}
+      {visibleRunSets.length > 0 && (
+        <div className="popover-heading runs-group-heading">Run-Sets</div>
+      )}
       {visibleRunSets.map((runSet) => {
           const expanded = expandedId === runSet.batchId;
           const groups = groupRunTasks(runSet);
@@ -280,7 +283,7 @@ export function RunsInbox({
               )}
               {expanded && (
                 <div className="runs-dashboard" role="group" aria-label={`Run-Set ${runSet.batchId} tasks`}>
-                  {groups.map((group) => (
+                  {groups.filter((group) => group.tasks.length > 0).map((group) => (
                     <div className="runs-group" key={group.key}>
                       <div className="popover-heading runs-group-heading">
                         {group.label} <span className="runs-group-count">{group.tasks.length}</span>
