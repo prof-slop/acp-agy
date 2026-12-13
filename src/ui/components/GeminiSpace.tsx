@@ -154,15 +154,22 @@ export function AgentList({
     const scroller = list?.parentElement?.classList.contains('gs-side') ? list.parentElement : list;
     scrollSelectedIntoView(scroller, '.gs-row.on', 'y');
   }, [selectedId, rows.findIndex((row) => row.sessionId === selectedId)]);
+  const parts = [`${summary.total} ${summary.total === 1 ? 'agent' : 'agents'}`];
+  if (summary.waiting > 0) parts.push(`${summary.waiting} waiting`);
+  if (summary.running > 0) parts.push(`${summary.running} running`);
   return (
     <div className="gs-list" ref={listRef} aria-label="Agents">
       <div className="gs-list-head">
-        <span>
-          {summary.total} {summary.total === 1 ? 'agent' : 'agents'} · {summary.running} running
-        </span>
+        <span>{parts.join(' · ')}</span>
         {finished > 0 && (
-          <button type="button" className="gs-clear" onClick={onClearDone}>
-            Clear done
+          <button
+            type="button"
+            className="gs-clear"
+            title="Hide finished agents from the Agents space without deleting them from History"
+            aria-label="Hide finished agents from the Agents space without deleting them from History"
+            onClick={onClearDone}
+          >
+            Hide done
           </button>
         )}
       </div>

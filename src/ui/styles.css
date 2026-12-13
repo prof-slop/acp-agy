@@ -2338,6 +2338,13 @@ button:disabled {
   flex: 1 1 0;
   justify-content: center;
 }
+.history-tab-btn.on {
+  background: light-dark(var(--bg), var(--bg-3));
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.16), rgba(255, 255, 255, 0.14));
+  box-shadow: 0 1px 2px light-dark(rgba(0, 0, 0, 0.08), transparent);
+  font-weight: 600;
+  color: var(--fg);
+}
 .history-tab-count {
   color: var(--fg-3);
   font-variant-numeric: tabular-nums;
@@ -3040,7 +3047,14 @@ button:disabled {
   font-weight: 600;
 }
 .gs-row-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
-.gs-row-title, .gs-row-step { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gs-row-title {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+}
+.gs-row-step { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gs-row-step { color: var(--fg-2); }
 .gs-row-step.warn { color: var(--warning); }
 .gs-row-time { flex: 0 0 auto; font-size: 11px; color: var(--fg-3); font-variant-numeric: tabular-nums; }

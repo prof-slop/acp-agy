@@ -215,7 +215,7 @@ test('agent list header counts agents and running, and Clear done is offered onl
   const { h, calls } = await mountSpace({ listOpen: true });
   try {
     const head = comp(h, (n) => n.props?.className === 'gs-list-head')[0];
-    assert.match(textIn(head), /3 agents · 1 running/);
+    assert.match(textIn(head), /3 agents · 1 waiting · 1 running/);
     assert.equal(comp(h, (n) => n.props?.className === 'gs-list')[0].props['aria-label'], 'Agents');
     const clear = comp(h, (n) => n.props?.className === 'gs-clear')[0];
     clear.props.onClick();
