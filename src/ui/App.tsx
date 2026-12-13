@@ -1061,7 +1061,7 @@ export function App() {
     for (const p of pendingPermissions) if (p.sessionId) waiting.add(p.sessionId);
     for (const e of pendingElicitations) if (e.sessionId) waiting.add(e.sessionId);
     const eligible = new Set(
-      finishedAgentSessionIds(sourceSessions.filter((s) => sessionInScope(s, { cwd })), {
+      finishedAgentSessionIds(sourceSessions.filter((s) => sessionInScope(s, { cwd, canonicalCwd: workspace.canonicalCwd })), {
         backgroundRuns: eventStateRef.current?.backgroundRuns ?? backgroundRuns,
         waitingSessionIds: waiting,
         runs: runActivity?.scope === runsScope ? runActivity.data.runs : [],

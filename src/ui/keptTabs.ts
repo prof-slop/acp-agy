@@ -12,7 +12,7 @@ export interface KeptTabs {
   ids: string[];
 }
 
-type ScopeLike = Pick<WorkspaceState, 'cwd'> & { conversationId?: string | null };
+type ScopeLike = Pick<WorkspaceState, 'cwd'> & { canonicalCwd?: string | null; conversationId?: string | null };
 
 export function keptTabScope(workspace: ScopeLike): string {
   return `${workspace.cwd}\n${workspace.conversationId ?? ''}`;
@@ -38,6 +38,11 @@ export function sessionInScope(session: SessionRecord | null | undefined, worksp
   if (!session) return false;
   const root = (value?: string | null) => value?.replace(/[\\/]+$/, '');
   const cwd = root(workspace.cwd);
-  if (root(session.cwd) !== cwd && (!session.worktreeRepoRoot || root(session.worktreeRepoRoot) !== cwd)) return false;
+  const canonicalCwd = root(workspace.canonicalCwd);
+  const matchesCwd = (value?: string | null) => {
+    const r = root(value);
+    return Boolean(r && (r === cwd || (canonicalCwd && r === canonicalCwd)));
+  };
+  if (!matchesCwd(session.cwd) && !matchesCwd(session.worktreeRepoRoot)) return false;
   return !workspace.conversationId || session.conversationId === workspace.conversationId;
 }

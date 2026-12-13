@@ -22,7 +22,7 @@ import { getGitChangeset } from './git-changeset.mjs';
 import { readCodexRateLimits } from './rate-limits.mjs';
 import { buildResumeCommand } from './resume-command.mjs';
 import { cleanAgyConversation as defaultCleanAgyConversation } from './agy-cleanup.mjs';
-import { isSamePath, preserveSessionWorktree, pruneStaleWorktrees, removeSessionWorktree } from './worktrees.mjs';
+import { canonicalPath, isSamePath, preserveSessionWorktree, pruneStaleWorktrees, removeSessionWorktree } from './worktrees.mjs';
 import { presetsForCwd, removePresetForCwd, savePresetForCwd } from './workspace-presets.mjs';
 
 const shellQuote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;
@@ -496,7 +496,7 @@ export function createAcpHub({
           workspacePaths: allowedRoots,
           policy: agentRegistry.classifyMode(mode),
           // #157: gates scoped acp-genui permission auto-approval in ask mode.
-          widgetsEnabled: prefs.widgetsEnabledByCwd?.[path.resolve(cwd)] === true,
+          widgetsEnabled: prefs.widgetsEnabledByCwd?.[canonicalPath(cwd)] === true,
           sessionDeleted: Boolean(turn?.deleting || (localSessionId && !stored)),
           isDelegated: turn?.source === 'gemini',
           onHeadlessPermissionBlocked: (reason) => {
@@ -976,7 +976,7 @@ export function createAcpHub({
     recordWidget: ctx.recordWidget,
     isWidgetSessionAvailable(sessionId) {
       const session = typeof sessionId === 'string' ? sessionStore.get(sessionId) : null;
-      return Boolean(session?.cwd && prefsStore.load().widgetsEnabledByCwd?.[path.resolve(session.cwd)] === true);
+      return Boolean(session?.cwd && prefsStore.load().widgetsEnabledByCwd?.[canonicalPath(session.cwd)] === true);
     },
     getSessionChangeset({ sessionId, cwd, callerConversationId } = {}) {
       const session = sessionId ? sessionStore.get(sessionId) : null;

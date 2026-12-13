@@ -117,7 +117,7 @@ export function reduceEventBatch(state: EventBatchState, batch: EventBatch): Eve
       // #185: an isolated-worktree session of this repo (cwd inside the worktree,
       // repo root recorded) is local too — bootstrap lists it via worktreeRepoRoot,
       // so the live event must not drop it until reload.
-      if (!st.workspace.cwd || sessionInScope(created, { cwd: st.workspace.cwd })) {
+      if (!st.workspace.cwd || sessionInScope(created, { cwd: st.workspace.cwd, canonicalCwd: st.workspace.canonicalCwd })) {
         st.sessions = [created, ...st.sessions.filter((s) => s.sessionId !== created.sessionId)];
         // #179: a delegated (gemini-origin) session never steals the pane; the Gemini space follows it.
         if (

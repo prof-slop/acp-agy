@@ -686,12 +686,13 @@ export function TopBar({
   const historyMatches = (session: SessionRecord, label: string) => {
     return `${label} ${sessionMetaLabel(session, agentNames)}`.toLowerCase().includes(historyQuery.trim().toLowerCase());
   };
+  const historyScope = { cwd: workspace.cwd, canonicalCwd: workspace.canonicalCwd };
   const openHistoryTabs = openMenu === 'sessions'
-    ? visibleTabs.filter((s) => (isDraftSessionId(s.sessionId) || sessionInScope(s, { cwd: workspace.cwd })) &&
+    ? visibleTabs.filter((s) => (isDraftSessionId(s.sessionId) || sessionInScope(s, historyScope)) &&
       historyMatches(s, openTabTitle(s)))
     : [];
   const historySessions = openMenu === 'sessions'
-    ? sessions.filter((s) => sessionInScope(s, { cwd: workspace.cwd }))
+    ? sessions.filter((s) => sessionInScope(s, historyScope))
     : [];
   const sessionsById = new Map(historySessions.map((s) => [s.sessionId, s]));
   const openTabIds = new Set(visibleTabs.map((s) => s.sessionId));

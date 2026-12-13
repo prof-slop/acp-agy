@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough, Readable, Writable } from 'node:stream';
@@ -137,7 +137,7 @@ test('AcpConnection forwards mcpServers on session/new and session/load (default
 });
 
 function makeMockWidgetsEnv({ loadSession = true, failLoadSession = false, agentId = 'mock' } = {}) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-widget-hub-'));
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'acp-widget-hub-')));
   const repo = path.join(dir, 'repo');
   mkdirSync(repo, { recursive: true });
   writeFileSync(
@@ -364,7 +364,7 @@ test('hub.setWorkspaceWidgets without loadSession persists with a notice and doe
 });
 
 test('hub.setWorkspaceWidgets while a turn streams persists without aborting or rebinding', async () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-widget-stream-'));
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'acp-widget-stream-')));
   const repo = path.join(dir, 'repo');
   mkdirSync(repo, { recursive: true });
   writeFileSync(

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -330,6 +330,72 @@ test('#25 Phase 1: startup pruning removes orphaned worktrees while preserving a
     } finally {
       await hub.close();
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#189: canonicalizes symlinked workspace and worktree paths so worktree sessions stay in UI scope', async () => {
+  const { createWorkspaceStore, createSessionStore, createPrefsStore } = await import('../src/server/stores.mjs');
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'acp-symlink-ws-')));
+  const realRepo = path.join(dir, 'real-repo');
+  const linkRepo = path.join(dir, 'link-repo');
+  mkdirSync(realRepo, { recursive: true });
+  symlinkSync(realRepo, linkRepo);
+
+  try {
+    const prefsStore = createPrefsStore(path.join(dir, 'prefs.json'));
+    const wsStore = createWorkspaceStore(dir, prefsStore, { fallbackCwd: linkRepo });
+    wsStore.setManualPin(linkRepo);
+    const ws = wsStore.getActiveState();
+    assert.equal(ws.canonicalCwd, realRepo, 'workspace.canonicalCwd should be canonicalized');
+
+    const sessionStore = createSessionStore(path.join(dir, 'sessions.json'));
+    const wtSession = sessionStore.create({
+      agentId: 'claude',
+      cwd: path.join(dir, 'worktrees', 'sess_wt1'),
+      worktreePath: path.join(dir, 'worktrees', 'sess_wt1'),
+      worktreeRepoRoot: realRepo,
+      title: 'Symlink worktree task',
+      origin: 'gemini',
+    });
+    assert.equal(wtSession.worktreeRepoRoot, ws.canonicalCwd, 'worktreeRepoRoot and workspace.canonicalCwd should match canonically');
+
+    // Verify UI scope matching and session/created reducer keep the worktree session in state
+    // so Agents space, TopBar, and permission cards resolve the session title instead of raw sessionId.
+    const { build } = await import('esbuild');
+    const out = await build({
+      stdin: {
+        contents: `
+          export { sessionInScope } from './keptTabs.ts';
+          export { reduceEventBatch } from './sessionEventReducer.ts';
+        `,
+        resolveDir: path.resolve('src/ui'),
+        loader: 'ts',
+      },
+      bundle: true,
+      format: 'esm',
+      platform: 'node',
+      write: false,
+    });
+    const uiMod = await import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
+    assert.equal(uiMod.sessionInScope(wtSession, { cwd: ws.cwd, canonicalCwd: ws.canonicalCwd }), true);
+    const reduced = uiMod.reduceEventBatch(
+      {
+        workspace: { cwd: ws.cwd, canonicalCwd: ws.canonicalCwd, workspacePaths: [ws.cwd], conversationId: null, pinned: true, autoSynced: false, hookCwd: null, recentWorkspaces: [], updatedAt: null },
+        sessions: [],
+        activeSession: null,
+        transcript: [],
+        backgroundRuns: [],
+        pendingPermissions: [],
+        pendingElicitations: [],
+        tabAttention: {},
+        queues: {},
+        queueItems: {},
+      },
+      { events: [{ type: 'session/created', payload: { session: wtSession } }] },
+    );
+    assert.equal(reduced.state.sessions.find((s) => s.sessionId === wtSession.sessionId)?.title, 'Symlink worktree task');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

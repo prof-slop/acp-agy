@@ -50,6 +50,7 @@ export interface AgentDescriptor {
 
 export interface WorkspaceState {
   cwd: string;
+  canonicalCwd?: string | null;
   workspacePaths: string[];
   conversationId: string | null;
   pinned: boolean;

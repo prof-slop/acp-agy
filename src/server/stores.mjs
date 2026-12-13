@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { isEphemeralWorktreePath } from './ephemeral-workspace.mjs';
-import { isSamePath } from './worktrees.mjs';
+import { canonicalPath, isSamePath } from './worktrees.mjs';
 import { sanitizeRateLimits } from './rate-limits.mjs';
 import { readPendingHeadlessDrops, removeHeadlessDropsForSession } from './headless-runs.mjs';
 import { normalizePresetsByCwd } from './workspace-presets.mjs';
@@ -355,6 +355,7 @@ export function createWorkspaceStore(
       cachedHook = cwd || recentWorkspaces.length > 0 || Object.keys(conversations).length > 0
         ? {
             cwd,
+            canonicalCwd: cwd ? canonicalPath(cwd) : null,
             workspacePaths: workspacePaths.length > 0 || !cwd ? workspacePaths : [cwd],
             conversationId: cwd ? normalizeNonEmpty(parsed.conversationId) : null,
             updatedAt: cwd && typeof parsed.updatedAt === 'number' ? parsed.updatedAt : null,
@@ -434,6 +435,7 @@ export function createWorkspaceStore(
     }
     return {
       cwd,
+      canonicalCwd: cwd ? canonicalPath(cwd) : null,
       workspacePaths,
       conversationId: override ? null : conversationId,
       pinned: Boolean(override?.pinned),
@@ -464,6 +466,7 @@ export function createWorkspaceStore(
           : [cwd];
     return {
       cwd,
+      canonicalCwd: cwd ? canonicalPath(cwd) : null,
       workspacePaths,
       conversationId: pinned || temporary ? null : (hook?.conversationId || null),
       pinned,

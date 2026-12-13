@@ -3,6 +3,7 @@
 // application #68), agent capability resolution, session CRUD, and
 // acp_session_configure-style preference/model/effort/mode updates.
 import path from 'node:path';
+import { canonicalPath } from './worktrees.mjs';
 import { fileURLToPath } from 'node:url';
 import { applyEffortToSession, extractEffortOption, normalizeModelSelection } from './acp-connection.mjs';
 
@@ -43,7 +44,7 @@ export function createSessionConfig(ctx) {
 
   function isWidgetsEnabledForCwd(cwd) {
     if (!cwd) return false;
-    return prefsStore.load().widgetsEnabledByCwd?.[path.resolve(cwd)] === true;
+    return prefsStore.load().widgetsEnabledByCwd?.[canonicalPath(cwd)] === true;
   }
 
   // #157: build the stdio `acp-genui` MCP server entry for a session. Only
@@ -876,7 +877,7 @@ export function createSessionConfig(ctx) {
     const explicitSession = hasExplicitSessionId ? sessionStore.get(sessionId) : null;
     const rawCwd =
       (typeof cwd === 'string' && cwd.trim() ? cwd.trim() : null) || explicitSession?.cwd || ws.cwd;
-    const resolvedCwd = path.resolve(rawCwd);
+    const resolvedCwd = canonicalPath(rawCwd);
     const nextEnabled = Boolean(enabled);
 
     const nextWidgets = { ...(prefsStore.load().widgetsEnabledByCwd || {}) };
