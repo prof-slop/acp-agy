@@ -13,6 +13,8 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 
 ### Added
 
+- History now offers inline deletion for Run-Sets and standalone runs. Run-Set deletion cancels pending work, removes child sessions, and preserves Git worktrees and branches. **Clear finished** includes eligible Run-Sets and standalone agents and rechecks eligibility at confirmation. [#187](https://github.com/prof-slop/acp-agy/issues/187)
+
 - [#182](https://github.com/prof-slop/acp-agy/issues/182) added compact delegation summaries, lean agent discovery, permission-aware waiting and the `acp-delegate` skill.
 - [#183](https://github.com/prof-slop/acp-agy/issues/183) added local verification, same-session retries, shared worktree dependencies and optional headless telemetry. Queued turns retain checks and journal summaries include retry counts and Git cleanliness.
 - [#184](https://github.com/prof-slop/acp-agy/issues/184) added `acp-pane`, `acp-pipeline` and `acp-integrate`. Pane delegation uses a dedicated loopback credential. Integration filters failed checks and uses Git to remove clean worktrees.
