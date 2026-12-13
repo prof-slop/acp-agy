@@ -15,6 +15,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 
 ### Added
 
+- Added a GitHub Actions CI workflow (`.github/workflows/ci.yml`) running `npm ci`, `npm run build`, `npx tsc --noEmit`, and `npm test` on Node 22 for pushes to `main` and pull requests. [#194](https://github.com/prof-slop/acp-agy/issues/194) (`c33f577`)
 - History now offers inline deletion for Run-Sets and standalone runs. Run-Set deletion cancels pending work, removes child sessions, and preserves Git worktrees and branches. **Clear finished** includes eligible Run-Sets and standalone agents and rechecks eligibility at confirmation. [#187](https://github.com/prof-slop/acp-agy/issues/187)
 
 - [#182](https://github.com/prof-slop/acp-agy/issues/182) added compact delegation summaries, lean agent discovery, permission-aware waiting and the `acp-delegate` skill.
