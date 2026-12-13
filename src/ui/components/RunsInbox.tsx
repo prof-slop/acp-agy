@@ -5,6 +5,7 @@ import {
   RUN_BUCKET_LABELS,
   RUN_BUCKET_ORDER,
   runSetFileSummary,
+  runSetHasFailedVerification,
   runSetMatchesQuery,
   runSetProgress,
   runSetStatusLabel,
@@ -227,6 +228,10 @@ export function RunsInbox({
           const expanded = expandedId === runSet.batchId;
           const groups = groupRunTasks(runSet);
           const statusLabel = runSetStatusLabel(runSet);
+          const badgeStatus =
+            runSet.status === 'completed' && runSetHasFailedVerification(runSet)
+              ? 'error'
+              : (runSet.status || 'unknown');
           const confirmingDelete = confirmDelete?.kind === 'runset' && confirmDelete.id === runSet.batchId;
           return (
             <div key={runSet.batchId} className={`runs-set${expanded ? ' expanded' : ''}`}>
@@ -243,11 +248,11 @@ export function RunsInbox({
                     onClick={() => onToggle(runSet.batchId)}
                   >
                     <span className="popover-item-main">
-                      <span className={`dot ${runSet.status || 'unknown'}`} />
+                      <span className={`dot ${badgeStatus}`} />
                       <span className="popover-item-text">
                         <span className="popover-item-title-row">
                           <span className="popover-item-title">Run-Set {runSet.batchId.slice(0, 6)}</span>
-                          <span className={`popover-badge-bg runs-badge ${runSet.status || 'unknown'}`}>{statusLabel}</span>
+                          <span className={`popover-badge-bg runs-badge ${badgeStatus}`}>{statusLabel}</span>
                         </span>
                         <span className="popover-item-detail">
                           {runSetProgress(runSet)} completed · {runSetFileSummary(runSet)}

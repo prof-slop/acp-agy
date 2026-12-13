@@ -91,11 +91,17 @@ export function taskStatusLabel(task: Pick<RunSetTask, 'status' | 'pendingPermis
   return status ? status.replace(/_/g, ' ') : 'Unknown';
 }
 
+export function runSetHasFailedVerification(runSet: Pick<RunSetSummary, 'tasks'> | null | undefined): boolean {
+  return (runSet?.tasks || []).some((task) => verificationTone(task?.verification) === 'failed');
+}
+
 export function runSetStatusLabel(runSet: Pick<RunSetSummary, 'status' | 'tasks'>): string {
   const status = String(runSet.status || '').toLowerCase();
   if (status === 'needs_permission') return 'Needs approval';
   if (status === 'running') return 'Running';
-  if (status === 'completed') return 'Finished';
+  if (status === 'completed') {
+    return runSetHasFailedVerification(runSet) ? 'Verification failed' : 'Finished';
+  }
   if (status === 'partial_error') return 'Partly failed';
   if (status === 'error') return 'Failed';
   if (status === 'server_exited') return 'Interrupted';
@@ -145,17 +151,32 @@ export function runTaskFiles(task: Pick<RunSetTask, 'summary'> | null | undefine
   };
 }
 
+function normalizeVerification(verification: (RunSetVerification & { passed?: boolean }) | null | undefined): RunSetVerification | null | undefined {
+  if (!verification || typeof verification !== 'object') return verification;
+  if (typeof verification.reported === 'boolean') return verification;
+  if (typeof verification.passed === 'boolean') {
+    return {
+      ...verification,
+      reported: true,
+      status: verification.passed ? 'passed' : 'failed',
+      command: verification.command || null,
+    };
+  }
+  return verification;
+}
+
 function verificationTone(verification: RunSetVerification | null | undefined): string {
-  if (!verification?.reported) return 'unreported';
-  if (verification.status === 'failed') return 'failed';
-  if (verification.status === 'running') return 'running';
-  if (verification.status === 'passed') return 'passed';
+  const v = normalizeVerification(verification);
+  if (!v?.reported) return 'unreported';
+  if (v.status === 'failed') return 'failed';
+  if (v.status === 'running') return 'running';
+  if (v.status === 'passed') return 'passed';
   return 'unknown';
 }
 
 /** Human label for recorded evidence; never claims a pass when nothing was reported. */
 export function verificationLabel(task: Pick<RunSetTask, 'verification'> | null | undefined): string {
-  const verification = task?.verification;
+  const verification = normalizeVerification(task?.verification);
   if (!verification?.reported) return 'Verification not reported';
   const command = verification.command || 'test command';
   if (verification.status === 'failed') return `${command} · failed`;

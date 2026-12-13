@@ -42,6 +42,20 @@ export function isVerificationCommand(text) {
   return VERIFICATION_COMMAND_RE.test(String(text || ''));
 }
 
+function normalizeVerification(v) {
+  if (!v || typeof v !== 'object') return null;
+  if (typeof v.reported === 'boolean') return v;
+  if (typeof v.passed === 'boolean') {
+    return {
+      ...v,
+      reported: true,
+      status: v.passed ? 'passed' : 'failed',
+      command: v.command || null,
+    };
+  }
+  return v;
+}
+
 function verificationStatus(item) {
   const value = String(item.status || '').toLowerCase();
   if (value === 'failed' || value === 'error') return 'failed';
@@ -262,7 +276,7 @@ export function createRunSets(ctx) {
     if (result?.modelWarning) task.modelWarning = result.modelWarning;
     if (result?.effortWarning) task.effortWarning = result.effortWarning;
     task.summary = result?.summary || null;
-    if (result?.verification) task.verification = result.verification;
+    if (result?.verification) task.verification = normalizeVerification(result.verification);
     if (result?.verificationWarning) task.verificationWarning = result.verificationWarning;
     task.error = result?.error || null;
     task.pendingPermission =
@@ -308,7 +322,7 @@ export function createRunSets(ctx) {
       task.worktreePath = res.worktreePath || null;
       task.model = res.model ?? task.model;
       task.effort = res.effort ?? task.effort;
-      if (res.verification) task.verification = res.verification;
+      if (res.verification) task.verification = normalizeVerification(res.verification);
       if (res.verificationWarning) task.verificationWarning = res.verificationWarning;
 
       const liveTurn = task.sessionId ? activeTurns.get(task.sessionId) : null;
@@ -659,7 +673,7 @@ export function createRunSets(ctx) {
         callerConversationId: batchConversationId(batch),
         tasks: (snapshot.tasks || []).map((task) => ({
           ...task,
-          verification: task.verification || taskVerification(task),
+          verification: normalizeVerification(task.verification) || taskVerification(task),
         })),
       }));
 

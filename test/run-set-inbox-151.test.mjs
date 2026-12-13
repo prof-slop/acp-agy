@@ -432,3 +432,23 @@ test('standalone runs for open sessions dedupe against Open tabs, keeping Needs 
   );
   assert.deepEqual(helpers.dedupeRunsForOpenTabs(null, open), []);
 });
+
+test('Run-Set normalizes raw verifyCmd { passed, command } verification payloads (#190)', async () => {
+  const helpers = await loadRunSetHelpers();
+  const passTask = { status: 'completed', verification: { passed: true, command: 'npm test', attempts: 1 } };
+  const failTask = { status: 'error', verification: { passed: false, command: 'npm run lint', attempts: 2 } };
+  assert.equal(helpers.verificationLabel(passTask), 'npm test · passed');
+  assert.equal(helpers.verificationClassName(passTask), 'runs-verification passed');
+  assert.equal(helpers.verificationLabel(failTask), 'npm run lint · failed');
+  assert.equal(helpers.verificationClassName(failTask), 'runs-verification failed');
+  assert.equal(
+    helpers.runSetStatusLabel({ status: 'completed', tasks: [passTask, failTask] }),
+    'Verification failed',
+    'collapsed Run-Set row surfaces failed verification instead of neutral Finished',
+  );
+  assert.equal(
+    helpers.runSetStatusLabel({ status: 'completed', tasks: [passTask] }),
+    'Finished',
+    'collapsed Run-Set row shows Finished when verification passed',
+  );
+});
