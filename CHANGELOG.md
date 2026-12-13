@@ -28,6 +28,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 
 ### Fixed
 
+- Canonicalized symlinked workspace paths (`workspace.canonicalCwd`) and `widgetsEnabledByCwd` keys so worktree Run-Set sessions stay in scope across `sessionInScope`, live `session/created` events, History, Agents space, TopBar badges, and cross-session permission card titles (`From <title>` instead of raw session IDs). [#189](https://github.com/prof-slop/acp-agy/issues/189) (`55c5c2c`)
 - Relative `fs_read_text_file` and `fs_write_text_file` paths now resolve against the session's `cwd` (such as an isolated worktree or workspace root) instead of the server's `process.cwd()`, eliminating false outside-workspace write prompts while still requiring approval for path traversals escaping the allowed roots. [#188](https://github.com/prof-slop/acp-agy/issues/188) (`144c24f`)
 
 - [#185](https://github.com/prof-slop/acp-agy/issues/185) fixed stale Agents tabs, badges and turn outcomes after reconnects and deletions. Hidden agents return after fast follow-ups, worktree agents appear in their project, and keyboard navigation keeps the selected chip or row in view.
