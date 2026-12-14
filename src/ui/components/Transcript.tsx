@@ -1,7 +1,7 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { StarterChip } from '../starterChips';
 import { friendlyTurnError } from '../agentErrors';
-import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
+import { isKatexLoaded, parseDiffLines, renderSafeMarkdownCached, subscribeKatex } from '../markdown';
 import { useThrottledWhile } from '../streamThrottle';
 import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS, moreLines } from '../truncate';
 import { clampToolTitle, toolDisplayTitle, formatTimeAgo, formatToolDuration, isToolRunning, liveTailLines, liveTurnAttribution, normalizeToolKind, sessionMetaLabel, splitToolTitle, toolGroupSummary, thoughtPreview, briefThoughtText, toolKindGlyph, turnAttribution } from '../toolFormat';
@@ -734,9 +734,17 @@ const AssistantRow = memo(function AssistantRow({
   // the final text renders immediately (and cached) once streaming ends.
   const streaming = Boolean(item.streaming);
   const renderText = useThrottledWhile(item.text || '', streaming);
+  // #202: KaTeX loads lazily; re-render once it is ready so math placeholders get typeset.
+  const [katexReady, setKatexReady] = useState(isKatexLoaded);
+  useEffect(() => {
+    if (katexReady) return undefined;
+    const unsubscribe = subscribeKatex(() => setKatexReady(true));
+    if (isKatexLoaded()) setKatexReady(true);
+    return unsubscribe;
+  }, [katexReady]);
   const html = useMemo(
     () => renderSafeMarkdownCached(renderText, { cache: !streaming }),
-    [renderText, streaming],
+    [renderText, streaming, katexReady],
   );
 
   const proseRef = useRef<HTMLDivElement>(null);

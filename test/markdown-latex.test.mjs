@@ -22,7 +22,10 @@ async function loadMarkdown() {
     platform: 'node',
     write: false,
   });
-  return import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
+  const mod = await import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
+  // #202: KaTeX loads lazily on first math; these tests check the typeset output.
+  await mod.loadKatex();
+  return mod;
 }
 
 /**

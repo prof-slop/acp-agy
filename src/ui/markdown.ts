@@ -1,5 +1,5 @@
 import { Marked, Renderer } from 'marked';
-import katex from 'katex';
+import type KatexModule from 'katex';
 
 function escapeHtml(text: string): string {
   return text
@@ -31,8 +31,62 @@ const KATEX_OPTIONS = {
   trust: false,
 } as const;
 
+/* #202: KaTeX is ~1/3 of the UI bundle but most transcripts never show math,
+ * so it is loaded with a dynamic import on the first math token. The build has
+ * no code splitting, so esbuild keeps KaTeX inside the single app.html behind a
+ * lazy initializer: its module body only runs when `loadKatex()` is called.
+ * Until then math renders as an escaped placeholder, renders that contain one
+ * are not cached, and subscribers re-render once KaTeX is ready. */
+let katexRef: typeof KatexModule | null = null;
+let katexPromise: Promise<void> | null = null;
+const katexListeners = new Set<() => void>();
+/** Set while a render emitted a math placeholder (that HTML must not be cached). */
+let renderedMathPlaceholder = false;
+
+export function isKatexLoaded(): boolean {
+  return katexRef !== null;
+}
+
+/** Subscribe to the one-time "KaTeX is ready" signal (useSyncExternalStore-compatible). */
+export function subscribeKatex(listener: () => void): () => void {
+  katexListeners.add(listener);
+  return () => {
+    katexListeners.delete(listener);
+  };
+}
+
+/** Load and evaluate KaTeX once; resolves when math can be typeset. */
+export function loadKatex(): Promise<void> {
+  if (!katexPromise) {
+    katexPromise = import('katex').then(
+      (mod) => {
+        katexRef = ((mod as { default?: typeof KatexModule }).default ?? mod) as typeof KatexModule;
+        for (const listener of Array.from(katexListeners)) {
+          try {
+            listener();
+          } catch {
+            // A failing subscriber must not block the others.
+          }
+        }
+      },
+      (err) => {
+        // Allow a later math token to retry the load.
+        katexPromise = null;
+        throw err;
+      },
+    );
+  }
+  return katexPromise;
+}
+
 /** Render one expression with KaTeX; never throws. */
 function renderMath(expression: string, displayMode: boolean): string {
+  const katex = katexRef;
+  if (!katex) {
+    renderedMathPlaceholder = true;
+    loadKatex().catch(() => {});
+    return `<span class="math-pending">${escapeHtml(expression)}</span>`;
+  }
   try {
     return katex.renderToString(expression, { ...KATEX_OPTIONS, displayMode });
   } catch {
@@ -450,7 +504,10 @@ export function renderSafeMarkdownCached(markdown: string, { cache = true }: { c
     markdownCache.set(markdown, hit);
     return hit;
   }
+  renderedMathPlaceholder = false;
   const html = renderSafeMarkdown(markdown);
+  // #202: a placeholder render is temporary; re-render once KaTeX is ready.
+  if (renderedMathPlaceholder) return html;
   markdownCache.set(markdown, html);
   if (markdownCache.size > MARKDOWN_CACHE_MAX) {
     const oldest = markdownCache.keys().next().value;

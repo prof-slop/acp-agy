@@ -36,7 +36,9 @@ const countingStubs = {
       contents:
         a.path === 'markdown'
           ? `export const parseDiffLines = () => { globalThis.__toolWork.push('parse'); return []; };
-             export const renderSafeMarkdownCached = () => '';`
+             export const renderSafeMarkdownCached = () => '';
+             export const isKatexLoaded = () => true;
+             export const subscribeKatex = () => () => {};`
           : `export const MAX_DIFF_LINES = 200; export const MAX_OUTPUT_CHARS = 20000;
              export const moreLines = () => '';
              export const capLines = () => { globalThis.__toolWork.push('capLines'); return { shown: [], hidden: 0 }; };
