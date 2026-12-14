@@ -394,7 +394,8 @@ export function createTurnStream({
           kind: 'plan',
           entries,
         },
-        { touchIndex: false },
+        // #201: plans re-send the whole checklist on every step; the debounced flush persists it.
+        { flush: false, touchIndex: false },
       );
       if (isBackground) scheduleBackgroundFinalize(localSessionId);
       return;
@@ -464,7 +465,7 @@ export function createTurnStream({
     } else if (kind === 'agent_message_chunk') {
       const delta = update.content?.type === 'text' ? String(update.content.text || '') : '';
       if (delta) {
-        closeOpenThought(stream, { flush: true, touchIndex: false });
+        closeOpenThought(stream, { flush: false, touchIndex: false });
         if (!stream.currentAssistantId) {
           stream.currentAssistantId = `asst_${stream.idPrefix}_${stream.seq++}`;
           stream.currentAssistantText = '';
@@ -568,7 +569,11 @@ export function createTurnStream({
         }
       }
       stream.tools.set(toolCallId, existing);
-      updateTranscriptItem(localSessionId, { ...existing }, { touchIndex: false });
+      // #201: only a terminal tool state is written synchronously; in-progress updates
+      // (status ticks, streamed output) ride the debounced flush instead of rewriting
+      // the whole transcript on every event.
+      const isTerminal = existing.status === 'completed' || existing.status === 'failed';
+      updateTranscriptItem(localSessionId, { ...existing }, { flush: isTerminal, touchIndex: false });
       stream.notifyProgress?.(`${existing.title} (${existing.status})`);
       if (!isBackground) {
         stepReporter.set(stream, describeToolStep(existing, sessionStore.get(localSessionId)?.cwd));

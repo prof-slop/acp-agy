@@ -116,10 +116,10 @@ function normalizeNonEmpty(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
-function writeJsonAtomic(filePath, data) {
+function writeJsonAtomic(filePath, data, { compact = false } = {}) {
   mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+  writeFileSync(tmp, compact ? JSON.stringify(data) : JSON.stringify(data, null, 2), 'utf8');
   renameSync(tmp, filePath);
 }
 
@@ -759,7 +759,7 @@ export function createSessionStore(dataDir, { flushDelayMs = 250, onDiskRead } =
       sessionId,
       updatedAt: Date.now(),
       items: transcriptCache.get(sessionId),
-    });
+    }, { compact: true }); // #201: transcripts are large and rewritten often; skip indentation.
   }
 
   function flushAll() {
