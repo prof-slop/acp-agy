@@ -7,6 +7,7 @@ All notable fixes, improvements, and behavior changes in `acp-agy` are documente
 ### Performance
 
 - Tool-call progress no longer rewrites the whole transcript file on every update: in-progress tool calls, plan snapshots and the thought closed when a reply starts now use the debounced 250ms save, while a tool reaching `completed`/`failed` and turn end still save immediately. Transcripts are now written as compact JSON (about 35% faster to write); `sessions.json`, prefs and drafts stay pretty-printed. [#201](https://github.com/prof-slop/acp-agy/issues/201) (`3bb7af9`)
+- A streaming reply now re-renders its markdown at most once every 100ms instead of on every ~40ms delta batch, so long replies stay smooth; the final text still renders immediately when streaming ends. [#200](https://github.com/prof-slop/acp-agy/issues/200) (`563b4ea`)
 
 ### Fixed
 
