@@ -113,7 +113,10 @@ test('memoized transcript rows and cached markdown helper (#12)', async () => {
     assert.match(html, /partial/);
   }
   assert.equal(mod.markdownCacheSize(), before, 'uncached renders must not grow the cache');
-  assert.match(src, /renderSafeMarkdownCached\(item\.text \|\| '', \{ cache: !item\.streaming \}\)/);
+  // #200: streaming text is throttled before rendering; partials still skip the cache.
+  assert.match(src, /const streaming = Boolean\(item\.streaming\)/);
+  assert.match(src, /useThrottledWhile\(item\.text \|\| '', streaming\)/);
+  assert.match(src, /renderSafeMarkdownCached\(renderText, \{ cache: !streaming \}\)/);
 });
 
 test('Transcript tracks stickiness via onScroll, scrolls via requestAnimationFrame, and shows Jump to latest pill (#17)', () => {

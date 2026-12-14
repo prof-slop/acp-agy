@@ -2,6 +2,7 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from '
 import type { StarterChip } from '../starterChips';
 import { friendlyTurnError } from '../agentErrors';
 import { parseDiffLines, renderSafeMarkdownCached } from '../markdown';
+import { useThrottledWhile } from '../streamThrottle';
 import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS, moreLines } from '../truncate';
 import { clampToolTitle, toolDisplayTitle, formatTimeAgo, formatToolDuration, isToolRunning, liveTailLines, liveTurnAttribution, normalizeToolKind, sessionMetaLabel, splitToolTitle, toolGroupSummary, thoughtPreview, briefThoughtText, toolKindGlyph, turnAttribution } from '../toolFormat';
 import type { AgentModel, GitChangeset, PlanEntry, SessionRecord, TranscriptItem } from '../types';
@@ -729,9 +730,13 @@ const AssistantRow = memo(function AssistantRow({
   onOpenLink: (url: string) => void;
   onOpenFileLink: (filePath: string) => void;
 }) {
+  // #200: while streaming, re-parse the markdown at most once per throttle window;
+  // the final text renders immediately (and cached) once streaming ends.
+  const streaming = Boolean(item.streaming);
+  const renderText = useThrottledWhile(item.text || '', streaming);
   const html = useMemo(
-    () => renderSafeMarkdownCached(item.text || '', { cache: !item.streaming }),
-    [item.text, item.streaming],
+    () => renderSafeMarkdownCached(renderText, { cache: !streaming }),
+    [renderText, streaming],
   );
 
   const proseRef = useRef<HTMLDivElement>(null);
