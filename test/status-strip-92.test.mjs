@@ -48,7 +48,7 @@ async function loadStatusStrip() {
             `,
           };
         }
-        return { loader: 'js', contents: `export default {};` };
+        return { loader: 'js', contents: 'export default {}; export const memo = (fn) => fn;' };
       });
     },
   };

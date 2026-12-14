@@ -7,6 +7,7 @@ import { capLines, capText, MAX_DIFF_LINES, MAX_OUTPUT_CHARS, moreLines } from '
 import { clampToolTitle, toolDisplayTitle, formatTimeAgo, formatToolDuration, isToolRunning, liveTailLines, liveTurnAttribution, normalizeToolKind, sessionMetaLabel, splitToolTitle, toolGroupSummary, thoughtPreview, briefThoughtText, toolKindGlyph, turnAttribution } from '../toolFormat';
 import type { AgentModel, GitChangeset, PlanEntry, SessionRecord, TranscriptItem } from '../types';
 import { WidgetRow, type WidgetSseConfig } from './WidgetRow';
+import { sameElements } from '../stableState';
 
 interface TranscriptProps {
   items: TranscriptItem[];
@@ -308,17 +309,29 @@ const ToolRow = memo(function ToolRow({
   </>;
 });
 
+type ToolGroupBlockProps = {
+  items: TranscriptItem[];
+  workspaceCwd?: string | null;
+  canOpenFiles: boolean;
+  onOpenFile: (filePath: string) => void;
+};
+
+/** #199: groupItems() rebuilds each group's array every render; compare the tool items themselves. */
+function toolGroupPropsEqual(prev: ToolGroupBlockProps, next: ToolGroupBlockProps): boolean {
+  return (
+    sameElements(prev.items, next.items) &&
+    prev.workspaceCwd === next.workspaceCwd &&
+    prev.canOpenFiles === next.canOpenFiles &&
+    prev.onOpenFile === next.onOpenFile
+  );
+}
+
 export const ToolGroupBlock = memo(function ToolGroupBlock({
   items,
   workspaceCwd,
   canOpenFiles,
   onOpenFile,
-}: {
-  items: TranscriptItem[];
-  workspaceCwd?: string | null;
-  canOpenFiles: boolean;
-  onOpenFile: (filePath: string) => void;
-}) {
+}: ToolGroupBlockProps) {
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const [openedWhileRunning, setOpenedWhileRunning] = useState(false);
   const hasFailed = items.some((t) => t.status === 'failed');
@@ -374,7 +387,7 @@ export const ToolGroupBlock = memo(function ToolGroupBlock({
       )}
     </div>
   );
-});
+}, toolGroupPropsEqual);
 
 const UserRow = memo(function UserRow({ item, onCopyText }: { item: TranscriptItem; onCopyText: (text: string) => void }) {
   // #147: "time since prompt" is only seen on hover, so refresh it then instead of ticking a timer per row.

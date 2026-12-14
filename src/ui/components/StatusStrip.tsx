@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { memo } from 'react';
 
 interface StatusStripProps {
   deferredWorkspaceCwd: string | null;
@@ -43,7 +43,7 @@ export function normalizeCwd(p: string | null | undefined): string {
  * Workspace banners only. #179: Gemini-delegated runs no longer raise a banner here; they
  * show up live in the Gemini space (top-bar switch, agent rail and list).
  */
-export function StatusStrip({
+export const StatusStrip = memo(function StatusStrip({
   deferredWorkspaceCwd,
   workspaceCwd,
   pinned = false,
@@ -82,4 +82,4 @@ export function StatusStrip({
       )}
     </>
   );
-}
+});

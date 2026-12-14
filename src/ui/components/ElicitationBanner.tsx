@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { memo, useState } from 'react';
 import type {
   AgentDescriptor,
   ElicitationContentValue,
@@ -108,7 +108,7 @@ interface ElicitationBannerProps {
   onJumpToSession: (sessionId: string) => void;
 }
 
-export function ElicitationBanner({
+export const ElicitationBanner = memo(function ElicitationBanner({
   elicitations,
   activeSessionId,
   sessions,
@@ -135,7 +135,7 @@ export function ElicitationBanner({
       ))}
     </section>
   );
-}
+});
 
 function ElicitationCard({
   elicitation,

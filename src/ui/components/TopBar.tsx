@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { memo, useEffect, useRef, useState } from 'react';
 import { useMenuKeyboard } from '../hooks/useMenuKeyboard';
 import { isDraftSessionId } from '../draftTab';
 import { sessionMetaLabel } from '../toolFormat';
@@ -501,7 +501,7 @@ export function formatTabLabel(
   return occurrence > 1 ? `${base} · ${occurrence}` : base;
 }
 
-export function TopBar({
+export const TopBar = memo(function TopBar({
   sessions,
   activeSession,
   workspace,
@@ -1874,4 +1874,4 @@ export function TopBar({
 
     </header>
   );
-}
+});

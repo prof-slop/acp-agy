@@ -78,7 +78,9 @@ test('run strip is a crown docked onto the composer card (#174 redesign)', () =>
   // Docked, not floating: Composer renders the strip inside .composer-wrap
   // directly above .composer-card, so `.composer-wrap > *` sizing aligns the
   // crown with the card (reading column / narrow pane) with no pill gap.
-  assert.match(appSrc, /runStrip=\{status && activeRun \? <RunStrip/,
+  // #199: the strip element is memoized so Composer can skip streamed batches.
+  assert.match(appSrc, /showRunStrip = Boolean\(status && activeRun\)[\s\S]*?showRunStrip\s*\?\s*<RunStrip/);
+  assert.match(appSrc, /runStrip=\{runStrip\}/,
     'App hands the strip to Composer instead of rendering it standalone above it');
   assert.match(composerSrc, /\{runStrip\}\s*<div className="composer-card">/,
     'Composer renders the crown immediately above the card');

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { memo } from 'react';
 import type { AgentDescriptor, PendingPermission, PermissionOption, SessionRecord } from '../types';
 
 interface PermissionBannerProps {
@@ -78,7 +78,7 @@ export function allowAlwaysHint(
   return `“Allow always” is remembered by ${agentName} for ${phrase} like this one. ${agentName} decides its exact scope.`;
 }
 
-export function PermissionBanner({
+export const PermissionBanner = memo(function PermissionBanner({
   permissions,
   activeSessionId,
   sessions,
@@ -161,4 +161,4 @@ export function PermissionBanner({
       })}
     </section>
   );
-}
+});

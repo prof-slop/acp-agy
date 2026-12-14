@@ -72,7 +72,8 @@ test('App.tsx gates acp_poll on bootstrap completion and handles session/updated
   assert.match(appSrc, /activeSessionRef\.current\s*=\s*target/);
   assert.match(appSrc, /ephemeralCwd/);
   assert.match(appSrc, /res\.truncated/);
-  assert.match(appSrc, /onSwitchWorkspaceNow=\{\(\) => refreshBootstrap\(null\)\}/);
+  assert.match(appSrc, /onSwitchWorkspaceNow=\{stableSwitchWorkspaceNow\}/);
+  assert.match(appSrc, /stableSwitchWorkspaceNow = useStableCallback\(\(\) => refreshBootstrap\(null\)\)/);
   assert.match(appSrc, /opened\.agentError[\s\S]*setErrorBanner\(opened\.agentError\)/);
   assert.match(appSrc, /acp_session_delete[\s\S]*warning/);
   const topBarSrc = readFileSync(path.resolve('src/ui/components/TopBar.tsx'), 'utf8');

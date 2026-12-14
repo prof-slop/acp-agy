@@ -68,6 +68,7 @@ import type {
 } from './types';
 import { LOCAL_WIDGET_COMMANDS, formatPromptWithWidgetContext, parseLocalWidgetCommand } from './widgetCommands';
 import { ReviewLinkBar } from './components/ReviewLinkBar';
+import { keepIfEqual } from './stableState';
 import { WidgetOverlay, parseWidgetBridgeMessage } from './components/WidgetRow';
 
 /** Returns a function with constant identity that always calls the latest `fn`. */
@@ -75,6 +76,13 @@ function useStableCallback<A extends unknown[], R>(fn: (...args: A) => R): (...a
   const ref = useRef(fn);
   ref.current = fn;
   return useCallback((...args: A) => ref.current(...args), []);
+}
+
+/** #199: keeps the previous reference while `value` holds the same data, so memoized children can bail out. */
+function useStableValue<T>(value: T): T {
+  const ref = useRef(value);
+  ref.current = keepIfEqual(ref.current, value);
+  return ref.current;
 }
 
 function toFileUri(filePath: string, cwd: string): string {
@@ -701,8 +709,15 @@ export function App() {
         return true;
       }
       if (typeof res.seq === 'number') seqRef.current = res.seq;
-      if (Array.isArray(res.pendingPermissions)) setPendingPermissions(res.pendingPermissions);
-      if (Array.isArray(res.pendingElicitations)) setPendingElicitations(res.pendingElicitations);
+      // #199: every response carries fresh arrays; keep the old ones while their content is unchanged.
+      if (Array.isArray(res.pendingPermissions)) {
+        const incoming = res.pendingPermissions as PendingPermission[];
+        setPendingPermissions((prev) => keepIfEqual(prev, incoming));
+      }
+      if (Array.isArray(res.pendingElicitations)) {
+        const incoming = res.pendingElicitations as PendingElicitation[];
+        setPendingElicitations((prev) => keepIfEqual(prev, incoming));
+      }
       // #80: the per-event if/else chain now lives in the pure, unit-tested
       // reducer (src/ui/sessionEventReducer.ts); this wrapper only applies the
       // returned state (React bails out on unchanged references) and runs the
@@ -711,7 +726,10 @@ export function App() {
       // #179: `turn/step` / `turn/completed` events update the live step on the runs; start from
       // this response's run snapshot when it carries one.
       const batchState = Array.isArray(res.backgroundRuns)
-        ? { ...eventStateRef.current!, backgroundRuns: res.backgroundRuns as BackgroundRun[] }
+        ? {
+            ...eventStateRef.current!,
+            backgroundRuns: keepIfEqual(eventStateRef.current!.backgroundRuns, res.backgroundRuns as BackgroundRun[]),
+          }
         : eventStateRef.current!;
       const { state: next, resyncs } = reduceEventBatch(batchState, res);
       eventStateRef.current = next;
@@ -2455,6 +2473,78 @@ export function App() {
   // a scope change (project or conversation switch) starts a fresh list.
   keptTabsRef.current = trackKeptTabs(keptTabsRef.current, keptTabScope(workspace), activeSession?.sessionId);
 
+  // #199: streamed delta batches re-render App ~25x/s. Hand the memoized
+  // children (TopBar, Composer, StatusStrip, banners) stable references so they
+  // only re-render when their own data changes. Stable callbacks always call the
+  // latest handler, so behavior is unchanged.
+  const stableTabAttention = useStableValue(tabAttention);
+  const stableGeminiSummary = useStableValue(geminiSummary);
+  const stableWaitingSessionIds = useStableValue(waitingSessionIds);
+  const stableWorkspacePresets = useStableValue(workspacePresets);
+  const stableSpacePermissions = useStableValue(spacePermissions);
+  const stableSpaceElicitations = useStableValue(spaceElicitations);
+  const stableComposerModels = useStableValue(composerModels);
+  const stableComposerModes = useStableValue(composerModes);
+  const stableComposerEffort = useStableValue(composerEffort);
+  const stableComposerCommands = useStableValue(composerCommandsWithWidgets);
+  const stableSiblingSessions = useStableValue(chatSessions.filter((s) => s.sessionId !== activeSession?.sessionId));
+  const stableSpaceChange = useStableCallback(handleSpaceChange);
+  const stableOpenSession = useStableCallback(openSession);
+  const stableNewSession = useStableCallback(handleNewSession);
+  const stableDeleteSession = useStableCallback(handleDeleteSession);
+  const stableDeleteSessions = useStableCallback(handleDeleteSessions);
+  const stableDeleteRunSet = useStableCallback(handleDeleteRunSet);
+  const stableDeleteRunSets = useStableCallback(handleDeleteRunSets);
+  const stableClearFinished = useStableCallback(handleClearFinished);
+  const stableCloseTab = useStableCallback(handleCloseTab);
+  const stablePinWorkspace = useStableCallback(handlePinWorkspace);
+  const stableSwitchWorkspace = useStableCallback(handleSwitchWorkspace);
+  const stableFollowActiveWorkspace = useStableCallback(handleFollowActiveWorkspace);
+  const stableApplyPreset = useStableCallback(handleApplyWorkspacePreset);
+  const stableSavePreset = useStableCallback(handleSaveWorkspacePreset);
+  const stableDeletePreset = useStableCallback(handleDeleteWorkspacePreset);
+  const stableToggleWidgets = useStableCallback((enabled: boolean) => void applyWorkspaceWidgetsEnabled(enabled, workspace.cwd));
+  const stableStageReviewToTab = useStableCallback(handleStageReviewToTab);
+  const stableStageReviewInNewTab = useStableCallback(handleStageReviewInNewTab);
+  const stableSwitchWorkspaceNow = useStableCallback(() => refreshBootstrap(null));
+  const stableRespondPermission = useStableCallback(handleRespondPermission);
+  const stableRespondElicitation = useStableCallback(handleRespondElicitation);
+  const stableStop = useStableCallback(handleStop);
+  const stableSelectAgent = useStableCallback(handleSelectAgent);
+  const stableSelectModel = useStableCallback(handleSelectModel);
+  const stableSelectEffort = useStableCallback(handleSelectEffort);
+  const stableSelectMode = useStableCallback(handleSelectMode);
+  const changesProps = useStableValue(
+    workspace.cwd
+      ? {
+          sessionKey: activeSession?.sessionId || null,
+          refreshSeq: changesRefreshSeq,
+          canSendToHost,
+          canOpenFiles,
+          siblingSessions: stableSiblingSessions,
+          reviewAgents: agents,
+          onFetchChangeset: handleFetchChangeset,
+          onSendToGemini: stableSendToGemini,
+          onStageReviewToTab: stableStageReviewToTab,
+          onStageReviewInNewTab: stableStageReviewInNewTab,
+          onCopyText: stableCopyText,
+          onOpenFile: stableOpenFile,
+        }
+      : undefined,
+  );
+  const showRunStrip = Boolean(status && activeRun);
+  const runStripStep = status?.step ?? '';
+  const runStripSteps = status?.steps ?? 0;
+  const runStripTurnId = activeRun?.turnId;
+  const runStripStartedAt = activeRun?.startedAt as number;
+  const runStrip = useMemo(
+    () =>
+      showRunStrip
+        ? <RunStrip key={runStripTurnId} step={runStripStep} steps={runStripSteps} startedAt={runStripStartedAt} waiting={awaitingApproval} />
+        : undefined,
+    [showRunStrip, runStripStep, runStripSteps, runStripTurnId, runStripStartedAt, awaitingApproval],
+  );
+
   if (connectError) {
     return (
       <div className="acp-shell">
@@ -2482,53 +2572,36 @@ export function App() {
         agentNames={agentNames}
         activeSession={activeSession || (showingDraft ? draftTab : null)}
         space={space}
-        onSpaceChange={handleSpaceChange}
-        geminiSummary={geminiSummary}
+        onSpaceChange={stableSpaceChange}
+        geminiSummary={stableGeminiSummary}
         workspace={workspace}
         backgroundRuns={backgroundRuns}
         runSets={runActivity?.scope === runsScope ? runActivity.data.runSets : undefined}
         runs={runActivity?.scope === runsScope ? runActivity.data.runs : undefined}
         onRefreshRuns={refreshRunSets}
-        attention={tabAttention}
-        onSelectSession={openSession}
-        onNewSession={handleNewSession}
-        onDeleteSession={handleDeleteSession}
-        onDeleteSessions={handleDeleteSessions}
-        onDeleteRunSet={handleDeleteRunSet}
-        onDeleteRunSets={handleDeleteRunSets}
-        onClearFinished={handleClearFinished}
-        waitingSessionIds={waitingSessionIds}
+        attention={stableTabAttention}
+        onSelectSession={stableOpenSession}
+        onNewSession={stableNewSession}
+        onDeleteSession={stableDeleteSession}
+        onDeleteSessions={stableDeleteSessions}
+        onDeleteRunSet={stableDeleteRunSet}
+        onDeleteRunSets={stableDeleteRunSets}
+        onClearFinished={stableClearFinished}
+        waitingSessionIds={stableWaitingSessionIds}
         queues={queues}
-        onCloseTab={handleCloseTab}
+        onCloseTab={stableCloseTab}
         closedIds={closedTabIds}
-        onPinWorkspace={handlePinWorkspace}
-        onSwitchWorkspace={handleSwitchWorkspace}
-        onFollowActiveWorkspace={handleFollowActiveWorkspace}
-        presets={workspacePresets}
+        onPinWorkspace={stablePinWorkspace}
+        onSwitchWorkspace={stableSwitchWorkspace}
+        onFollowActiveWorkspace={stableFollowActiveWorkspace}
+        presets={stableWorkspacePresets}
         agents={agents}
-        onApplyPreset={handleApplyWorkspacePreset}
-        onSavePreset={handleSaveWorkspacePreset}
-        onDeletePreset={handleDeleteWorkspacePreset}
+        onApplyPreset={stableApplyPreset}
+        onSavePreset={stableSavePreset}
+        onDeletePreset={stableDeletePreset}
         widgetsEnabled={workspaceWidgetsEnabled}
-        onToggleWidgets={(enabled) => void applyWorkspaceWidgetsEnabled(enabled, workspace.cwd)}
-        changes={
-          workspace.cwd
-            ? {
-                sessionKey: activeSession?.sessionId || null,
-                refreshSeq: changesRefreshSeq,
-                canSendToHost,
-                canOpenFiles,
-                siblingSessions: chatSessions.filter((s) => s.sessionId !== activeSession?.sessionId),
-                reviewAgents: agents,
-                onFetchChangeset: handleFetchChangeset,
-                onSendToGemini: handleSendToGemini,
-                onStageReviewToTab: handleStageReviewToTab,
-                onStageReviewInNewTab: handleStageReviewInNewTab,
-                onCopyText: handleCopyText,
-                onOpenFile: handleOpenFile,
-              }
-            : undefined
-        }
+        onToggleWidgets={stableToggleWidgets}
+        changes={changesProps}
       />
 
       <StatusStrip
@@ -2536,8 +2609,8 @@ export function App() {
         workspaceCwd={workspace.cwd}
         pinned={workspace.pinned}
         hookCwd={workspace.hookCwd}
-        onSwitchWorkspaceNow={() => refreshBootstrap(null)}
-        onFollowActiveWorkspace={handleFollowActiveWorkspace}
+        onSwitchWorkspaceNow={stableSwitchWorkspaceNow}
+        onFollowActiveWorkspace={stableFollowActiveWorkspace}
       />
 
       {errorBanner && (
@@ -2612,21 +2685,21 @@ export function App() {
       />
 
       <PermissionBanner
-        permissions={spacePermissions}
+        permissions={stableSpacePermissions}
         activeSessionId={activeSession?.sessionId || null}
         sessions={sessions}
         agents={agents}
-        onRespond={handleRespondPermission}
-        onJumpToSession={openSession}
+        onRespond={stableRespondPermission}
+        onJumpToSession={stableOpenSession}
       />
 
       <ElicitationBanner
-        elicitations={spaceElicitations}
+        elicitations={stableSpaceElicitations}
         activeSessionId={activeSession?.sessionId || null}
         sessions={sessions}
         agents={agents}
-        onRespond={handleRespondElicitation}
-        onJumpToSession={openSession}
+        onRespond={stableRespondElicitation}
+        onJumpToSession={stableOpenSession}
       />
 
       {activeReviewSource && (
@@ -2639,24 +2712,24 @@ export function App() {
       )}
 
       <Composer
-        runStrip={status && activeRun ? <RunStrip key={activeRun.turnId} {...status} startedAt={activeRun.startedAt} waiting={awaitingApproval} /> : undefined}
+        runStrip={runStrip}
         agents={agents}
         selectedAgentId={selectedAgentId}
-        models={composerModels}
+        models={stableComposerModels}
         modelsLoading={modelsLoading}
         selectedModelId={selectedModelId}
-        effort={composerEffort}
-        modes={composerModes}
+        effort={stableComposerEffort}
+        modes={stableComposerModes}
         selectedMode={showingDraft ? draftTab!.modeId : prefs.mode}
-        commands={composerCommandsWithWidgets}
+        commands={stableComposerCommands}
         isStreaming={isStreaming}
-        onSend={handleSend}
-        onStop={handleStop}
+        onSend={stableHandleSend}
+        onStop={stableStop}
         isStopping={isStopping}
-        onSelectAgent={handleSelectAgent}
-        onSelectModel={handleSelectModel}
-        onSelectEffort={handleSelectEffort}
-        onSelectMode={handleSelectMode}
+        onSelectAgent={stableSelectAgent}
+        onSelectModel={stableSelectModel}
+        onSelectEffort={stableSelectEffort}
+        onSelectMode={stableSelectMode}
         onSearchFiles={handleSearchFiles}
         focusSeq={composerFocusSeq}
         insert={composerInsert}

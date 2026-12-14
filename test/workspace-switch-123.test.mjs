@@ -388,7 +388,7 @@ test('StatusStrip renders Follow banner only when pinned workspace differs from 
             `,
           };
         }
-        return { loader: 'js', contents: 'export default {};' };
+        return { loader: 'js', contents: 'export default {}; export const memo = (fn) => fn;' };
       });
     },
   };

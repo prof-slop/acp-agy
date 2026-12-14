@@ -78,7 +78,9 @@ test('closedTabs helpers dedupe, cap, and reopen (#136)', async () => {
 
 test('App wires close, reopen-on-activate, and persistence (#136)', () => {
   const app = readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
-  assert.match(app, /onCloseTab=\{handleCloseTab\}/);
+  // #199: handlers reach the memoized TopBar through stable wrappers.
+  assert.match(app, /onCloseTab=\{stableCloseTab\}/);
+  assert.match(app, /stableCloseTab = useStableCallback\(handleCloseTab\)/);
   assert.match(app, /closedIds=\{closedTabIds\}/);
   assert.match(app, /saveClosedTabs\(/);
   // Becoming active (History pick or delegated focus) brings a closed tab back.

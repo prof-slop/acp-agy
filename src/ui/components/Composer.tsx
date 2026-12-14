@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { memo, useEffect, useRef, useState } from 'react';
 import { rankFiles } from '../fileRank';
 import { useMenuKeyboard } from '../hooks/useMenuKeyboard';
 import type {
@@ -205,7 +205,7 @@ function buildUsageMeter(usage?: SessionUsage | null, agentId?: string | null) {
   };
 }
 
-export function Composer({
+export const Composer = memo(function Composer({
   agents,
   selectedAgentId,
   models,
@@ -1217,4 +1217,4 @@ export function Composer({
       </div>
     </div>
   );
-}
+});
